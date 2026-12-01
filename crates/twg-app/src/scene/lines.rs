@@ -24,6 +24,7 @@ use crate::{
         playback::PlaybackOverrides,
         resolve_group_highlight_entries,
         route_edit::RouteEditState,
+        terrain::{TerrainHeightCache, apply_terrain_elevation},
         traffic::resolve_traffic_scale_preview_poses,
     },
     state::{AppState, PlaybackState, SelectedEntity, ToolMode},
@@ -36,6 +37,7 @@ pub fn draw_lines_and_routes_system(
     overrides: Res<PlaybackOverrides>,
     play_rts: Res<PlayRtsState>,
     marker_bounds: Res<MarkerWorldBounds>,
+    terrain_cache: Res<TerrainHeightCache>,
     gizmo_state: Res<TransformGizmoState>,
     route_edit: Res<RouteEditState>,
     mut gizmos: Gizmos,
@@ -676,20 +678,46 @@ pub fn draw_lines_and_routes_system(
                 .geom
                 .iter()
                 .map(|p| {
-                    Vec3::from_array(
-                        state
-                            .geo_anchor
-                            .lng_lat_alt_to_local(p[0], p[1], p[2].max(0.45)),
-                    )
+                    let base_alt = apply_terrain_elevation(
+                        p[2],
+                        terrain_cache.sample_height_at_lnglat(&state.geo_anchor, p[0], p[1]),
+                    );
+                    Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(
+                        p[0],
+                        p[1],
+                        base_alt.max(0.45) + if base_alt > 0.1 { 0.35 } else { 0.0 },
+                    ))
                 })
                 .collect();
+            let has_terrains = !terrain_cache.entries.is_empty();
             for w in pts.windows(2) {
-                gizmos.line(w[0], w[1], color);
-                if is_hovered || is_selected || is_grp_member {
-                    gizmos.line(w[0] + Vec3::Y * 0.10, w[1] + Vec3::Y * 0.10, color);
-                }
-                if is_grp_focused {
-                    gizmos.line(w[0] + Vec3::Y * 0.22, w[1] + Vec3::Y * 0.22, color);
+                if has_terrains {
+                    let seg_len = Vec2::new(w[1].x - w[0].x, w[1].z - w[0].z).length();
+                    let sub_steps = ((seg_len / 4.0).ceil() as usize).clamp(1, 32);
+                    let mut prev = w[0];
+                    for k in 1..=sub_steps {
+                        let t = k as f32 / sub_steps as f32;
+                        let mut curr = w[0].lerp(w[1], t);
+                        if let Some(th) = terrain_cache.sample_height_at_world_xz(curr.x, curr.z) {
+                            curr.y = curr.y.max(th + 0.35);
+                        }
+                        gizmos.line(prev, curr, color);
+                        if is_hovered || is_selected || is_grp_member {
+                            gizmos.line(prev + Vec3::Y * 0.10, curr + Vec3::Y * 0.10, color);
+                        }
+                        if is_grp_focused {
+                            gizmos.line(prev + Vec3::Y * 0.22, curr + Vec3::Y * 0.22, color);
+                        }
+                        prev = curr;
+                    }
+                } else {
+                    gizmos.line(w[0], w[1], color);
+                    if is_hovered || is_selected || is_grp_member {
+                        gizmos.line(w[0] + Vec3::Y * 0.10, w[1] + Vec3::Y * 0.10, color);
+                    }
+                    if is_grp_focused {
+                        gizmos.line(w[0] + Vec3::Y * 0.22, w[1] + Vec3::Y * 0.22, color);
+                    }
                 }
             }
             // Skip chunky wireframe spheres when crisp 2D numbered pins are active in route editor

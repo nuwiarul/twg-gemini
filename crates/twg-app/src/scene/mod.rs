@@ -20,6 +20,8 @@ pub mod scenario_audio;
 pub mod shoot_fx;
 pub mod skybox;
 pub mod tactical_arrow;
+pub mod terrain;
+pub mod terrain_sculpt;
 pub mod traffic;
 pub mod video_recorder;
 pub mod viewport_shading;

@@ -22,6 +22,7 @@ use crate::{
         },
         markers::{MarkerWorldBounds, ScenePickParams, raycast_mesh_node},
         playback::{MarkerPlaybackPose, PlaybackOverrides},
+        terrain::{TerrainHeightCache, apply_terrain_elevation, is_terrain_marker},
     },
     state::{AppScreen, AppState, PlaybackState, SelectedEntity, UiPointerState},
 };
@@ -271,7 +272,10 @@ fn build_play_obstacles(
     //    - GizmoMove (`tools`)
     //    - Stationary other `RtsUnit`s
     for m in &state.markers {
-        if ignore_marker_ids.contains(&m.id) || !overrides.is_marker_visible(m, true) {
+        if ignore_marker_ids.contains(&m.id)
+            || !overrides.is_marker_visible(m, true)
+            || is_terrain_marker(m)
+        {
             continue;
         }
         let behavior = state.marker_play_behavior(m);
@@ -985,6 +989,7 @@ pub fn play_rts_movement_system(
     state: Res<AppState>,
     playback: Res<PlaybackState>,
     marker_bounds: Res<MarkerWorldBounds>,
+    terrain_cache: Res<TerrainHeightCache>,
     mut play_rts: ResMut<PlayRtsState>,
     mut overrides: ResMut<PlaybackOverrides>,
 ) {
@@ -1215,6 +1220,12 @@ pub fn play_rts_movement_system(
                 order.lat = lat;
             }
         }
+
+        let elev_alt = apply_terrain_elevation(
+            0.0,
+            terrain_cache.sample_height_at_lnglat(&state.geo_anchor, order.lng, order.lat),
+        );
+        order.altitude = elev_alt;
 
         overrides.markers.insert(
             uid,

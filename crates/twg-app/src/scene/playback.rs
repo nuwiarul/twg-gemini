@@ -23,7 +23,10 @@ use twg_shared::{
 };
 use uuid::Uuid;
 
-use crate::state::{AnimRunStatus, AppState, PlaybackState, SelectedEntity, ToolMode};
+use crate::{
+    scene::terrain::{TerrainHeightCache, apply_terrain_elevation},
+    state::{AnimRunStatus, AppState, PlaybackState, SelectedEntity, ToolMode},
+};
 
 #[derive(Debug, Clone)]
 pub struct MarkerPlaybackPose {
@@ -100,6 +103,7 @@ pub fn playback_system(
     mut state: ResMut<AppState>,
     mut playback: ResMut<PlaybackState>,
     mut overrides: ResMut<PlaybackOverrides>,
+    terrain_cache: Res<TerrainHeightCache>,
 ) {
     overrides.markers.clear();
     overrides.visibility.clear();
@@ -589,10 +593,14 @@ pub fn playback_system(
                 let cfg = parse_multi_route_config(anim);
                 let poses = sample_multi_route_poses(&anim.geom, &cfg, dist);
                 for p in poses {
+                    let elev_alt = apply_terrain_elevation(
+                        p.altitude,
+                        terrain_cache.sample_height_at_lnglat(&state.geo_anchor, p.lng, p.lat),
+                    );
                     let pose = MarkerPlaybackPose {
                         lng: p.lng,
                         lat: p.lat,
-                        altitude: p.altitude,
+                        altitude: elev_alt,
                         rot_y: p.rot_y,
                         moving: is_moving,
                         move_anim: move_anim.effective_for_marker(p.marker_id),
@@ -606,8 +614,12 @@ pub fn playback_system(
                     }
                 }
             } else if let Some(marker_id) = anim.marker_id
-                && let Some(pose) = sample_route_at_distance(anim, dist, is_moving)
+                && let Some(mut pose) = sample_route_at_distance(anim, dist, is_moving)
             {
+                pose.altitude = apply_terrain_elevation(
+                    pose.altitude,
+                    terrain_cache.sample_height_at_lnglat(&state.geo_anchor, pose.lng, pose.lat),
+                );
                 // If multiple routes reference the same marker, an actively moving route wins
                 let replace = overrides
                     .markers

@@ -17,7 +17,10 @@ use uuid::Uuid;
 
 use crate::{
     net::asset_sync::{load_cached_sync_manifest, scan_existing_local_models},
-    scene::basic_mesh::{BasicMeshShape, is_basic_mesh_marker},
+    scene::{
+        basic_mesh::{BasicMeshShape, is_basic_mesh_marker},
+        terrain::TerrainPreset,
+    },
 };
 
 #[derive(Debug, Clone)]
@@ -1892,6 +1895,7 @@ pub struct AppState {
     pub selected_catalog_id: Option<String>,
     pub dragging_catalog_entry: Option<ModelCatalogEntry>,
     pub dragging_basic_mesh: Option<BasicMeshShape>,
+    pub dragging_terrain_preset: Option<TerrainPreset>,
     pub catalog_drop_world_pos: Option<Vec3>,
 
     // Server-synced 3D model assets & Admin Assets Manager state
@@ -1940,6 +1944,7 @@ pub struct AppState {
     pub show_text_markers: bool,
     pub show_gizmos: bool,
     pub viewport_shading: ViewportShadingMode,
+    pub terrain_auto_snap: bool,
     pub show_about_modal: bool,
     /// Trackpad-friendly navigation (2-finger scroll pans map, pinch/Cmd+scroll zooms, Alt+drag orbits).
     /// Defaults to `true` on macOS and `false` on Windows/Linux; toggleable anytime in Topbar / Play Panel.
@@ -2216,6 +2221,7 @@ impl AppState {
             selected_catalog_id,
             dragging_catalog_entry: None,
             dragging_basic_mesh: None,
+            dragging_terrain_preset: None,
             catalog_drop_world_pos: None,
             assets_section: AssetsSection::Models3d,
             model_assets,
@@ -2261,6 +2267,7 @@ impl AppState {
             show_text_markers: true,
             show_gizmos: true,
             viewport_shading: ViewportShadingMode::MaterialTexture,
+            terrain_auto_snap: true,
             show_about_modal: false,
             trackpad_mode: cfg!(target_os = "macos"),
             active_base_layer: BaseLayer::Osm,
@@ -3003,7 +3010,9 @@ impl AppState {
     /// Resolves the Play Skenario interaction behavior for a 3D marker based on its category
     /// record in `state.model_categories` (falling back to built-in category defaults offline).
     pub fn marker_play_behavior(&self, marker: &Marker) -> twg_shared::models::CategoryPlayBehavior {
-        if crate::scene::basic_mesh::is_basic_mesh_marker(marker) {
+        if crate::scene::basic_mesh::is_basic_mesh_marker(marker)
+            || crate::scene::terrain::is_terrain_marker(marker)
+        {
             return twg_shared::models::CategoryPlayBehavior::StaticObstacle;
         }
         let cat_clean = marker.category.trim().to_lowercase();

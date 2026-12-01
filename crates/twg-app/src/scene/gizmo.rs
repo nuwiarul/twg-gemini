@@ -26,6 +26,7 @@ use crate::{
         billboard::{billboard_quat, billboard_world_origin},
         play_rts::PlayRtsState,
         playback::PlaybackOverrides,
+        terrain::{TerrainHeightCache, is_terrain_marker},
         traffic::{
             measured_vehicle_scaled_dims, resolve_active_traffic_light_gizmo_pose,
             resolve_active_traffic_scale_gizmo_pose,
@@ -789,6 +790,7 @@ pub fn update_gizmo_drag(
     drag: &mut ActiveGizmoDrag,
     cursor_px: Vec2,
     state: &mut AppState,
+    terrain_cache: &TerrainHeightCache,
     camera: &Camera,
     cam_gtf: &GlobalTransform,
 ) -> bool {
@@ -1362,9 +1364,11 @@ pub fn update_gizmo_drag(
         return moved_now;
     }
 
+    let auto_snap_terrain = state.terrain_auto_snap && !terrain_cache.entries.is_empty();
     let Some(m) = state.markers.iter_mut().find(|x| x.id == drag.marker_id) else {
         return false;
     };
+    let snap_this_marker = auto_snap_terrain && !is_terrain_marker(m);
 
     let mut changed = false;
 
@@ -1389,7 +1393,19 @@ pub fn update_gizmo_drag(
                 drag.start_origin
             };
 
-            let clamped_y = new_pos.y.clamp(-100.0, 20_000.0);
+            let target_y = if snap_this_marker && drag.handle != GizmoHandle::AxisY {
+                let start_ground = terrain_cache
+                    .sample_height_at_world_xz(drag.start_origin.x, drag.start_origin.z)
+                    .unwrap_or(0.0);
+                let clearance = (drag.start_origin.y - start_ground).max(0.0);
+                let new_ground = terrain_cache
+                    .sample_height_at_world_xz(new_pos.x, new_pos.z)
+                    .unwrap_or(0.0);
+                new_ground + clearance
+            } else {
+                new_pos.y
+            };
+            let clamped_y = target_y.clamp(-100.0, 20_000.0);
             let (lng, lat, alt) = state
                 .geo_anchor
                 .local_to_lng_lat_alt([new_pos.x, clamped_y, new_pos.z]);
@@ -1405,13 +1421,27 @@ pub fn update_gizmo_drag(
             });
             if let Some(hit) = hit {
                 let mut new_pos = hit + drag.free_plane_offset;
-                new_pos.y = drag.start_origin.y;
-                let (lng, lat, _) =
+                if snap_this_marker {
+                    let start_ground = terrain_cache
+                        .sample_height_at_world_xz(drag.start_origin.x, drag.start_origin.z)
+                        .unwrap_or(0.0);
+                    let clearance = (drag.start_origin.y - start_ground).max(0.0);
+                    let new_ground = terrain_cache
+                        .sample_height_at_world_xz(new_pos.x, new_pos.z)
+                        .unwrap_or(0.0);
+                    new_pos.y = (new_ground + clearance).clamp(-100.0, 20_000.0);
+                } else {
+                    new_pos.y = drag.start_origin.y;
+                }
+                let (lng, lat, alt) =
                     state
                         .geo_anchor
                         .local_to_lng_lat_alt([new_pos.x, new_pos.y, new_pos.z]);
                 m.lng = lng;
                 m.lat = lat;
+                if snap_this_marker {
+                    m.altitude = round_clean(alt, 2);
+                }
                 changed = true;
             }
         }

@@ -68,6 +68,8 @@ use crate::{
         playback::{route_estimated_duration_sec, route_total_length_m},
         polygon_edit::{PolygonEditState, ensure_editable_polygon_points, insert_midpoint_after},
         route_edit::{RouteEditState, insert_route_midpoint_after},
+        terrain::{TerrainHeightCache, is_terrain_marker},
+        terrain_sculpt::TerrainSculptState,
         traffic::measured_vehicle_scaled_dims,
     },
     state::{
@@ -89,6 +91,8 @@ pub fn draw_right_panel(
     playback: &mut PlaybackState,
     poly_edit: &mut PolygonEditState,
     route_edit: &mut RouteEditState,
+    terrain_sculpt: &mut TerrainSculptState,
+    terrain_cache: &TerrainHeightCache,
     media_player: &mut MediaPreviewPlayer,
     api: &ApiClientBridge,
     ws: &WsClientBridge,
@@ -119,12 +123,10 @@ pub fn draw_right_panel(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let badge = match state.selected {
                         SelectedEntity::Marker(id) => {
-                            let is_bm = state
-                                .markers
-                                .iter()
-                                .find(|m| m.id == id)
-                                .is_some_and(is_basic_mesh_marker);
-                            if is_bm {
+                            let m_ref = state.markers.iter().find(|m| m.id == id);
+                            if m_ref.is_some_and(is_terrain_marker) {
+                                ("TERRAIN 3D", egui::Color32::from_rgb(5, 150, 105))
+                            } else if m_ref.is_some_and(is_basic_mesh_marker) {
                                 ("BASIC MESH", egui::Color32::from_rgb(109, 40, 217))
                             } else {
                                 ("3D MARKER", egui::Color32::from_rgb(14, 116, 144))
@@ -237,6 +239,8 @@ pub fn draw_right_panel(
                             tcam,
                             playback,
                             poly_edit,
+                            terrain_sculpt,
+                            terrain_cache,
                             media_player,
                             api,
                             ws,
@@ -1397,6 +1401,8 @@ fn draw_marker_inspector(
     tcam: &mut TacticalCamera,
     playback: &PlaybackState,
     poly_edit: &mut PolygonEditState,
+    terrain_sculpt: &mut TerrainSculptState,
+    terrain_cache: &TerrainHeightCache,
     media_player: &mut MediaPreviewPlayer,
     api: &ApiClientBridge,
     ws: &WsClientBridge,
@@ -1536,6 +1542,35 @@ fn draw_marker_inspector(
                 );
             });
 
+            if !is_terrain_marker(&m) && !terrain_cache.entries.is_empty() {
+                ui.add_space(4.0);
+                let terrain_h =
+                    terrain_cache.sample_height_at_lnglat(&state.geo_anchor, m.lng, m.lat);
+                ui.horizontal(|ui| {
+                    if let Some(th) = terrain_h {
+                        let snap_btn = egui::Button::new(
+                            egui::RichText::new(format!("Tempel ke Terrain ({th:.1}m)"))
+                                .size(10.5)
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(egui::Color32::from_rgb(5, 150, 105));
+                        if ui
+                            .add(snap_btn)
+                            .on_hover_text(
+                                "Setel Altitude objek ini tepat menempel pada permukaan Terrain 3D di bawahnya",
+                            )
+                            .clicked()
+                        {
+                            m.altitude = (th * 100.0).round() / 100.0;
+                        }
+                    }
+                    ui.checkbox(&mut state.terrain_auto_snap, "Auto-Snap")
+                        .on_hover_text(
+                            "Otomatis menyesuaikan tinggi objek 3D saat diletakkan atau digeser di atas Terrain",
+                        );
+                });
+            }
+
             ui.add_space(6.0);
 
             // Rotation (Euler degrees)
@@ -1616,6 +1651,19 @@ fn draw_marker_inspector(
             }
         });
     });
+
+    // 2a. Procedural 3D Terrain Inspector (Presets, Dimensions, 3D Sculpt Brush & Material)
+    if is_terrain_marker(&m) {
+        crate::ui::terrain_inspector::draw_terrain_inspector_cards(
+            ui,
+            ctx,
+            state,
+            &mut m,
+            editable,
+            terrain_sculpt,
+            media_player,
+        );
+    }
 
     // 2b. Basic Mesh Shape, Dimensions & Material (Solid Color Picker / Assets Image Texture)
     if let Some(mut bm) = parse_basic_mesh_config(&m) {
@@ -2547,13 +2595,18 @@ fn draw_marker_inspector(
     }
 
     // Apply live edits to local state immediately and track dirty flag for toolbar Simpan
-    // 2c. Basic Mesh RBAC Ownership & Multi-User Approval Card
-    if is_basic_mesh_marker(&m) {
+    // 2c. Basic Mesh / Terrain RBAC Ownership & Multi-User Approval Card
+    if is_basic_mesh_marker(&m) || is_terrain_marker(&m) {
+        let perm_label = if is_terrain_marker(&m) {
+            "Terrain 3D"
+        } else {
+            "Basic Mesh"
+        };
         draw_entity_permissions_card(
             ui,
             state,
             ("perm_basic_mesh", m.id),
-            "Basic Mesh",
+            perm_label,
             false,
             editable,
             m.created_by,
@@ -14983,7 +15036,7 @@ fn draw_skenario_inspector(
         let unit_count = state
             .markers
             .iter()
-            .filter(|m| !is_basic_mesh_marker(m))
+            .filter(|m| !is_basic_mesh_marker(m) && !is_terrain_marker(m))
             .count();
         let mesh_count = state.markers.len().saturating_sub(unit_count);
         let bldg_mesh_count = mesh_count + state.buildings.len();

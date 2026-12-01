@@ -15,6 +15,7 @@ use crate::{
     net::ws_client::{WsClientBridge, WsOutCommand},
     scene::{
         gizmo::TransformGizmoState, polygon_edit::PolygonEditState, route_edit::RouteEditState,
+        terrain_sculpt::TerrainSculptState,
     },
     state::{AppScreen, AppState, PlaybackState, UiPointerState},
 };
@@ -137,10 +138,11 @@ pub fn camera_control_system(
     window: Single<&Window, With<PrimaryWindow>>,
     ui_state: Res<UiPointerState>,
     playback: Res<PlaybackState>,
-    (gizmo_state, poly_edit, route_edit, ws): (
+    (gizmo_state, poly_edit, route_edit, terrain_sculpt, ws): (
         Res<TransformGizmoState>,
         Res<PolygonEditState>,
         Res<RouteEditState>,
+        Res<TerrainSculptState>,
         Res<WsClientBridge>,
     ),
     mut state: ResMut<AppState>,
@@ -344,8 +346,10 @@ pub fn camera_control_system(
         let no_active_edit_drag = !gizmo_state.is_dragging()
             && !poly_edit.is_dragging()
             && !route_edit.is_dragging()
+            && !terrain_sculpt.is_active()
             && state.dragging_catalog_entry.is_none()
-            && state.dragging_basic_mesh.is_none();
+            && state.dragging_basic_mesh.is_none()
+            && state.dragging_terrain_preset.is_none();
 
         let b = tcam.bearing_deg.to_radians();
         let right = Vec2::new(b.cos(), b.sin());

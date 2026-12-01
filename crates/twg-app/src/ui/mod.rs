@@ -30,6 +30,7 @@ mod skenario_page;
 pub mod spinner;
 mod table;
 mod tactical_page;
+mod terrain_inspector;
 mod topbar;
 mod update_page;
 mod user_page;
@@ -51,7 +52,7 @@ use crate::{
         gizmo::{TransformGizmoState, draw_transform_gizmo},
         markers::{
             MarkerWorldBounds, execute_delete_entity, spawn_basic_mesh_marker,
-            spawn_marker_from_catalog,
+            spawn_marker_from_catalog, spawn_terrain_marker,
         },
         media_preview::MediaPreviewPlayer,
         play_rts::PlayRtsState,
@@ -61,6 +62,8 @@ use crate::{
         polygon_edit::{PolygonEditState, PolygonHoverTarget, draw_polygon_vertex_editor},
         route_edit::{RouteEditState, RouteHoverTarget, draw_route_editor_overlay},
         tactical_arrow::TacticalArrowVisualPool,
+        terrain::{TerrainConfig, TerrainHeightCache},
+        terrain_sculpt::TerrainSculptState,
         video_recorder::VideoRecorderState,
     },
     state::{AppScreen, AppState, PlaybackState, PlotExit, ToolMode, UiPointerState},
@@ -78,17 +81,19 @@ pub fn egui_root_system(
         ResMut<VideoRecorderState>,
         ResMut<PerformanceBenchmarkState>,
     ),
-    (overrides, marker_bounds, pointer_pool, tactical_arrow_pool): (
+    (overrides, marker_bounds, pointer_pool, tactical_arrow_pool, terrain_cache): (
         Res<PlaybackOverrides>,
         Res<MarkerWorldBounds>,
         Res<PointerArrowVisualPool>,
         Res<TacticalArrowVisualPool>,
+        Res<TerrainHeightCache>,
     ),
     gizmo_state: Res<TransformGizmoState>,
-    (mut poly_edit, plot_line_edit, mut route_edit): (
+    (mut poly_edit, plot_line_edit, mut route_edit, mut terrain_sculpt): (
         ResMut<PolygonEditState>,
         Res<PlotLineEditState>,
         ResMut<RouteEditState>,
+        ResMut<TerrainSculptState>,
     ),
     mut preview_stage: ResMut<AssetPreviewStage>,
     mut media_player: ResMut<MediaPreviewPlayer>,
@@ -480,6 +485,8 @@ pub fn egui_root_system(
                 &mut playback,
                 &mut poly_edit,
                 &mut route_edit,
+                &mut terrain_sculpt,
+                &terrain_cache,
                 &mut media_player,
                 &api,
                 &ws,
@@ -587,6 +594,7 @@ pub fn egui_root_system(
     );
 
     overlays::draw_play_rts_overlay(ctx, center_rect, &state, &playback, &play_rts);
+    overlays::draw_terrain_sculpt_hud(ctx, center_rect, &terrain_sculpt);
 
     if state.is_tactical_live() && playback.play_test_mode {
         overlays::draw_compass_and_telemetry_hud(
@@ -644,7 +652,17 @@ pub fn egui_root_system(
         } else {
             let drop_hit = pointer_pos.and_then(|p| {
                 if center_rect.contains(p) {
-                    screen_pos_to_world_ground(Vec2::new(p.x, p.y), &camera, cam_gtf)
+                    let sp = Vec2::new(p.x, p.y);
+                    let terrain_hit = if state.terrain_auto_snap {
+                        camera
+                            .viewport_to_world(cam_gtf, sp)
+                            .ok()
+                            .and_then(|ray| terrain_cache.raycast_any(ray))
+                            .map(|(_, pos)| pos)
+                    } else {
+                        None
+                    };
+                    terrain_hit.or_else(|| screen_pos_to_world_ground(sp, &camera, cam_gtf))
                 } else {
                     None
                 }
@@ -685,7 +703,17 @@ pub fn egui_root_system(
         } else {
             let drop_hit = pointer_pos.and_then(|p| {
                 if center_rect.contains(p) {
-                    screen_pos_to_world_ground(Vec2::new(p.x, p.y), &camera, cam_gtf)
+                    let sp = Vec2::new(p.x, p.y);
+                    let terrain_hit = if state.terrain_auto_snap {
+                        camera
+                            .viewport_to_world(cam_gtf, sp)
+                            .ok()
+                            .and_then(|ray| terrain_cache.raycast_any(ray))
+                            .map(|(_, pos)| pos)
+                    } else {
+                        None
+                    };
+                    terrain_hit.or_else(|| screen_pos_to_world_ground(sp, &camera, cam_gtf))
                 } else {
                     None
                 }
@@ -738,6 +766,58 @@ pub fn egui_root_system(
                 }
             }
         }
+    } else if let Some(drag_preset) = state.dragging_terrain_preset {
+        let pointer_pos = ctx.input(|i| i.pointer.latest_pos());
+        let primary_down = ctx.input(|i| i.pointer.primary_down());
+        let esc_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+
+        if esc_pressed || playback.play_test_mode {
+            state.dragging_terrain_preset = None;
+            state.catalog_drop_world_pos = None;
+        } else {
+            let drop_hit = pointer_pos.and_then(|p| {
+                if center_rect.contains(p) {
+                    screen_pos_to_world_ground(Vec2::new(p.x, p.y), &camera, cam_gtf)
+                } else {
+                    None
+                }
+            });
+            state.catalog_drop_world_pos = drop_hit;
+
+            if let Some(ptr) = pointer_pos {
+                let drop_lnglat = drop_hit.map(|h| {
+                    let (lng, lat, _) = state.geo_anchor.local_to_lng_lat_alt([h.x, 0.0, h.z]);
+                    (lng, lat)
+                });
+                overlays::draw_terrain_drag_ghost(ctx, ptr, drag_preset, drop_lnglat);
+            }
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+
+            if !primary_down {
+                state.dragging_terrain_preset = None;
+                state.catalog_drop_world_pos = None;
+                if let Some(hit) = drop_hit {
+                    let (lng, lat, _) = state.geo_anchor.local_to_lng_lat_alt([hit.x, 0.0, hit.z]);
+                    if spawn_terrain_marker(
+                        &mut state,
+                        &api,
+                        TerrainConfig::default_for(drag_preset),
+                        None,
+                        lng,
+                        lat,
+                    ) {
+                        state.status_banner = Some(format!(
+                            "Terrain '{}' diletakkan di peta (Lat {:.5}, Lng {:.5}) — atur bentuk atau Pahat 3D di Inspector.",
+                            drag_preset.label(),
+                            lat,
+                            lng
+                        ));
+                    }
+                }
+            }
+        }
+    } else if terrain_sculpt.is_active() {
+        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
     } else if route_edit.is_dragging() || poly_edit.is_dragging() || gizmo_state.is_dragging() {
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     } else if matches!(
@@ -799,6 +879,7 @@ pub fn egui_root_system(
     ui_state.wants_pointer = has_modal
         || state.dragging_catalog_entry.is_some()
         || state.dragging_basic_mesh.is_some()
+        || state.dragging_terrain_preset.is_some()
         || !pointer_in_center
         || ctx.egui_wants_pointer_input()
         || ctx.is_pointer_over_egui();

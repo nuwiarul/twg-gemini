@@ -95,6 +95,12 @@ use crate::{
             insert_route_midpoint_after, remove_route_waypoint, update_waypoint_drag,
             write_editable_anim_geom,
         },
+        terrain::{
+            TERRAIN_CATEGORY, TerrainConfig, TerrainHeightCache, TerrainPreset,
+            build_terrain_material, build_terrain_mesh, is_terrain_marker, parse_terrain_config,
+            sample_terrain_height_from_markers, write_terrain_config,
+        },
+        terrain_sculpt::TerrainSculptState,
         traffic::{
             hit_test_traffic_light, resolve_active_traffic_light_gizmo_pose,
             resolve_active_traffic_scale_gizmo_pose,
@@ -648,6 +654,19 @@ pub fn spawn_marker_from_catalog(
     }
     state.selected_catalog_id = Some(entry.id.clone());
 
+    let snap_alt = if state.terrain_auto_snap {
+        sample_terrain_height_from_markers(
+            &state.markers,
+            &state.hidden_entity_ids,
+            &state.geo_anchor,
+            lng,
+            lat,
+        )
+        .unwrap_or(0.0)
+    } else {
+        0.0
+    };
+
     if state.offline_preview {
         let now = chrono::Utc::now();
         let m = Marker {
@@ -661,7 +680,7 @@ pub fn spawn_marker_from_catalog(
             quantity: 1,
             lng,
             lat,
-            altitude: 0.0,
+            altitude: snap_alt,
             rot_x,
             rot_y,
             rot_z,
@@ -697,7 +716,7 @@ pub fn spawn_marker_from_catalog(
                 quantity: 1,
                 lng,
                 lat,
-                altitude: 0.0,
+                altitude: snap_alt,
                 rot_x,
                 rot_y,
                 rot_z,
@@ -783,6 +802,19 @@ pub fn spawn_basic_mesh_marker(
         dummy_meta = serde_json::json!({ "basic_mesh": val });
     }
 
+    let snap_alt = if state.terrain_auto_snap {
+        sample_terrain_height_from_markers(
+            &state.markers,
+            &state.hidden_entity_ids,
+            &state.geo_anchor,
+            lng,
+            lat,
+        )
+        .unwrap_or(0.0)
+    } else {
+        0.0
+    };
+
     if state.offline_preview {
         let now = chrono::Utc::now();
         let mut m = Marker {
@@ -796,7 +828,7 @@ pub fn spawn_basic_mesh_marker(
             quantity: 1,
             lng,
             lat,
-            altitude: 0.0,
+            altitude: snap_alt,
             rot_x: 0.0,
             rot_y: 0.0,
             rot_z: 0.0,
@@ -833,7 +865,7 @@ pub fn spawn_basic_mesh_marker(
                 quantity: 1,
                 lng,
                 lat,
-                altitude: 0.0,
+                altitude: snap_alt,
                 rot_x: 0.0,
                 rot_y: 0.0,
                 rot_z: 0.0,
@@ -883,6 +915,118 @@ pub fn spawn_basic_mesh_at_map_center(
         .geo_anchor
         .local_to_lng_lat_alt([chosen.x, 0.0, chosen.y]);
     spawn_basic_mesh_marker(state, api, BasicMeshConfig::default_for(shape), None, lng, lat)
+}
+
+/// Spawns a procedural 3D Terrain patch (`Mountain`, `Slope`, `Free`, `Hills`, `Valley`, `Plateau`)
+/// into the active scenario at `(lng, lat)`.
+pub fn spawn_terrain_marker(
+    state: &mut AppState,
+    api: &ApiClientBridge,
+    cfg: TerrainConfig,
+    custom_name: Option<String>,
+    lng: f64,
+    lat: f64,
+) -> bool {
+    let Some(sk) = state.active_skenario.clone() else {
+        state.status_banner = Some("Pilih atau buka skenario terlebih dahulu.".into());
+        return false;
+    };
+
+    if !state.tool_mode.is_transform_tool() {
+        state.tool_mode = ToolMode::Select;
+    }
+
+    let count = state
+        .markers
+        .iter()
+        .filter(|m| is_terrain_marker(m))
+        .count()
+        + 1;
+    let name = custom_name.unwrap_or_else(|| format!("Terrain {} {}", cfg.preset.label(), count));
+    let mut meta = serde_json::json!({});
+    if let Ok(val) = serde_json::to_value(&cfg) {
+        meta = serde_json::json!({ "terrain": val });
+    }
+
+    if state.offline_preview {
+        let now = chrono::Utc::now();
+        let mut m = Marker {
+            id: Uuid::new_v4(),
+            operasi_id: sk.operasi_id,
+            skenario_id: sk.id,
+            unit_id: format!("terrain-{}", cfg.preset.slug()),
+            name,
+            category: TERRAIN_CATEGORY.to_string(),
+            model_path: cfg.preset.model_path(),
+            quantity: 1,
+            lng,
+            lat,
+            altitude: 0.0,
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            scale_z: 1.0,
+            is_spawn: true,
+            description: None,
+            metadata: meta,
+            created_by: state.current_user_id(),
+            allowed_user_ids: Vec::new(),
+            created_at: now,
+            updated_at: now,
+        };
+        write_terrain_config(&mut m, &cfg);
+        state.selected = SelectedEntity::Marker(m.id);
+        state.marker_edit = Some(m.clone());
+        state.building_edit = None;
+        state.line_edit = None;
+        state.text_edit = None;
+        state.anim_edit = None;
+        state.markers.push(m);
+        true
+    } else if let Some(auth) = current_auth(state) {
+        api.send(ApiCommand::CreateMarker {
+            auth,
+            req: CreateMarkerRequest {
+                operasi_id: sk.operasi_id,
+                skenario_id: sk.id,
+                unit_id: format!("terrain-{}", cfg.preset.slug()),
+                name,
+                category: TERRAIN_CATEGORY.to_string(),
+                model_path: cfg.preset.model_path(),
+                quantity: 1,
+                lng,
+                lat,
+                altitude: 0.0,
+                rot_x: 0.0,
+                rot_y: 0.0,
+                rot_z: 0.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                scale_z: 1.0,
+                is_spawn: true,
+                description: None,
+                metadata: meta,
+                allowed_user_ids: Vec::new(),
+            },
+        });
+        true
+    } else {
+        state.status_banner = Some("Sesi login tidak aktif.".into());
+        false
+    }
+}
+
+pub fn spawn_terrain_at_map_center(
+    state: &mut AppState,
+    tcam: &crate::map::camera::TacticalCamera,
+    api: &ApiClientBridge,
+    preset: TerrainPreset,
+) -> bool {
+    let base = tcam.target_local;
+    let (lng, lat, _) = state.geo_anchor.local_to_lng_lat_alt([base.x, 0.0, base.y]);
+    spawn_terrain_marker(state, api, TerrainConfig::default_for(preset), None, lng, lat)
 }
 
 /// Batch-saves all dirty scenario edits (markers, basic meshes, buildings, lines, text labels,
@@ -1250,9 +1394,12 @@ pub fn sync_markers_system(
     state: Res<AppState>,
     playback: Res<PlaybackState>,
     overrides: Res<PlaybackOverrides>,
-    mut bench: ResMut<crate::scene::benchmark::PerformanceBenchmarkState>,
+    (mut bench, mut tex_cache, mut terrain_cache): (
+        ResMut<crate::scene::benchmark::PerformanceBenchmarkState>,
+        ResMut<BasicMeshTextureCache>,
+        ResMut<TerrainHeightCache>,
+    ),
     asset_server: Res<AssetServer>,
-    mut tex_cache: ResMut<BasicMeshTextureCache>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     cam_q: Query<&GlobalTransform, With<crate::map::camera::TacticalCamera>>,
@@ -1272,6 +1419,7 @@ pub fn sync_markers_system(
             commands.entity(entity).despawn();
         }
         preloaded_walk_assets.clear();
+        terrain_cache.entries.clear();
         bench.lod0_active_count = 0;
         bench.lod2_active_count = 0;
         bench.far_culled_count = 0;
@@ -1329,6 +1477,7 @@ pub fn sync_markers_system(
         .map(|(i, m)| (m.id, i))
         .collect();
     let mut present: HashSet<Uuid> = HashSet::with_capacity(wanted_idx.len());
+    let mut alive_terrain_ids: HashSet<Uuid> = HashSet::new();
 
     let mut lod0_count = 0usize;
     let mut lod2_count = 0usize;
@@ -1346,14 +1495,68 @@ pub fn sync_markers_system(
         let marker = &state.markers[m_idx];
         let is_moving =
             playback_active && overrides.markers.get(&marker.id).is_some_and(|ov| ov.moving);
-        let is_basic = marker.model_path.starts_with("basic_mesh:")
-            || marker
-                .metadata
-                .as_object()
-                .is_some_and(|o| o.contains_key("basic_mesh"));
+        let is_terrain = is_terrain_marker(marker);
+        let is_basic = !is_terrain
+            && (marker.model_path.starts_with("basic_mesh:")
+                || marker
+                    .metadata
+                    .as_object()
+                    .is_some_and(|o| o.contains_key("basic_mesh")));
 
-        // Procedural Basic Mesh: update geometry & material smoothly IN-PLACE (zero flicker!)
-        if is_basic
+        // Procedural 3D Terrain: update heightfield mesh, material & TerrainHeightCache IN-PLACE (zero flicker!)
+        if is_terrain
+            && let Some(cfg) = parse_terrain_config(marker)
+        {
+            if comp.basic_mesh_child.is_none() {
+                commands.entity(entity).despawn();
+                continue;
+            }
+            present.insert(comp.id);
+            alive_terrain_ids.insert(comp.id);
+            if comp.model_path != marker.model_path {
+                comp.model_path = marker.model_path.clone();
+            }
+            comp.is_walking_now = false;
+
+            let is_vis_now = marker.is_spawn && !state.hidden_entity_ids.contains(&marker.id);
+            let geom_sig = cfg.geometry_signature();
+            if (geom_sig != comp.basic_geom_sig || !terrain_cache.entries.contains_key(&marker.id))
+                && let Some(child_e) = comp.basic_mesh_child
+            {
+                let (new_mesh_data, heights) = build_terrain_mesh(&cfg);
+                let new_mesh = meshes.add(new_mesh_data);
+                commands
+                    .entity(child_e)
+                    .insert(Mesh3d(new_mesh))
+                    .remove::<Aabb>();
+                comp.basic_geom_sig = geom_sig;
+                comp.bounds_dirty = true;
+                terrain_cache.upsert_from_marker(
+                    marker,
+                    &state.geo_anchor,
+                    &cfg,
+                    heights,
+                    is_vis_now,
+                );
+            } else {
+                terrain_cache.update_transform(marker, &state.geo_anchor, is_vis_now);
+            }
+
+            let mat_sig = cfg.material_signature();
+            if mat_sig != comp.basic_mat_sig
+                && let Some(mat_h) = &comp.basic_mat_handle
+                && let Some(mut mat) = materials.get_mut(mat_h)
+            {
+                *mat = build_terrain_material(
+                    &cfg,
+                    &mut tex_cache,
+                    &asset_server,
+                    &state.assets_root,
+                    &state.available_model_paths,
+                );
+                comp.basic_mat_sig = mat_sig;
+            }
+        } else if is_basic
             && let Some(cfg) = parse_basic_mesh_config(marker)
         {
             if comp.basic_mesh_child.is_none() {
@@ -1636,6 +1839,7 @@ pub fn sync_markers_system(
 
         let desired_pos = Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(lng, lat, alt));
         if is_visible
+            && !is_terrain
             && far_cull_enabled
             && selected_mid != Some(comp.id)
             && desired_pos.distance_squared(cam_pos) > far_cull_sq
@@ -1684,11 +1888,13 @@ pub fn sync_markers_system(
 
         let is_moving =
             playback_active && overrides.markers.get(&marker.id).is_some_and(|ov| ov.moving);
-        let is_basic = marker.model_path.starts_with("basic_mesh:")
-            || marker
-                .metadata
-                .as_object()
-                .is_some_and(|o| o.contains_key("basic_mesh"));
+        let is_terrain = is_terrain_marker(marker);
+        let is_basic = !is_terrain
+            && (marker.model_path.starts_with("basic_mesh:")
+                || marker
+                    .metadata
+                    .as_object()
+                    .is_some_and(|o| o.contains_key("basic_mesh")));
         let render_path = marker.model_path.clone();
 
         let (lng, lat, base_alt, rot_y, route_move_anim) =
@@ -1719,6 +1925,7 @@ pub fn sync_markers_system(
         let local = state.geo_anchor.lng_lat_alt_to_local(lng, lat, alt);
         let root_pos = Vec3::from_array(local);
         if is_visible
+            && !is_terrain
             && far_cull_enabled
             && selected_mid != Some(marker.id)
             && root_pos.distance_squared(cam_pos) > far_cull_sq
@@ -1746,6 +1953,81 @@ pub fn sync_markers_system(
         } else {
             Visibility::Hidden
         };
+
+        // Case 0: Procedural 3D Terrain
+        if is_terrain
+            && let Some(cfg) = parse_terrain_config(marker)
+        {
+            alive_terrain_ids.insert(marker.id);
+            let geom_sig = cfg.geometry_signature();
+            let mat_sig = cfg.material_signature();
+            let (mesh_data, heights) = build_terrain_mesh(&cfg);
+            let mesh_h = meshes.add(mesh_data);
+            let mat_h = materials.add(build_terrain_material(
+                &cfg,
+                &mut tex_cache,
+                &asset_server,
+                &state.assets_root,
+                &state.available_model_paths,
+            ));
+            terrain_cache.upsert_from_marker(
+                marker,
+                &state.geo_anchor,
+                &cfg,
+                heights,
+                is_visible,
+            );
+
+            let child_id = commands
+                .spawn((
+                    Mesh3d(mesh_h),
+                    MeshMaterial3d(mat_h.clone()),
+                    Transform::IDENTITY,
+                ))
+                .id();
+            let parent = commands
+                .spawn((
+                    root_tf,
+                    vis,
+                    TacticalMarkerEntity {
+                        id: marker.id,
+                        model_path: render_path,
+                        lod2_model_path: None,
+                        lod2_scale_ratio: 1.0,
+                        lod_tier: MarkerLodTier::Lod0,
+                        lod2_child: None,
+                        gltf_handle: None,
+                        idle_child: None,
+                        idle_anim_graph: None,
+                        walk_model_path: None,
+                        walk_gltf_handle: None,
+                        walk_child: None,
+                        walk_anim_graph: None,
+                        walk_scale_calibrated: true,
+                        walk_idle_secs: 0.0,
+                        action_slots: HashMap::new(),
+                        embedded_action_graphs: HashMap::new(),
+                        active_action_key: None,
+                        compare_idle_active: false,
+                        route_move_anim,
+                        is_walking_now: false,
+                        basic_mesh_child: Some(child_id),
+                        basic_geom_sig: geom_sig,
+                        basic_mat_sig: mat_sig,
+                        basic_mat_handle: Some(mat_h),
+                        idle_players_cache: Vec::new(),
+                        walk_players_cache: Vec::new(),
+                        idle_has_no_anims: true,
+                        walk_has_no_anims: true,
+                        bounds_dirty: true,
+                        last_bounds_affine: bevy::math::Affine3A::IDENTITY,
+                        anim_culled: false,
+                    },
+                ))
+                .id();
+            commands.entity(parent).add_child(child_id);
+            continue;
+        }
 
         // Case 1: Procedural Basic Mesh
         if is_basic
@@ -1985,6 +2267,7 @@ pub fn sync_markers_system(
         }
     }
 
+    terrain_cache.retain_ids(&alive_terrain_ids);
     bench.lod0_active_count = lod0_count;
     bench.lod2_active_count = lod2_count;
     bench.far_culled_count = far_culled_count;
@@ -4260,22 +4543,27 @@ fn draw_3d_corner_brackets(gizmos: &mut Gizmos, min: Vec3, max: Vec3, color: Col
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn map_interaction_system(
     keys: Res<ButtonInput<KeyCode>>,
     mouse_buttons: Res<ButtonInput<MouseButton>>,
     window: Single<&Window, With<PrimaryWindow>>,
     ui_state: Res<UiPointerState>,
     mut state: ResMut<AppState>,
-    playback: Res<PlaybackState>,
-    overrides: Res<PlaybackOverrides>,
-    marker_bounds: Res<MarkerWorldBounds>,
+    (playback, overrides, marker_bounds, terrain_cache): (
+        Res<PlaybackState>,
+        Res<PlaybackOverrides>,
+        Res<MarkerWorldBounds>,
+        Res<TerrainHeightCache>,
+    ),
     mut gizmo_state: ResMut<TransformGizmoState>,
-    mut poly_edit: ResMut<PolygonEditState>,
-    mut plot_line_edit: ResMut<PlotLineEditState>,
-    mut route_edit: ResMut<RouteEditState>,
-    api: Res<ApiClientBridge>,
-    ws: Res<WsClientBridge>,
+    (mut poly_edit, mut plot_line_edit, mut route_edit, mut terrain_sculpt): (
+        ResMut<PolygonEditState>,
+        ResMut<PlotLineEditState>,
+        ResMut<RouteEditState>,
+        ResMut<TerrainSculptState>,
+    ),
+    (api, ws): (Res<ApiClientBridge>, Res<WsClientBridge>),
     cam_q: Query<(&Camera, &GlobalTransform), With<crate::map::camera::TacticalCamera>>,
     pick: ScenePickParams,
 ) {
@@ -4287,8 +4575,10 @@ pub fn map_interaction_system(
         poly_edit.clear();
         plot_line_edit.clear();
         route_edit.clear();
+        terrain_sculpt.stop();
         state.dragging_catalog_entry = None;
         state.dragging_basic_mesh = None;
+        state.dragging_terrain_preset = None;
         state.catalog_drop_world_pos = None;
         return;
     }
@@ -4299,6 +4589,7 @@ pub fn map_interaction_system(
         poly_edit.clear();
         plot_line_edit.clear();
         route_edit.clear();
+        terrain_sculpt.stop();
         state.picking_marker_for_anim_id = None;
         state.picking_shoot_for_anim_id = None;
         state.picking_pointer_for_anim_id = None;
@@ -4308,7 +4599,17 @@ pub fn map_interaction_system(
         state.selected_traffic_light = None;
         state.dragging_catalog_entry = None;
         state.dragging_basic_mesh = None;
+        state.dragging_terrain_preset = None;
         state.catalog_drop_world_pos = None;
+        return;
+    }
+
+    if terrain_sculpt.is_active() {
+        // Terrain 3D Sculpt Brush owns Left-Click/Drag inside the viewport while active
+        gizmo_state.cancel();
+        poly_edit.clear();
+        plot_line_edit.clear();
+        route_edit.clear();
         return;
     }
 
@@ -4844,7 +5145,14 @@ pub fn map_interaction_system(
     if gizmo_state.active_drag.is_some() && mouse_buttons.pressed(MouseButton::Left) {
         if let Some(cursor_px) = window.cursor_position() {
             let mut drag = gizmo_state.active_drag.take().unwrap();
-            update_gizmo_drag(&mut drag, cursor_px, &mut state, camera, cam_gtf);
+            update_gizmo_drag(
+                &mut drag,
+                cursor_px,
+                &mut state,
+                &terrain_cache,
+                camera,
+                cam_gtf,
+            );
             gizmo_state.active_drag = Some(drag);
         }
         return;

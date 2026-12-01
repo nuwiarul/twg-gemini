@@ -36,8 +36,12 @@ use crate::{
     net::client::{ApiClientBridge, ApiCommand},
     scene::{
         basic_mesh::{BasicMeshShape, is_basic_mesh_marker, parse_basic_mesh_config},
-        markers::{current_auth, spawn_basic_mesh_at_map_center, spawn_marker_at_map_center},
+        markers::{
+            current_auth, spawn_basic_mesh_at_map_center, spawn_marker_at_map_center,
+            spawn_terrain_at_map_center,
+        },
         playback::route_total_length_m,
+        terrain::{TerrainPreset, is_terrain_marker, parse_terrain_config},
     },
     state::{
         AnimCategory, AppState, LayerLockFilter, LayerVisibilityFilter, LeftTab, PlaybackState,
@@ -587,13 +591,13 @@ fn draw_layers_tab(
     let unit_markers: Vec<twg_shared::models::Marker> = state
         .markers
         .iter()
-        .filter(|m| !is_basic_mesh_marker(m))
+        .filter(|m| !is_basic_mesh_marker(m) && !is_terrain_marker(m))
         .cloned()
         .collect();
     let mesh_markers: Vec<twg_shared::models::Marker> = state
         .markers
         .iter()
-        .filter(|m| is_basic_mesh_marker(m))
+        .filter(|m| is_basic_mesh_marker(m) || is_terrain_marker(m))
         .cloned()
         .collect();
 
@@ -777,10 +781,12 @@ fn draw_layers_tab(
                 .iter()
                 .filter(|m| {
                     let locked = state.is_marker_locked(m);
+                    let is_trn = is_terrain_marker(m);
                     state.matches_layer_filters(m.is_spawn, locked)
                         && (filter.is_empty()
                             || m.name.to_lowercase().contains(&filter)
-                            || "mesh".contains(&filter))
+                            || "mesh".contains(&filter)
+                            || (is_trn && "terrain".contains(&filter)))
                 })
                 .count()
                 + bldgs
@@ -795,9 +801,9 @@ fn draw_layers_tab(
                     })
                     .count();
             let bm_header = if has_active_filter {
-                format!("Buildings / Mesh ({bm_filtered_count}/{bm_total})")
+                format!("Buildings / Mesh / Terrain ({bm_filtered_count}/{bm_total})")
             } else {
-                format!("Buildings / Mesh ({bm_total})")
+                format!("Buildings / Mesh / Terrain ({bm_total})")
             };
             egui::CollapsingHeader::new(
                 egui::RichText::new(bm_header)
@@ -810,7 +816,7 @@ fn draw_layers_tab(
             .show(ui, |ui| {
                 let mut shown = 0;
 
-                // 2a. Basic Mesh markers
+                // 2a. Basic Mesh & Terrain markers
                 for m in &mesh_markers {
                     let can_edit = state.can_edit_marker(m);
                     let vis = state.is_marker_effectively_visible(m);
@@ -818,13 +824,21 @@ fn draw_layers_tab(
                     if !state.matches_layer_filters(vis, locked) {
                         continue;
                     }
-                    let shape_tag = parse_basic_mesh_config(m)
-                        .map(|c| c.shape.tag())
-                        .unwrap_or("MSH");
+                    let is_trn = is_terrain_marker(m);
+                    let shape_tag = if is_trn {
+                        parse_terrain_config(m)
+                            .map(|c| c.preset.tag())
+                            .unwrap_or("TRN")
+                    } else {
+                        parse_basic_mesh_config(m)
+                            .map(|c| c.shape.tag())
+                            .unwrap_or("MSH")
+                    };
                     if !filter.is_empty()
                         && !m.name.to_lowercase().contains(&filter)
                         && !shape_tag.to_lowercase().contains(&filter)
                         && !"mesh".contains(&filter)
+                        && !(is_trn && "terrain".contains(&filter))
                     {
                         continue;
                     }
@@ -3691,6 +3705,8 @@ fn draw_basic_mesh_tab(
 
     let mut add_shape: Option<BasicMeshShape> = None;
     let mut start_drag_shape: Option<BasicMeshShape> = None;
+    let mut add_terrain: Option<TerrainPreset> = None;
+    let mut start_drag_terrain: Option<TerrainPreset> = None;
     let mut toggle_draw_poly_from_card: Option<ToolMode> = None;
     let draw_ground_poly_active = state.tool_mode == ToolMode::DrawGroundPolygon;
 
@@ -3698,6 +3714,143 @@ fn draw_basic_mesh_tab(
         .id_salt("godot_basic_mesh_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            // Dedicated Section: Terrain 3D (Kontur & Sculpting)
+            egui::CollapsingHeader::new(
+                egui::RichText::new("Terrain 3D / Kontur (6 Preset)")
+                    .size(12.0)
+                    .strong()
+                    .color(egui::Color32::from_rgb(110, 231, 183)),
+            )
+            .id_salt("basic_mesh_terrain_section")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Drag ke peta 3D atau klik '+ Tambah' — dukung Pahat 3D (Sculpt), Bioma & Auto-Snap Unit",
+                    )
+                    .size(10.0)
+                    .color(egui::Color32::from_rgb(148, 163, 184)),
+                );
+                ui.add_space(4.0);
+
+                for &preset in TerrainPreset::ALL {
+                    let is_dragging = state.dragging_terrain_preset == Some(preset);
+                    let card_bg = if is_dragging {
+                        egui::Color32::from_rgb(6, 78, 59)
+                    } else {
+                        egui::Color32::from_rgb(19, 32, 42)
+                    };
+                    let card_stroke = if is_dragging {
+                        egui::Color32::from_rgb(52, 211, 153)
+                    } else {
+                        egui::Color32::from_rgb(38, 72, 74)
+                    };
+
+                    egui::Frame::new()
+                        .fill(card_bg)
+                        .stroke(egui::Stroke::new(1.0, card_stroke))
+                        .corner_radius(5.0)
+                        .inner_margin(egui::Margin::symmetric(7, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let total_w = ui.available_width();
+                            let btn_w = 68.0_f32;
+                            let info_w = (total_w - btn_w - 6.0).max(80.0);
+
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let info_resp = ui
+                                    .allocate_ui_with_layout(
+                                        egui::vec2(info_w, 34.0),
+                                        egui::Layout::top_down(egui::Align::LEFT),
+                                        |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 4.0;
+                                                let tag_col = if preset == TerrainPreset::Free {
+                                                    egui::Color32::from_rgb(250, 204, 21)
+                                                } else {
+                                                    egui::Color32::from_rgb(52, 211, 153)
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(format!("[{}]", preset.tag()))
+                                                        .size(9.5)
+                                                        .strong()
+                                                        .color(tag_col),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(preset.label())
+                                                        .size(11.5)
+                                                        .strong()
+                                                        .color(egui::Color32::WHITE),
+                                                );
+                                            });
+                                            ui.label(
+                                                egui::RichText::new(preset.subtitle())
+                                                    .size(9.5)
+                                                    .color(egui::Color32::from_rgb(148, 163, 184)),
+                                            );
+                                        },
+                                    )
+                                    .response;
+
+                                let drag_resp = ui.interact(
+                                    info_resp.rect,
+                                    ui.make_persistent_id(("terrain_preset_drag", preset.slug())),
+                                    egui::Sense::click_and_drag(),
+                                );
+                                if editable && drag_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                                }
+                                if drag_resp.drag_started() && editable {
+                                    start_drag_terrain = Some(preset);
+                                }
+                                let _ = drag_resp.on_hover_text(if !editable {
+                                    "Hentikan Play Mode (Stop) untuk menambah Terrain 3D"
+                                } else {
+                                    "Tarik (drag) ke peta 3D untuk meletakkan Terrain ini"
+                                });
+
+                                let add_btn = egui::Button::new(
+                                    egui::RichText::new("+ Tambah")
+                                        .size(10.5)
+                                        .strong()
+                                        .color(if editable {
+                                            egui::Color32::WHITE
+                                        } else {
+                                            egui::Color32::from_rgb(100, 116, 139)
+                                        }),
+                                )
+                                .fill(if editable {
+                                    egui::Color32::from_rgb(5, 150, 105)
+                                } else {
+                                    egui::Color32::from_rgb(30, 41, 59)
+                                })
+                                .min_size(egui::vec2(btn_w, 28.0));
+                                if ui
+                                    .add_enabled(editable, add_btn)
+                                    .on_hover_text("Tambahkan Terrain 3D ini ke tengah peta")
+                                    .clicked()
+                                {
+                                    add_terrain = Some(preset);
+                                }
+                            });
+                        });
+                    ui.add_space(4.0);
+                }
+            });
+
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(4.0);
+
+            ui.label(
+                egui::RichText::new("Basic Mesh 3D (Bentuk Dasar)")
+                    .size(11.5)
+                    .strong()
+                    .color(egui::Color32::from_rgb(196, 181, 253)),
+            );
+            ui.add_space(4.0);
+
             for &shape in BasicMeshShape::ALL {
                 let is_poly_card = shape == BasicMeshShape::Polygon;
                 let is_ground_poly_card = shape == BasicMeshShape::GroundPolygon;
@@ -3882,6 +4035,27 @@ fn draw_basic_mesh_tab(
     if let Some(shape) = start_drag_shape {
         state.dragging_basic_mesh = Some(shape);
         state.dragging_catalog_entry = None;
+        state.dragging_terrain_preset = None;
+    }
+
+    if let Some(preset) = start_drag_terrain {
+        state.dragging_terrain_preset = Some(preset);
+        state.dragging_basic_mesh = None;
+        state.dragging_catalog_entry = None;
+    }
+
+    if let Some(preset) = add_terrain {
+        if editable {
+            if spawn_terrain_at_map_center(state, tcam, api, preset) {
+                state.status_banner = Some(format!(
+                    "Terrain '{}' ditambahkan — atur preset, ukuran, material, atau klik 'Mulai Pahat 3D' di Inspector.",
+                    preset.label()
+                ));
+            }
+        } else {
+            state.status_banner =
+                Some("Hentikan Play Mode (Stop) untuk menambahkan objek baru.".into());
+        }
     }
 
     if let Some(shape) = add_shape {

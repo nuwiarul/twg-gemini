@@ -65,6 +65,8 @@ use crate::{
         skybox::{FillSkyLight, PrimarySunLight, SkyboxManager, sync_skybox_system},
         benchmark::{PerformanceBenchmarkState, performance_benchmark_system},
         tactical_arrow::{TacticalArrowVisualPool, tactical_arrow_visual_system},
+        terrain::TerrainHeightCache,
+        terrain_sculpt::{TerrainSculptState, terrain_sculpt_system},
         traffic::{TrafficVisualPool, traffic_visual_system},
         video_recorder::{VideoRecorderState, video_recorder_system},
         viewport_shading::{setup_viewport_shading_system, sync_viewport_shading_system},
@@ -341,6 +343,8 @@ fn main() {
         .init_resource::<SkyboxManager>()
         .init_resource::<MarkerWorldBounds>()
         .init_resource::<BasicMeshTextureCache>()
+        .init_resource::<TerrainHeightCache>()
+        .init_resource::<TerrainSculptState>()
         .init_resource::<AssetPreviewStage>()
         .init_resource::<MediaPreviewPlayer>()
         .init_resource::<ScenarioAudio>()
@@ -396,6 +400,7 @@ fn main() {
                     tile_streaming_system,
                     indoor_grid_system,
                     sync_skybox_system,
+                    terrain_sculpt_system,
                 )
                     .chain(),
                 (

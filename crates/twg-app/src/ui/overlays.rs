@@ -7,7 +7,8 @@ use crate::{
         basic_mesh::BasicMeshShape, gizmo::compute_gizmo_world_radius,
         markers::MarkerWorldBounds, parse_hex_color, play_rts::PlayRtsState,
         playback::PlaybackOverrides, pointer_arrow::PointerArrowVisualPool,
-        tactical_arrow::TacticalArrowVisualPool,
+        tactical_arrow::TacticalArrowVisualPool, terrain::TerrainPreset,
+        terrain_sculpt::TerrainSculptState,
     },
     state::{AnimRunStatus, AppState, PlaybackState, ToolMode},
 };
@@ -711,6 +712,107 @@ pub fn draw_basic_mesh_drag_ghost(
         sub_galley,
         sub_col,
     );
+}
+
+pub fn draw_terrain_drag_ghost(
+    ctx: &egui::Context,
+    pointer: egui::Pos2,
+    preset: TerrainPreset,
+    drop_lnglat: Option<(f64, f64)>,
+) {
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::new("twg_terrain_drag_ghost"),
+    ));
+    let title = format!("[TRN:{}] Terrain {}", preset.tag(), preset.label());
+    let subtitle = if let Some((lng, lat)) = drop_lnglat {
+        format!("Lepas untuk letakkan di peta ({:.5}, {:.5})", lat, lng)
+    } else {
+        "Tarik ke area peta 3D untuk meletakkan Terrain... (Esc batal)".to_string()
+    };
+
+    let title_galley = painter.layout_no_wrap(
+        title,
+        egui::FontId::proportional(12.0),
+        egui::Color32::WHITE,
+    );
+    let sub_col = if drop_lnglat.is_some() {
+        egui::Color32::from_rgb(110, 231, 183)
+    } else {
+        egui::Color32::from_rgb(186, 230, 253)
+    };
+    let sub_galley = painter.layout_no_wrap(subtitle, egui::FontId::proportional(10.5), sub_col);
+
+    let pad = egui::vec2(10.0, 7.0);
+    let width = title_galley.size().x.max(sub_galley.size().x) + pad.x * 2.0;
+    let height = title_galley.size().y + 3.0 + sub_galley.size().y + pad.y * 2.0;
+    let rect =
+        egui::Rect::from_min_size(pointer + egui::vec2(16.0, 14.0), egui::vec2(width, height));
+
+    let border = egui::Color32::from_rgb(16, 185, 129);
+    painter.rect_filled(
+        rect,
+        6.0,
+        egui::Color32::from_rgba_unmultiplied(10, 24, 28, 240),
+    );
+    painter.rect_stroke(
+        rect,
+        6.0,
+        egui::Stroke::new(1.5, border),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(rect.min + pad, title_galley, egui::Color32::WHITE);
+    painter.galley(
+        rect.min + egui::vec2(pad.x, pad.y + 16.0),
+        sub_galley,
+        sub_col,
+    );
+}
+
+/// Top-left HUD pill shown while 3D Terrain Sculpt Brush mode is active in Plot Editor.
+pub fn draw_terrain_sculpt_hud(
+    ctx: &egui::Context,
+    clip_rect: egui::Rect,
+    sculpt: &TerrainSculptState,
+) {
+    if !sculpt.is_active() {
+        return;
+    }
+    let painter = ctx
+        .layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("twg_terrain_sculpt_hud"),
+        ))
+        .with_clip_rect(clip_rect);
+
+    let elev_text = sculpt
+        .hover_world_pos
+        .map(|p| format!("  •  Elevasi: {:.1}m", p.y))
+        .unwrap_or_default();
+    let text = format!(
+        "MODE PAHAT TERRAIN: {}  •  Radius {:.0}m ([/])  •  Drag Kiri: Pahat  •  Shift: Balik  •  Ctrl+Z: Undo  •  Esc: Selesai{}",
+        sculpt.brush.label(),
+        sculpt.radius_m,
+        elev_text
+    );
+    let font = egui::FontId::proportional(11.5);
+    let text_col = egui::Color32::from_rgb(167, 243, 208);
+    let galley = painter.layout_no_wrap(text, font, text_col);
+    let pad = egui::vec2(10.0, 5.0);
+    let origin = clip_rect.left_top() + egui::vec2(12.0, 12.0);
+    let rect = egui::Rect::from_min_size(origin, galley.size() + pad * 2.0);
+    painter.rect_filled(
+        rect,
+        6.0,
+        egui::Color32::from_rgba_unmultiplied(6, 48, 38, 232),
+    );
+    painter.rect_stroke(
+        rect,
+        6.0,
+        egui::Stroke::new(1.2, egui::Color32::from_rgb(16, 185, 129)),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(rect.min + pad, galley, text_col);
 }
 
 /// Draws Play Skenario RTS marquee selection box and a compact bottom-center tactical status
