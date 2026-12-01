@@ -19,7 +19,7 @@ LOGOS_DIR=""
 ORG_NAME=""
 ORG_SUBTITLE=""
 APP_TITLE=""
-VERSION="0.1.0"
+VERSION=""
 RELEASE_NOTES=""
 SIGN_IDENTITY="-"
 SKIP_BUILD=0
@@ -53,7 +53,6 @@ if [[ -n "$PUBLIC_SERVER_URL" ]]; then export TWG_PUBLIC_SERVER_URL="$PUBLIC_SER
 if [[ -n "$ORG_NAME" ]]; then export TWG_ORG_NAME="$ORG_NAME"; fi
 if [[ -n "$ORG_SUBTITLE" ]]; then export TWG_ORG_SUBTITLE="$ORG_SUBTITLE"; fi
 if [[ -n "$APP_TITLE" ]]; then export TWG_APP_TITLE="$APP_TITLE"; fi
-export TWG_APP_VERSION="$VERSION"
 
 if [[ -n "${TWG_BRAND_DIR:-}" ]]; then
   RESOLVED_BRAND_DIR="$TWG_BRAND_DIR"
@@ -67,6 +66,28 @@ if [[ ! -d "$RESOLVED_BRAND_DIR" ]]; then
   exit 1
 fi
 BRAND_SLUG="$(basename "$RESOLVED_BRAND_DIR")"
+
+# Read APP_VERSION & RELEASE_NOTES from brand.env unless explicitly overridden via CLI arg
+read_brand_env_key() {
+  local key="$1"
+  local file="$RESOLVED_BRAND_DIR/brand.env"
+  [[ -f "$file" ]] || return 0
+  local line
+  line="$(grep -E "^[[:space:]]*${key}[[:space:]]*=" "$file" | tail -n 1 || true)"
+  [[ -n "$line" ]] || return 0
+  local val="${line#*=}"
+  val="$(printf '%s' "$val" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
+  printf '%s' "$val"
+}
+
+if [[ -z "$VERSION" ]]; then
+  VERSION="$(read_brand_env_key APP_VERSION)"
+  VERSION="${VERSION:-0.1.0}"
+fi
+if [[ -z "$RELEASE_NOTES" ]]; then
+  RELEASE_NOTES="$(read_brand_env_key RELEASE_NOTES)"
+fi
+export TWG_APP_VERSION="$VERSION"
 
 DIST_DIR="$REPO_ROOT/dist/macos"
 mkdir -p "$DIST_DIR"

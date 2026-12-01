@@ -58,9 +58,13 @@ Setiap script packaging otomatis menghasilkan folder siap unggah di **`dist/rele
 - `manifest.json` lengkap dengan `version`, `notes`, `sha256`, `size_bytes`, dan `format`.
 
 ### Cara Merilis Versi Baru ke Server Publik Polda
-1. Build rilis baru dengan nomor versi lebih tinggi (misal `-Version 0.2.0 -ReleaseNotes "Perbaikan bug & fitur baru"`).
-2. Unggah isi `dist/releases/<nama-brand>/` ke folder `releases/` (atau `releases/<nama-brand>/`) pada server publik `twg-server` (lokasi default diatur lewat env `RELEASES_DIR=releases`).
-3. Saat aplikasi `twg-app` (build release) dibuka di komputer pengguna:
+1. Naikkan `APP_VERSION` (misal `APP_VERSION=0.2.0`) dan isi `RELEASE_NOTES=...` di `packaging/brands/<nama-brand>/brand.env`.
+2. Jalankan script packaging **tanpa perlu mengetik `-Version` / `--version`** (otomatis dibaca dari `brand.env`, namun tetap bisa di-override lewat parameter terminal jika perlu):
+   - **Windows**: `.\packaging\windows\package-windows.ps1 -Brand polda-bali`
+   - **Linux**: `bash packaging/linux/package-linux.sh --brand polda-bali`
+   - **macOS**: `bash packaging/macos/package-macos.sh --brand polda-bali --arch universal`
+3. Unggah isi `dist/releases/<nama-brand>/` ke folder `releases/` (atau `releases/<nama-brand>/`) pada server publik `twg-server` (lokasi default diatur lewat env `RELEASES_DIR=releases`).
+4. Saat aplikasi `twg-app` (build release) dibuka di komputer pengguna:
    - Aplikasi otomatis mengecek `GET /api/v1/updates/latest?platform=...&brand=...` ke Server Publik bawaan (timeout 5 detik).
    - Jika ada versi lebih baru → otomatis masuk ke **Halaman Update**, mengunduh, memverifikasi **SHA-256**, mengganti binary, dan **restart otomatis**.
    - Jika server offline / error / unduhan gagal → aplikasi tetap **fail-open** dengan tombol **Coba Lagi** dan **Lanjut ke Aplikasi** agar operasional tidak terhenti.

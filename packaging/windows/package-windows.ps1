@@ -7,7 +7,7 @@
     [string]$OrgName = "",
     [string]$OrgSubtitle = "",
     [string]$AppTitle = "",
-    [string]$Version = "0.1.0",
+    [string]$Version = "",
     [string]$ReleaseNotes = "",
     [switch]$SkipBuild,
     [switch]$IncludeOfflineSeed,
@@ -38,7 +38,6 @@ try {
     if ($OrgName)         { $env:TWG_ORG_NAME = $OrgName }
     if ($OrgSubtitle)     { $env:TWG_ORG_SUBTITLE = $OrgSubtitle }
     if ($AppTitle)        { $env:TWG_APP_TITLE = $AppTitle }
-    $env:TWG_APP_VERSION = $Version
 
     $ResolvedBrandDir = if ($env:TWG_BRAND_DIR) {
         if ([System.IO.Path]::IsPathRooted($env:TWG_BRAND_DIR)) { $env:TWG_BRAND_DIR } else { Join-Path $RepoRoot $env:TWG_BRAND_DIR }
@@ -50,6 +49,35 @@ try {
     if (-not (Test-Path $ResolvedBrandDir)) {
         throw "Brand profile folder not found: $ResolvedBrandDir (contoh: -Brand polda-bali atau -Brand polda-jateng)"
     }
+
+    # Read APP_VERSION & RELEASE_NOTES from brand.env unless explicitly overridden via CLI param
+    $BrandEnvMap = @{}
+    $BrandEnvFile = Join-Path $ResolvedBrandDir "brand.env"
+    if (Test-Path $BrandEnvFile) {
+        foreach ($rawLine in (Get-Content -Path $BrandEnvFile)) {
+            $line = $rawLine.Trim()
+            if (-not $line -or $line.StartsWith("#")) { continue }
+            $eqIdx = $line.IndexOf("=")
+            if ($eqIdx -lt 1) { continue }
+            $k = $line.Substring(0, $eqIdx).Trim()
+            $v = $line.Substring($eqIdx + 1).Trim()
+            if ($v.Length -ge 2 -and (($v.StartsWith('"') -and $v.EndsWith('"')) -or ($v.StartsWith("'") -and $v.EndsWith("'")))) {
+                $v = $v.Substring(1, $v.Length - 2)
+            }
+            $BrandEnvMap[$k] = $v
+        }
+    }
+    if (-not $Version) {
+        if ($BrandEnvMap["APP_VERSION"]) {
+            $Version = $BrandEnvMap["APP_VERSION"]
+        } else {
+            $Version = "0.1.0"
+        }
+    }
+    if (-not $ReleaseNotes -and $BrandEnvMap["RELEASE_NOTES"]) {
+        $ReleaseNotes = $BrandEnvMap["RELEASE_NOTES"]
+    }
+    $env:TWG_APP_VERSION = $Version
 
     $ResolvedLogosDir = if ($env:TWG_BRAND_LOGOS_DIR) {
         if ([System.IO.Path]::IsPathRooted($env:TWG_BRAND_LOGOS_DIR)) { $env:TWG_BRAND_LOGOS_DIR } else { Join-Path $RepoRoot $env:TWG_BRAND_LOGOS_DIR }
