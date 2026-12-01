@@ -6,14 +6,14 @@ use twg_shared::{
         ANIM_TYPE_WIND_SIM, EarthquakeAnimConfig, EarthquakePreset, EarthquakeRadiusUnit,
         RainAnimConfig, RainCoverage, RainPreset, TornadoMotion, TsunamiAnimConfig,
         TsunamiEndBehavior, TsunamiPreset, TsunamiSweepPose, TsunamiSweptObject, TsunamiWidthUnit,
-        VolcanoAnimConfig, VolcanoPreset,
-        WaterAnimConfig, WaterSimKind, WindAnimConfig, WindCoverage, WindPreset, WindSimMode,
-        is_earthquake_anim, is_rain_anim, is_tsunami_anim, is_volcano_anim, is_water_anim,
-        is_wind_anim, parse_earthquake_anim_config, parse_rain_anim_config,
-        parse_tsunami_anim_config, parse_volcano_anim_config, parse_water_anim_config,
-        parse_wind_anim_config, write_earthquake_anim_config, write_rain_anim_config,
-        write_tsunami_anim_config, write_volcano_anim_config, write_water_anim_config,
-        write_wind_anim_config,
+        VolcanoAnimConfig, VolcanoPreset, WaterAnimConfig, WaterEdgeStyle, WaterFloatPose,
+        WaterObjectBehavior, WaterSimKind, WaterSinkTrigger, WaterTrackedObject, WindAnimConfig,
+        WindCoverage, WindPreset, WindSimMode, is_earthquake_anim, is_rain_anim, is_tsunami_anim,
+        is_volcano_anim, is_water_anim, is_wind_anim, parse_earthquake_anim_config,
+        parse_rain_anim_config, parse_tsunami_anim_config, parse_volcano_anim_config,
+        parse_water_anim_config, parse_wind_anim_config, point_in_water_polygon_lnglat,
+        write_earthquake_anim_config, write_rain_anim_config, write_tsunami_anim_config,
+        write_volcano_anim_config, write_water_anim_config, write_wind_anim_config,
     },
     models::Anim,
 };
@@ -23,7 +23,9 @@ use crate::{
     map::camera::TacticalCamera,
     net::client::{ApiClientBridge, ApiCommand},
     scene::{markers::current_auth, terrain::is_terrain_marker},
-    state::{AnimRunStatus, AppState, PlaybackState, SelectedEntity, ToolMode},
+    state::{
+        AnimRunStatus, AppState, PlaybackState, SelectedEntity, ToolMode, WaterSinkRunState,
+    },
     ui::{
         right_panel::inspector_card,
         spinner::{SpinnerConfig, numeric_spinner_w},
@@ -34,9 +36,14 @@ pub fn anim_summary(state: &AppState, anim: &Anim) -> String {
     if is_water_anim(anim) {
         let cfg = parse_water_anim_config(anim);
         let pts = anim.geom.len();
+        let obj_note = if !cfg.water_objects.is_empty() {
+            format!("  •  {} objek", cfg.water_objects.len())
+        } else {
+            String::new()
+        };
         match cfg.kind {
             WaterSimKind::Flood => format!(
-                "{}  •  Naik {:.1}m -> {:.1}m ({:.0} dtk)  •  {} titik",
+                "{}  •  Naik {:.1}m -> {:.1}m ({:.0} dtk)  •  {} titik{obj_note}",
                 cfg.kind.label(),
                 cfg.start_level_m,
                 cfg.target_level_m,
@@ -44,7 +51,7 @@ pub fn anim_summary(state: &AppState, anim: &Anim) -> String {
                 pts
             ),
             WaterSimKind::Ocean | WaterSimKind::River => format!(
-                "{}  •  Ombak {:.2}m  •  Arus {:.1} m/s  •  {} titik",
+                "{}  •  Ombak {:.2}m  •  Arus {:.1} m/s  •  {} titik{obj_note}",
                 cfg.kind.label(),
                 cfg.wave_height_m,
                 cfg.flow_speed_mps,
@@ -1431,6 +1438,7 @@ fn draw_water_inspector(
             let prev_kind = cfg.kind;
             egui::ComboBox::from_id_salt(("water_kind", anim.id))
                 .width(ui.available_width())
+                .truncate()
                 .selected_text(cfg.kind.label())
                 .show_ui(ui, |ui| {
                     for &k in WaterSimKind::ALL {
@@ -1439,8 +1447,79 @@ fn draw_water_inspector(
                 });
             if cfg.kind != prev_kind {
                 let keep_preview = cfg.always_preview_in_editor;
+                let keep_alt = cfg.base_altitude_m;
+                let keep_objs = cfg.water_objects.clone();
                 cfg = WaterAnimConfig::default_for(cfg.kind);
                 cfg.always_preview_in_editor = keep_preview;
+                cfg.base_altitude_m = keep_alt;
+                cfg.water_objects = keep_objs;
+            }
+
+            ui.add_space(5.0);
+            ui.label("Gaya Tepi Air:");
+            let mut style = cfg.effective_edge_style();
+            egui::ComboBox::from_id_salt(("water_edge_style", anim.id))
+                .width(ui.available_width())
+                .truncate()
+                .selected_text(style.label())
+                .show_ui(ui, |ui| {
+                    for &st in WaterEdgeStyle::ALL {
+                        ui.selectable_value(&mut style, st, st.label());
+                    }
+                });
+            if style != cfg.effective_edge_style() {
+                cfg.edge_style = Some(style);
+                if style == WaterEdgeStyle::NaturalShore
+                    && cfg.kind != WaterSimKind::Flood
+                    && cfg.start_level_m > 0.2
+                {
+                    cfg.start_level_m = match cfg.kind {
+                        WaterSimKind::Ocean => 0.08,
+                        WaterSimKind::River => 0.05,
+                        WaterSimKind::Flood => cfg.start_level_m,
+                    };
+                    cfg.target_level_m = cfg.start_level_m;
+                } else if style == WaterEdgeStyle::RaisedPool && cfg.start_level_m < 0.25 {
+                    cfg.start_level_m = 0.6;
+                    if cfg.kind != WaterSimKind::Flood {
+                        cfg.target_level_m = cfg.start_level_m;
+                    }
+                }
+            }
+            ui.label(
+                egui::RichText::new(match style {
+                    WaterEdgeStyle::NaturalShore => {
+                        "Tepi air memudar halus menyatu dengan peta datar tanpa dinding kotak."
+                    }
+                    WaterEdgeStyle::RaisedPool => {
+                        "Permukaan terangkat dengan dinding samping (kolam, bendungan, banjir)."
+                    }
+                })
+                .size(9.5)
+                .color(egui::Color32::from_rgb(148, 163, 184)),
+            );
+            if style == WaterEdgeStyle::NaturalShore {
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    ui.label("Lebar Pudar Tepi:").on_hover_text(
+                        "Jarak gradasi dari tepi poligon agar pantai/sungai menyatu mulus ke peta.",
+                    );
+                    numeric_spinner_w(
+                        ui,
+                        ("wat_feather", anim.id),
+                        &mut cfg.shore_feather_m,
+                        86.0,
+                        SpinnerConfig {
+                            min: 0.5,
+                            max: 80.0,
+                            step: 0.5,
+                            drag_speed: 0.2,
+                            decimals: 1,
+                            suffix: " m",
+                            wrap_around: false,
+                        },
+                    );
+                });
             }
             ui.add_space(4.0);
             ui.checkbox(
@@ -1481,14 +1560,42 @@ fn draw_water_inspector(
         });
     });
 
-    // Card 2: Water Elevation & Flood Rise
-    inspector_card(ui, "Ketinggian Muka Air", true, |ui| {
+    // Card 2: Water Elevation, Base Altitude & Flood Rise
+    inspector_card(ui, "Ketinggian & Altitude Air", true, |ui| {
         ui.add_enabled_ui(editable, |ui| {
+            let eff_style = cfg.effective_edge_style();
             ui.horizontal(|ui| {
-                ui.label(if cfg.kind == WaterSimKind::Flood {
+                ui.label("Altitude Dasar:").on_hover_text(
+                    "Ketinggian dasar air dari tanah peta (0 m untuk peta datar OSM, atau naikkan jika dipasang di atas Terrain 3D/bukit/kawah).",
+                );
+                numeric_spinner_w(
+                    ui,
+                    ("wat_alt", anim.id),
+                    &mut cfg.base_altitude_m,
+                    88.0,
+                    SpinnerConfig {
+                        min: -50.0,
+                        max: 2000.0,
+                        step: 0.5,
+                        drag_speed: 0.2,
+                        decimals: 2,
+                        suffix: " m",
+                        wrap_around: false,
+                    },
+                );
+            });
+            ui.horizontal(|ui| {
+                let lbl = if cfg.kind == WaterSimKind::Flood {
                     "Tinggi Awal:"
+                } else if eff_style == WaterEdgeStyle::NaturalShore {
+                    "Tinggi Tengah:"
                 } else {
                     "Tinggi Permukaan:"
+                };
+                ui.label(lbl).on_hover_text(if eff_style == WaterEdgeStyle::NaturalShore {
+                    "Ketinggian tambahan di area tengah air (tepi poligon tetap menempel rata di tanah)."
+                } else {
+                    "Ketinggian muka air di atas Altitude Dasar."
                 });
                 numeric_spinner_w(
                     ui,
@@ -1573,6 +1680,7 @@ fn draw_water_inspector(
     // Card 3: Waves, Current & Visual Appearance
     inspector_card(ui, "Ombak, Arus & Warna Air", true, |ui| {
         ui.add_enabled_ui(editable, |ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 140.0).clamp(60.0, 128.0);
             ui.horizontal(|ui| {
                 ui.label("Tinggi Ombak:");
                 numeric_spinner_w(
@@ -1632,7 +1740,7 @@ fn draw_water_inspector(
                 );
             });
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Warna:");
                 for (lbl, hex) in [
                     ("Laut", "#0c5d8a"),
@@ -1660,7 +1768,403 @@ fn draw_water_inspector(
         });
     });
 
-    // Card 4: Timing
+    // Card 4: 3D Objects in Water (Float / HalfSubmerged / Sink + Shoreline Route Blocker)
+    inspector_card(ui, "Objek 3D di Perairan (Apung / Tenggelam)", true, |ui| {
+        ui.add_enabled_ui(editable, |ui| {
+            let mut block_routes = cfg.effective_block_unlisted_routes();
+            if ui
+                .checkbox(&mut block_routes, "Tahan Rute Objek Non-Daftar di Tepi Air")
+                .on_hover_text(
+                    "Objek 3D yang bergerak lewat Rute akan otomatis berhenti di tepi poligon air bila tidak masuk daftar ini (objek udara/terbang >2.5m tetap bebas melintas).",
+                )
+                .changed()
+            {
+                cfg.block_unlisted_routes = Some(block_routes);
+            }
+            ui.add_space(4.0);
+
+            let picking_this = state.tool_mode == ToolMode::PickWaterObject
+                && state.picking_water_objects_for_anim_id == Some(anim.id);
+            let btn_w = (ui.available_width() - 2.0).max(80.0);
+            let pick_btn = egui::Button::new(
+                egui::RichText::new(if picking_this {
+                    "Klik Objek 3D di Peta... (Selesai / Esc)"
+                } else {
+                    "+ Pilih Objek 3D di Peta"
+                })
+                .size(11.0)
+                .strong()
+                .color(egui::Color32::WHITE),
+            )
+            .fill(if picking_this {
+                egui::Color32::from_rgb(180, 83, 9)
+            } else {
+                egui::Color32::from_rgb(2, 132, 199)
+            })
+            .min_size(egui::vec2(btn_w, 24.0));
+            if ui.add(pick_btn).clicked() {
+                if picking_this {
+                    state.picking_water_objects_for_anim_id = None;
+                    state.tool_mode = ToolMode::Select;
+                } else {
+                    state.picking_water_objects_for_anim_id = Some(anim.id);
+                    state.tool_mode = ToolMode::PickWaterObject;
+                    state.status_banner = Some(
+                        "Mode Pilih Objek Perairan: Klik objek 3D di peta (di air atau di darat yang akan masuk via Rute) untuk tambah/lepas — Esc selesai."
+                            .into(),
+                    );
+                }
+            }
+
+            // Quick dropdown add fallback
+            let available_markers: Vec<(Uuid, String)> = state
+                .markers
+                .iter()
+                .filter(|m| {
+                    !is_terrain_marker(m)
+                        && !cfg.water_objects.iter().any(|o| o.marker_id == m.id)
+                })
+                .map(|m| (m.id, m.name.clone()))
+                .collect();
+            if !available_markers.is_empty() {
+                ui.add_space(4.0);
+                let mut add_mid: Option<Uuid> = None;
+                egui::ComboBox::from_id_salt(("water_add_obj", anim.id))
+                    .width(ui.available_width())
+                    .truncate()
+                    .selected_text("+ Tambah Objek 3D dari Daftar...")
+                    .show_ui(ui, |ui| {
+                        for (mid, name) in &available_markers {
+                            if ui.selectable_label(false, name).clicked() {
+                                add_mid = Some(*mid);
+                            }
+                        }
+                    });
+                if let Some(mid) = add_mid {
+                    cfg.water_objects.push(WaterTrackedObject::new(
+                        mid,
+                        WaterObjectBehavior::Float,
+                    ));
+                }
+            }
+
+            ui.add_space(5.0);
+            if cfg.water_objects.is_empty() {
+                ui.label(
+                    egui::RichText::new(
+                        "Belum ada objek 3D terpilih. Pilih kapal, orang berenang, korban, atau kendaraan di peta agar bisa mengapung, setengah terapung, atau tenggelam.",
+                    )
+                    .size(10.0)
+                    .color(egui::Color32::from_rgb(148, 163, 184)),
+                );
+            } else {
+                let mut remove_idx: Option<usize> = None;
+                let mut toggle_sink_preview: Option<Uuid> = None;
+                let active_sink_preview = state.water_sink_preview;
+
+                for (idx, item) in cfg.water_objects.iter_mut().enumerate() {
+                    let marker_opt = state.markers.iter().find(|m| m.id == item.marker_id);
+                    let marker_name = marker_opt
+                        .map(|m| m.name.as_str())
+                        .unwrap_or("(Objek Terhapus)");
+                    let is_inside = marker_opt.is_some_and(|m| {
+                        point_in_water_polygon_lnglat(m.lng, m.lat, &anim.geom)
+                    });
+                    let border_col = match item.behavior {
+                        WaterObjectBehavior::Float => egui::Color32::from_rgb(14, 116, 144),
+                        WaterObjectBehavior::HalfSubmerged => egui::Color32::from_rgb(180, 83, 9),
+                        WaterObjectBehavior::Sink => egui::Color32::from_rgb(190, 18, 60),
+                    };
+
+                    egui::Frame::new()
+                        .fill(egui::Color32::from_rgb(15, 23, 36))
+                        .stroke(egui::Stroke::new(1.0, border_col))
+                        .corner_radius(5.0)
+                        .inner_margin(egui::Margin::same(6))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+
+                            // Header: Name + Inside/Land badge + Remove
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(marker_name)
+                                            .size(11.0)
+                                            .strong()
+                                            .color(egui::Color32::WHITE),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .small_button(
+                                                egui::RichText::new("×")
+                                                    .color(egui::Color32::from_rgb(248, 113, 113)),
+                                            )
+                                            .on_hover_text("Hapus dari daftar objek perairan")
+                                            .clicked()
+                                        {
+                                            remove_idx = Some(idx);
+                                        }
+                                        let (loc_txt, loc_col) = if is_inside {
+                                            ("Di Air", egui::Color32::from_rgb(56, 189, 248))
+                                        } else {
+                                            ("Via Rute", egui::Color32::from_rgb(148, 163, 184))
+                                        };
+                                        ui.label(
+                                            egui::RichText::new(loc_txt)
+                                                .size(9.5)
+                                                .color(loc_col),
+                                        );
+                                    },
+                                );
+                            });
+
+                            ui.add_space(3.0);
+
+                            // 3 exclusive behavior choices (checklist-style pills)
+                            ui.scope(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+                                ui.spacing_mut().button_padding = egui::vec2(5.0, 2.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    for &beh in WaterObjectBehavior::ALL {
+                                        let sel = item.behavior == beh;
+                                        let lbl = if sel {
+                                            format!("✓ {}", beh.compact_label())
+                                        } else {
+                                            beh.compact_label().to_string()
+                                        };
+                                        if ui
+                                            .selectable_label(
+                                                sel,
+                                                egui::RichText::new(lbl).size(10.0),
+                                            )
+                                            .clicked()
+                                        {
+                                            item.behavior = beh;
+                                        }
+                                    }
+                                });
+                            });
+
+                            ui.add_space(3.0);
+
+                            // Mode-specific controls
+                            match item.behavior {
+                                WaterObjectBehavior::Float => {
+                                    ui.label(
+                                        egui::RichText::new("Gaya Mengapung:")
+                                            .size(10.0)
+                                            .color(egui::Color32::from_rgb(186, 230, 253)),
+                                    );
+                                    egui::ComboBox::from_id_salt((
+                                        "wat_fpose",
+                                        anim.id,
+                                        item.marker_id,
+                                    ))
+                                    .width(ui.available_width())
+                                    .truncate()
+                                    .selected_text(item.float_pose.label())
+                                    .show_ui(ui, |ui| {
+                                        for &p in WaterFloatPose::ALL {
+                                            ui.selectable_value(&mut item.float_pose, p, p.label());
+                                        }
+                                    });
+                                    ui.add_space(2.0);
+                                    ui.checkbox(
+                                        &mut item.drift_enabled,
+                                        "Hanyut Pelan Ikut Arus (bila diam)",
+                                    );
+                                    if item.drift_enabled {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                egui::RichText::new("Faktor Arus:").size(10.0),
+                                            );
+                                            numeric_spinner_w(
+                                                ui,
+                                                ("wat_drift", anim.id, item.marker_id),
+                                                &mut item.drift_factor,
+                                                78.0,
+                                                SpinnerConfig {
+                                                    min: 0.05,
+                                                    max: 2.0,
+                                                    step: 0.05,
+                                                    drag_speed: 0.02,
+                                                    decimals: 2,
+                                                    suffix: "x",
+                                                    wrap_around: false,
+                                                },
+                                            );
+                                        });
+                                    }
+                                }
+                                WaterObjectBehavior::HalfSubmerged => {
+                                    let mut pct = item.submerge_ratio * 100.0;
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new("Terbenam:").size(10.0),
+                                        );
+                                        if numeric_spinner_w(
+                                            ui,
+                                            ("wat_subm", anim.id, item.marker_id),
+                                            &mut pct,
+                                            80.0,
+                                            SpinnerConfig {
+                                                min: 15.0,
+                                                max: 85.0,
+                                                step: 5.0,
+                                                drag_speed: 0.5,
+                                                decimals: 0,
+                                                suffix: " %",
+                                                wrap_around: false,
+                                            },
+                                        ) {
+                                            item.submerge_ratio = (pct / 100.0).clamp(0.15, 0.85);
+                                        }
+                                    });
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Cocok digabung dengan Aksi 3D (berenang / melambaikan tangan) dan Rute.",
+                                        )
+                                        .size(9.5)
+                                        .color(egui::Color32::from_rgb(148, 163, 184)),
+                                    );
+                                }
+                                WaterObjectBehavior::Sink => {
+                                    ui.label(
+                                        egui::RichText::new("Pemicu Tenggelam:")
+                                            .size(10.0)
+                                            .color(egui::Color32::from_rgb(253, 164, 175)),
+                                    );
+                                    egui::ComboBox::from_id_salt((
+                                        "wat_strig",
+                                        anim.id,
+                                        item.marker_id,
+                                    ))
+                                    .width(ui.available_width())
+                                    .truncate()
+                                    .selected_text(item.sink_trigger.label())
+                                    .show_ui(ui, |ui| {
+                                        for &tr in WaterSinkTrigger::ALL {
+                                            ui.selectable_value(
+                                                &mut item.sink_trigger,
+                                                tr,
+                                                tr.label(),
+                                            );
+                                        }
+                                    });
+                                    ui.add_space(2.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new("Durasi:").size(10.0));
+                                        numeric_spinner_w(
+                                            ui,
+                                            ("wat_sdur", anim.id, item.marker_id),
+                                            &mut item.sink_duration_sec,
+                                            80.0,
+                                            SpinnerConfig {
+                                                min: 1.0,
+                                                max: 60.0,
+                                                step: 0.5,
+                                                drag_speed: 0.1,
+                                                decimals: 1,
+                                                suffix: " dtk",
+                                                wrap_around: false,
+                                            },
+                                        );
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new("Kemiringan:").size(10.0));
+                                        numeric_spinner_w(
+                                            ui,
+                                            ("wat_stilt", anim.id, item.marker_id),
+                                            &mut item.sink_tilt_deg,
+                                            80.0,
+                                            SpinnerConfig {
+                                                min: 0.0,
+                                                max: 85.0,
+                                                step: 2.0,
+                                                drag_speed: 0.5,
+                                                decimals: 0,
+                                                suffix: "°",
+                                                wrap_around: false,
+                                            },
+                                        );
+                                    });
+                                    if item.sink_trigger == WaterSinkTrigger::OnWaterPlay {
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new("Jeda:").size(10.0));
+                                            numeric_spinner_w(
+                                                ui,
+                                                ("wat_sdel", anim.id, item.marker_id),
+                                                &mut item.sink_delay_sec,
+                                                80.0,
+                                                SpinnerConfig {
+                                                    min: 0.0,
+                                                    max: 300.0,
+                                                    step: 1.0,
+                                                    drag_speed: 0.2,
+                                                    decimals: 1,
+                                                    suffix: " dtk",
+                                                    wrap_around: false,
+                                                },
+                                            );
+                                        });
+                                    }
+                                    ui.add_space(3.0);
+                                    let is_prev = active_sink_preview.is_some_and(|(aid, mid, _)| {
+                                        aid == anim.id && mid == item.marker_id
+                                    });
+                                    let prev_btn = egui::Button::new(
+                                        egui::RichText::new(if is_prev {
+                                            "⏹ Stop Preview Tenggelam"
+                                        } else {
+                                            "▶ Preview Tenggelam"
+                                        })
+                                        .size(10.5)
+                                        .strong()
+                                        .color(egui::Color32::WHITE),
+                                    )
+                                    .fill(if is_prev {
+                                        egui::Color32::from_rgb(180, 83, 9)
+                                    } else {
+                                        egui::Color32::from_rgb(190, 18, 60)
+                                    })
+                                    .min_size(egui::vec2(ui.available_width(), 22.0));
+                                    if ui.add(prev_btn).clicked() {
+                                        toggle_sink_preview = Some(item.marker_id);
+                                    }
+                                }
+                            }
+                        });
+                    ui.add_space(4.0);
+                }
+
+                if let Some(rm_idx) = remove_idx {
+                    let removed = cfg.water_objects.remove(rm_idx);
+                    if state
+                        .water_sink_preview
+                        .is_some_and(|(aid, mid, _)| aid == anim.id && mid == removed.marker_id)
+                    {
+                        state.water_sink_preview = None;
+                    }
+                }
+                if let Some(mid) = toggle_sink_preview {
+                    if state
+                        .water_sink_preview
+                        .is_some_and(|(aid, m, _)| aid == anim.id && m == mid)
+                    {
+                        state.water_sink_preview = None;
+                    } else {
+                        state.water_sink_preview = Some((anim.id, mid, 0.0));
+                    }
+                }
+            }
+        });
+    });
+
+    // Card 5: Timing
     inspector_card(ui, "Durasi & Jeda", true, |ui| {
         ui.add_enabled_ui(editable, |ui| {
             ui.checkbox(&mut cfg.continuous, "Aktif Terus (Sampai Stop)");
@@ -4289,6 +4793,8 @@ pub enum EnvPlayAction {
     Resume,
     Stop,
     Focus,
+    WaterSinkPlay(Uuid),
+    WaterSinkReset(Uuid),
 }
 
 pub fn draw_play_card(
@@ -4569,7 +5075,145 @@ pub fn draw_play_card(
             };
             ui.add_space(4.0);
             super::play_panel::draw_card_progress_bar(ui, status, progress);
-            ui.add_space(7.0);
+            ui.add_space(6.0);
+
+            // Per-object Sink Play/Reset controls inside Water card
+            if is_water {
+                let wcfg = parse_water_anim_config(anim);
+                let sink_items: Vec<&WaterTrackedObject> = wcfg
+                    .water_objects
+                    .iter()
+                    .filter(|o| o.behavior == WaterObjectBehavior::Sink)
+                    .collect();
+                if !sink_items.is_empty() {
+                    egui::Frame::new()
+                        .fill(egui::Color32::from_rgb(13, 21, 34))
+                        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(88, 28, 48)))
+                        .corner_radius(4.0)
+                        .inner_margin(egui::Margin::symmetric(6, 5))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                egui::RichText::new("Kontrol Tenggelamkan Objek:")
+                                    .size(9.5)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(253, 164, 175)),
+                            );
+                            ui.add_space(2.0);
+                            for sitem in sink_items {
+                                let mname = state
+                                    .markers
+                                    .iter()
+                                    .find(|m| m.id == sitem.marker_id)
+                                    .map(|m| m.name.as_str())
+                                    .unwrap_or("Objek 3D");
+                                let run = playback.water_sink_runs.get(&(anim.id, sitem.marker_id));
+                                let rstate =
+                                    run.map(|r| r.state).unwrap_or(WaterSinkRunState::Idle);
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(mname)
+                                                .size(10.5)
+                                                .color(egui::Color32::from_rgb(226, 232, 240)),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| match rstate {
+                                            WaterSinkRunState::Idle => {
+                                                let btn = egui::Button::new(
+                                                    egui::RichText::new("▶ Tenggelamkan")
+                                                        .size(10.0)
+                                                        .strong()
+                                                        .color(egui::Color32::WHITE),
+                                                )
+                                                .fill(egui::Color32::from_rgb(190, 18, 60));
+                                                if ui
+                                                    .add_enabled(can_control, btn)
+                                                    .on_hover_text(
+                                                        "Tenggelamkan objek ini perlahan lalu sembunyikan otomatis",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action = Some(EnvPlayAction::WaterSinkPlay(
+                                                        sitem.marker_id,
+                                                    ));
+                                                }
+                                            }
+                                            WaterSinkRunState::Sinking => {
+                                                let el = run.map(|r| r.elapsed_sec).unwrap_or(0.0);
+                                                let pct = ((el / sitem.sink_duration_sec.max(0.5))
+                                                    .clamp(0.0, 1.0)
+                                                    * 100.0)
+                                                    .round()
+                                                    as u32;
+                                                if ui
+                                                    .add_enabled(
+                                                        can_control,
+                                                        egui::Button::new(
+                                                            egui::RichText::new("↺")
+                                                                .size(10.0)
+                                                                .color(egui::Color32::WHITE),
+                                                        )
+                                                        .small()
+                                                        .fill(egui::Color32::from_rgb(51, 65, 85)),
+                                                    )
+                                                    .on_hover_text("Batalkan & munculkan kembali")
+                                                    .clicked()
+                                                {
+                                                    action = Some(EnvPlayAction::WaterSinkReset(
+                                                        sitem.marker_id,
+                                                    ));
+                                                }
+                                                ui.label(
+                                                    egui::RichText::new(format!("Tenggelam {pct}%"))
+                                                        .size(9.5)
+                                                        .strong()
+                                                        .color(egui::Color32::from_rgb(
+                                                            251, 191, 36,
+                                                        )),
+                                                );
+                                            }
+                                            WaterSinkRunState::Sunk => {
+                                                if ui
+                                                    .add_enabled(
+                                                        can_control,
+                                                        egui::Button::new(
+                                                            egui::RichText::new("↺ Reset")
+                                                                .size(9.5)
+                                                                .color(egui::Color32::WHITE),
+                                                        )
+                                                        .small()
+                                                        .fill(egui::Color32::from_rgb(51, 65, 85)),
+                                                    )
+                                                    .on_hover_text(
+                                                        "Munculkan kembali objek di permukaan air",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action = Some(EnvPlayAction::WaterSinkReset(
+                                                        sitem.marker_id,
+                                                    ));
+                                                }
+                                                ui.label(
+                                                    egui::RichText::new("Tenggelam ✓")
+                                                        .size(9.5)
+                                                        .strong()
+                                                        .color(egui::Color32::from_rgb(
+                                                            248, 113, 113,
+                                                        )),
+                                                );
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                        });
+                    ui.add_space(6.0);
+                }
+            }
 
             match status {
                 AnimRunStatus::Stopped => {

@@ -11,17 +11,33 @@ use bevy::{
 };
 use twg_shared::{
     environment_anim::{
-        RainAnimConfig, RainCoverage, WaterAnimConfig, WaterSimKind, is_rain_anim, is_water_anim,
-        parse_rain_anim_config, parse_water_anim_config,
+        RainAnimConfig, RainCoverage, WaterAnimConfig, WaterEdgeStyle, WaterObjectBehavior,
+        WaterSimKind, WaterSinkTrigger, is_rain_anim, is_water_anim, parse_rain_anim_config,
+        parse_water_anim_config, point_in_water_polygon_lnglat,
     },
+    geo::{GeoAnchor, haversine_distance_m},
     group_anim::collect_group_descendant_ids,
+    models::Anim,
+    route_formation::RouteMoveAnimConfig,
 };
 use uuid::Uuid;
 
 use crate::{
     map::camera::TacticalCamera,
-    scene::{skybox::PrimarySunLight, volcano_fx::VolcanoFxPool, wind_fx::WindFxPool},
-    state::{AnimRunStatus, AppState, PlaybackState, SelectedEntity, SkyboxPreset},
+    scene::{
+        markers::MarkerWorldBounds,
+        playback::{
+            MarkerPlaybackPose, MarkerTiltOverride, MarkerVisibilityOverride, PlaybackOverrides,
+            WaterSinkFxRipple,
+        },
+        skybox::PrimarySunLight,
+        terrain::is_terrain_marker,
+        volcano_fx::VolcanoFxPool,
+        wind_fx::WindFxPool,
+    },
+    state::{
+        AnimRunStatus, AppState, PlaybackState, SelectedEntity, SkyboxPreset, WaterSinkRunState,
+    },
 };
 
 #[derive(Component)]
@@ -37,12 +53,41 @@ struct WaterSurfaceRig {
     geom_sig: u64,
     /// Base subdivided top-surface XZ vertices (`[x, z]`).
     top_xz: Vec<[f32; 2]>,
+    /// Minimum distance in meters from each top vertex to the polygon shoreline boundary.
+    top_edge_dist: Vec<f32>,
     /// Triangle indices referencing `top_xz`.
     top_indices: Vec<u32>,
     /// Perimeter ring XZ vertices (ordered around the polygon outline) for side skirt walls.
     skirt_xz: Vec<[f32; 2]>,
     /// Centroid XZ in local world meters (used for relative wave phase).
     centroid_xz: [f32; 2],
+}
+
+struct WaterTopology {
+    top_xz: Vec<[f32; 2]>,
+    top_edge_dist: Vec<f32>,
+    top_indices: Vec<u32>,
+    skirt_xz: Vec<[f32; 2]>,
+}
+
+#[inline]
+fn smoothstep(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+#[inline]
+fn point_to_segment_dist(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let abx = b[0] - a[0];
+    let abz = b[1] - a[1];
+    let len_sq = abx * abx + abz * abz;
+    if len_sq <= 1e-8 {
+        return (p[0] - a[0]).hypot(p[1] - a[1]);
+    }
+    let t = (((p[0] - a[0]) * abx + (p[1] - a[1]) * abz) / len_sq).clamp(0.0, 1.0);
+    let qx = a[0] + abx * t;
+    let qz = a[1] + abz * t;
+    (p[0] - qx).hypot(p[1] - qz)
 }
 
 impl WaterSurfaceRig {
@@ -134,7 +179,7 @@ fn geom_signature(geom: &[[f64; 3]], anchor_lng: f64, anchor_lat: f64) -> u64 {
 
 /// Builds a subdivided, crack-free triangle mesh covering the exact polygon `ring_xz`,
 /// so vertex waves deform smoothly while preserving exact concave river/coastline boundaries.
-fn build_subdivided_water_topology(ring_xz: &[[f32; 2]]) -> Option<(Vec<[f32; 2]>, Vec<u32>, Vec<[f32; 2]>)> {
+fn build_subdivided_water_topology(ring_xz: &[[f32; 2]]) -> Option<WaterTopology> {
     let mut cleaned: Vec<[f32; 2]> = Vec::with_capacity(ring_xz.len());
     for &p in ring_xz {
         if cleaned
@@ -325,7 +370,27 @@ fn build_subdivided_water_topology(ring_xz: &[[f32; 2]]) -> Option<(Vec<[f32; 2]
         }
     }
 
-    Some((verts, indices, skirt))
+    // Precompute shortest distance from every subdivided top vertex to the polygon shoreline boundary
+    let mut top_edge_dist = Vec::with_capacity(verts.len());
+    for &v in &verts {
+        let mut min_d = f32::MAX;
+        for i in 0..cleaned.len() {
+            let a = cleaned[i];
+            let b = cleaned[(i + 1) % cleaned.len()];
+            let d = point_to_segment_dist(v, a, b);
+            if d < min_d {
+                min_d = d;
+            }
+        }
+        top_edge_dist.push(if min_d.is_finite() { min_d } else { 0.0 });
+    }
+
+    Some(WaterTopology {
+        top_xz: verts,
+        top_edge_dist,
+        top_indices: indices,
+        skirt_xz: skirt,
+    })
 }
 
 #[inline]
@@ -426,10 +491,13 @@ fn build_animated_water_mesh(
     let base_rgb = parse_hex_rgb(&cfg.color_hex, [0.05, 0.36, 0.54]);
     let alpha = cfg.opacity as f32;
     let foam_k = cfg.foam_intensity as f32;
+    let edge_style = cfg.effective_edge_style();
+    let base_alt = cfg.base_altitude_m as f32;
+    let feather_m = (cfg.shore_feather_m as f32).max(0.5);
 
     let top_n = rig.top_xz.len();
     let skirt_n = rig.skirt_xz.len();
-    let has_skirt = level_m > 0.14 && skirt_n >= 3;
+    let has_skirt = edge_style == WaterEdgeStyle::RaisedPool && level_m > 0.14 && skirt_n >= 3;
 
     let mut positions = Vec::with_capacity(top_n + if has_skirt { skirt_n * 4 } else { 0 });
     let mut normals = Vec::with_capacity(positions.capacity());
@@ -437,30 +505,121 @@ fn build_animated_water_mesh(
     let mut colors: Vec<[f32; 4]> = Vec::with_capacity(positions.capacity());
     let mut indices = Vec::with_capacity(rig.top_indices.len() + if has_skirt { skirt_n * 6 } else { 0 });
 
-    for &[x, z] in &rig.top_xz {
+    for (i, &[x, z]) in rig.top_xz.iter().enumerate() {
         let rx = x - rig.centroid_xz[0];
         let rz = z - rig.centroid_xz[1];
         let (h, dh_dx, dh_dz, crest) = eval_water_wave(rx, rz, t, cfg, fx, fz);
-        let y = (level_m + h).max(0.03);
-        let n = Vec3::new(-dh_dx, 1.0, -dh_dz).normalize_or_zero();
-        positions.push([x, y, z]);
-        normals.push([n.x, n.y, n.z]);
-        uvs.push([rx * 0.05, rz * 0.05]);
+        let crest_foam = ((crest - 0.62).max(0.0) / 0.38).powf(1.8) * foam_k;
 
-        // Deepen troughs and add crisp bright foam on crests
-        let shade = 0.72 + 0.36 * crest;
-        let foam = ((crest - 0.62).max(0.0) / 0.38).powf(1.8) * foam_k;
-        let r = (base_rgb[0] * shade + foam * 0.75).clamp(0.0, 1.0);
-        let g = (base_rgb[1] * shade + foam * 0.80).clamp(0.0, 1.0);
-        let b = (base_rgb[2] * shade + foam * 0.85).clamp(0.0, 1.0);
-        let a = (alpha + foam * 0.14).clamp(0.2, 0.98);
-        colors.push([r, g, b, a]);
+        match edge_style {
+            WaterEdgeStyle::NaturalShore => {
+                let edge_dist = rig.top_edge_dist.get(i).copied().unwrap_or(feather_m);
+                let edge_u = smoothstep(edge_dist / feather_m);
+
+                // Keep boundary flush with flat OSM (or base_altitude_m) so there is zero
+                // floating box/pool wall while interior retains subtle physical undulation.
+                let phys_wave_scale = match cfg.kind {
+                    WaterSimKind::Ocean => 0.28,
+                    WaterSimKind::River => 0.14,
+                    WaterSimKind::Flood => 0.20,
+                };
+                let interior_lift = (level_m.max(0.0) + h * phys_wave_scale).max(0.0);
+                let y = base_alt + 0.03 + interior_lift * edge_u;
+
+                // Preserve & subtly boost wave slope normals so specular sun glints and
+                // trough/crest ripples stay vividly 3D even on a flush surface.
+                let normal_boost = match cfg.kind {
+                    WaterSimKind::Ocean => 1.35,
+                    WaterSimKind::River => 1.55,
+                    WaterSimKind::Flood => 1.25,
+                };
+                let n = Vec3::new(-dh_dx * normal_boost, 1.0, -dh_dz * normal_boost)
+                    .normalize_or_zero();
+                positions.push([x, y, z]);
+                normals.push([n.x, n.y, n.z]);
+                uvs.push([rx * 0.05, rz * 0.05]);
+
+                // Breathing shoreline surf foam + river directional current streaks
+                let along = rx * fx + rz * fz;
+                let across = rx * (-fz) + rz * fx;
+                let phase = along * 0.06 + across * 0.04;
+                let edge_fade_in = (edge_u * 4.2).clamp(0.0, 1.0);
+                let shore_foam = match cfg.kind {
+                    WaterSimKind::Ocean => {
+                        let surf_center = 0.28 + 0.10 * (t * 1.5 + phase).sin();
+                        (1.0 - ((edge_u - surf_center) / 0.24).abs())
+                            .max(0.0)
+                            .powf(1.6)
+                            * foam_k
+                            * 0.65
+                            * edge_fade_in
+                    }
+                    WaterSimKind::River => {
+                        let surf_center = 0.20 + 0.06 * (t * 2.1 + phase).sin();
+                        (1.0 - ((edge_u - surf_center) / 0.20).abs())
+                            .max(0.0)
+                            .powf(1.8)
+                            * foam_k
+                            * 0.36
+                            * edge_fade_in
+                    }
+                    WaterSimKind::Flood => {
+                        (1.0 - ((edge_u - 0.18) / 0.18).abs())
+                            .max(0.0)
+                            .powf(1.8)
+                            * foam_k
+                            * 0.24
+                            * edge_fade_in
+                    }
+                };
+                let river_streak = if cfg.kind == WaterSimKind::River {
+                    let speed = cfg.flow_speed_mps as f32;
+                    let streak_wave = ((across * 0.55
+                        + (along * 0.08 - t * (speed * 0.45 + 0.5)).sin() * 0.8)
+                        .sin()
+                        * 0.5
+                        + 0.5)
+                        .powf(3.0);
+                    let flow_pulse =
+                        (along * 0.22 - t * (speed * 1.15 + 1.0)).sin() * 0.5 + 0.5;
+                    streak_wave * flow_pulse * 0.18 * (0.4 + foam_k * 0.6) * edge_u
+                } else {
+                    0.0
+                };
+
+                // Slightly brighter shallow tint near shore, deeper tone toward center
+                let shallow_lift = (1.0 - edge_u) * 0.16;
+                let shade = 0.72 + 0.36 * crest + shallow_lift;
+                let total_foam = (crest_foam * edge_u + shore_foam + river_streak).clamp(0.0, 1.2);
+                let r = (base_rgb[0] * shade + total_foam * 0.76).clamp(0.0, 1.0);
+                let g = (base_rgb[1] * shade + total_foam * 0.82).clamp(0.0, 1.0);
+                let b = (base_rgb[2] * shade + total_foam * 0.86).clamp(0.0, 1.0);
+                let base_a = (alpha + total_foam * 0.14).clamp(0.2, 0.98);
+                let a = (base_a * edge_u).clamp(0.0, 0.98);
+                colors.push([r, g, b, a]);
+            }
+            WaterEdgeStyle::RaisedPool => {
+                let y = base_alt + (level_m + h).max(0.03);
+                let n = Vec3::new(-dh_dx, 1.0, -dh_dz).normalize_or_zero();
+                positions.push([x, y, z]);
+                normals.push([n.x, n.y, n.z]);
+                uvs.push([rx * 0.05, rz * 0.05]);
+
+                // Deepen troughs and add crisp bright foam on crests
+                let shade = 0.72 + 0.36 * crest;
+                let r = (base_rgb[0] * shade + crest_foam * 0.75).clamp(0.0, 1.0);
+                let g = (base_rgb[1] * shade + crest_foam * 0.80).clamp(0.0, 1.0);
+                let b = (base_rgb[2] * shade + crest_foam * 0.85).clamp(0.0, 1.0);
+                let a = (alpha + crest_foam * 0.14).clamp(0.2, 0.98);
+                colors.push([r, g, b, a]);
+            }
+        }
     }
     indices.extend_from_slice(&rig.top_indices);
 
-    // Side skirt walls so elevated flood/river water has solid visible thickness
+    // Side skirt walls only in RaisedPool mode (e.g. swimming pools, dams, elevated floods)
     if has_skirt {
-        let y_bot = 0.01_f32;
+        let y_bot = base_alt + 0.01_f32;
         let wall_col = [
             base_rgb[0] * 0.55,
             base_rgb[1] * 0.62,
@@ -486,8 +645,8 @@ fn build_animated_water_mesh(
                 fx,
                 fz,
             );
-            let ya = (level_m + ha).max(0.04);
-            let yb = (level_m + hb).max(0.04);
+            let ya = base_alt + (level_m + ha).max(0.04);
+            let yb = base_alt + (level_m + hb).max(0.04);
             let edge = Vec2::new(b[0] - a[0], b[1] - a[1]);
             let out_n = Vec3::new(edge.y, 0.0, -edge.x).normalize_or_zero();
             let base = positions.len() as u32;
@@ -719,12 +878,735 @@ fn eval_lightning_bolt(
     (flash, Some(pts))
 }
 
+#[inline]
+fn segment_intersects_segment_2d(
+    a0: [f64; 2],
+    a1: [f64; 2],
+    b0: [f64; 2],
+    b1: [f64; 2],
+) -> Option<f64> {
+    let r = [a1[0] - a0[0], a1[1] - a0[1]];
+    let s = [b1[0] - b0[0], b1[1] - b0[1]];
+    let denom = r[0] * s[1] - r[1] * s[0];
+    if denom.abs() <= 1e-10 {
+        return None;
+    }
+    let qp = [b0[0] - a0[0], b0[1] - a0[1]];
+    let t = (qp[0] * s[1] - qp[1] * s[0]) / denom;
+    let u = (qp[0] * r[1] - qp[1] * r[0]) / denom;
+    if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
+        Some(t)
+    } else {
+        None
+    }
+}
+
+fn point_in_polygon_xz(p: [f64; 2], poly: &[[f64; 2]]) -> bool {
+    let n = poly.len();
+    if n < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let xi = poly[i][0];
+        let zi = poly[i][1];
+        let xj = poly[j][0];
+        let zj = poly[j][1];
+        let crosses = (zi > p[1]) != (zj > p[1]);
+        if crosses {
+            let denom = zj - zi;
+            if denom.abs() > 1e-12 {
+                let x_hit = (xj - xi) * (p[1] - zi) / denom + xi;
+                if p[0] < x_hit {
+                    inside = !inside;
+                }
+            }
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Clamps a surface Route animation's traveled distance `dist_m` so that any 3D object NOT listed
+/// in a Water polygon's `water_objects` stops cleanly right at the shoreline instead of entering
+/// the sea/river. Airborne routes (`altitude > water surface + 2.5m`) pass freely over water.
+///
+/// Returns `(clamped_dist_m, was_blocked)`.
+pub fn clamp_route_distance_for_water(
+    geom: &[[f64; 3]],
+    dist_m: f64,
+    marker_id: Uuid,
+    anims: &[Anim],
+    hidden_ids: &HashSet<Uuid>,
+    anchor: &GeoAnchor,
+) -> (f64, bool) {
+    if geom.len() < 2 || dist_m <= 0.0 {
+        return (dist_m.max(0.0), false);
+    }
+
+    let mut earliest_entry: Option<f64> = None;
+
+    for water_anim in anims {
+        if !is_water_anim(water_anim)
+            || hidden_ids.contains(&water_anim.id)
+            || water_anim.geom.len() < 3
+        {
+            continue;
+        }
+        let cfg = parse_water_anim_config(water_anim);
+        if !cfg.effective_block_unlisted_routes() || cfg.find_object(marker_id).is_some() {
+            continue;
+        }
+
+        let air_threshold_alt =
+            cfg.base_altitude_m + cfg.start_level_m.max(cfg.target_level_m).max(0.0) + 2.5;
+        let poly: Vec<[f64; 2]> = water_anim
+            .geom
+            .iter()
+            .map(|p| {
+                let l = anchor.lng_lat_alt_to_local(p[0], p[1], 0.0);
+                [l[0] as f64, l[2] as f64]
+            })
+            .collect();
+        let pn = poly.len();
+        if pn < 3 {
+            continue;
+        }
+
+        let mut acc_dist = 0.0_f64;
+        for (seg_idx, w) in geom.windows(2).enumerate() {
+            let seg_len = haversine_distance_m(w[0][0], w[0][1], w[1][0], w[1][1]).max(0.01);
+            if acc_dist > dist_m + 0.5 {
+                break;
+            }
+            // Airborne segment flying well above water surface -> never blocked
+            if w[0][2].min(w[1][2]) > air_threshold_alt {
+                acc_dist += seg_len;
+                continue;
+            }
+
+            let l0 = anchor.lng_lat_alt_to_local(w[0][0], w[0][1], 0.0);
+            let l1 = anchor.lng_lat_alt_to_local(w[1][0], w[1][1], 0.0);
+            let a0 = [l0[0] as f64, l0[2] as f64];
+            let a1 = [l1[0] as f64, l1[2] as f64];
+
+            if seg_idx == 0 && w[0][2] <= air_threshold_alt && point_in_polygon_xz(a0, &poly) {
+                earliest_entry = Some(0.0);
+                break;
+            }
+
+            let mut min_t: Option<f64> = None;
+            for i in 0..pn {
+                let b0 = poly[i];
+                let b1 = poly[(i + 1) % pn];
+                if let Some(t) = segment_intersects_segment_2d(a0, a1, b0, b1) {
+                    let alt_at_hit = w[0][2] + (w[1][2] - w[0][2]) * t;
+                    if alt_at_hit <= air_threshold_alt {
+                        min_t = Some(min_t.map_or(t, |cur| cur.min(t)));
+                    }
+                }
+            }
+            if let Some(t) = min_t {
+                let hit_dist = acc_dist + seg_len * t;
+                earliest_entry = Some(earliest_entry.map_or(hit_dist, |cur| cur.min(hit_dist)));
+                break;
+            }
+            acc_dist += seg_len;
+        }
+    }
+
+    if let Some(entry_d) = earliest_entry {
+        let stop_d = (entry_d - 0.35).max(0.0);
+        if dist_m + 1e-4 >= stop_d {
+            return (stop_d, true);
+        }
+    }
+    (dist_m, false)
+}
+
+#[inline]
+fn eval_water_surface_at_xz(
+    wx: f32,
+    wz: f32,
+    poly_xz: &[[f32; 2]],
+    centroid_xz: [f32; 2],
+    cfg: &WaterAnimConfig,
+    level_m: f32,
+    sim_t: f32,
+) -> (f32, f32, f32, f32) {
+    let dir_rad = (cfg.flow_dir_deg as f32).to_radians();
+    let fx = dir_rad.sin();
+    let fz = -dir_rad.cos();
+    let (h, dh_dx, dh_dz, _) =
+        eval_water_wave(wx - centroid_xz[0], wz - centroid_xz[1], sim_t, cfg, fx, fz);
+
+    let base_alt = cfg.base_altitude_m as f32;
+    let mut edge_dist = f32::MAX;
+    for i in 0..poly_xz.len() {
+        let d = point_to_segment_dist([wx, wz], poly_xz[i], poly_xz[(i + 1) % poly_xz.len()]);
+        if d < edge_dist {
+            edge_dist = d;
+        }
+    }
+    if !edge_dist.is_finite() {
+        edge_dist = 0.0;
+    }
+
+    let surface_y = match cfg.effective_edge_style() {
+        WaterEdgeStyle::NaturalShore => {
+            let feather_m = (cfg.shore_feather_m as f32).max(0.5);
+            let edge_u = smoothstep(edge_dist / feather_m);
+            let phys_wave_scale = match cfg.kind {
+                WaterSimKind::Ocean => 0.28,
+                WaterSimKind::River => 0.14,
+                WaterSimKind::Flood => 0.20,
+            };
+            let interior_lift = (level_m.max(0.0) + h * phys_wave_scale).max(0.0);
+            base_alt + 0.03 + interior_lift * edge_u
+        }
+        WaterEdgeStyle::RaisedPool => base_alt + (level_m + h).max(0.03),
+    };
+    (surface_y, dh_dx, dh_dz, edge_dist)
+}
+
+/// Applies buoyancy (`Float`), half-submerged bobbing (`HalfSubmerged`), and progressive sinking +
+/// auto-hide (`Sink`) to 3D markers registered on Water (Ocean/River/Flood) animations.
+///
+/// Composes cleanly on top of active Route animations and 3D Model Actions.
+pub fn apply_water_object_interactions(
+    state: &AppState,
+    playback: &mut PlaybackState,
+    preview_scope: Option<&HashSet<Uuid>>,
+    marker_bounds: &MarkerWorldBounds,
+    dt: f64,
+    wall_t: f32,
+    overrides: &mut PlaybackOverrides,
+) {
+    let is_play_mode = playback.play_test_mode;
+    let is_editor_route_preview =
+        !playback.play_test_mode && playback.editor_preview_anim_id.is_some();
+
+    // Collect water animations, preferring live unsaved edits in `state.anim_edit` during Plot Editor
+    let water_anims: Vec<Anim> = state
+        .anims
+        .iter()
+        .filter(|a| is_water_anim(a) && !state.hidden_entity_ids.contains(&a.id) && a.geom.len() >= 3)
+        .map(|a| {
+            if !is_play_mode
+                && let Some(edit) = &state.anim_edit
+                && edit.id == a.id
+            {
+                edit.clone()
+            } else {
+                a.clone()
+            }
+        })
+        .collect();
+
+    for anim in &water_anims {
+        let cfg = parse_water_anim_config(anim);
+        if cfg.water_objects.is_empty() {
+            continue;
+        }
+
+        let track_opt = playback.tracks.get(&anim.id).cloned();
+        let track_playing = track_opt
+            .as_ref()
+            .is_some_and(|t| t.status == AnimRunStatus::Playing);
+        let track_active = track_opt
+            .as_ref()
+            .is_some_and(|t| matches!(t.status, AnimRunStatus::Playing | AnimRunStatus::Paused));
+        let in_scope = preview_scope.is_none_or(|s| s.contains(&anim.id));
+
+        let is_selected_in_editor = !is_play_mode && state.selected == SelectedEntity::Anim(anim.id);
+        let has_editor_sink_preview = !is_play_mode
+            && state
+                .water_sink_preview
+                .is_some_and(|(aid, _, _)| aid == anim.id);
+
+        // Determine if this water body should drive its registered objects right now:
+        // - In Play Skenario: always active for registered objects inside the water (so a Route
+        //   entering the sea immediately floats/submerges/sinks even before manually hitting Play on Water).
+        // - In Plot Editor Route/Group Preview: active for any water in scope or always-previewed.
+        // - In Plot Editor Idle: active only when this Water animation itself is selected (so clicking
+        //   a 3D marker to Move/Rotate/Scale it always uses its clean resting transform!).
+        let should_eval = if is_play_mode {
+            true
+        } else if is_editor_route_preview {
+            in_scope || cfg.always_preview_in_editor
+        } else {
+            is_selected_in_editor && (cfg.always_preview_in_editor || has_editor_sink_preview)
+        };
+        if !should_eval {
+            continue;
+        }
+
+        let (sim_t, level_m, water_elapsed) = if track_active {
+            let tr_t = track_opt.as_ref().map(|t| t.distance_m).unwrap_or(0.0);
+            let el = (tr_t - cfg.delay_sec).max(0.0);
+            (el as f32, cfg.water_level_at(el) as f32, el)
+        } else {
+            let lvl = if cfg.kind == WaterSimKind::Flood {
+                cfg.target_level_m as f32
+            } else {
+                cfg.start_level_m as f32
+            };
+            (wall_t, lvl, 0.0)
+        };
+
+        let poly_xz: Vec<[f32; 2]> = anim
+            .geom
+            .iter()
+            .map(|p| {
+                let l = state.geo_anchor.lng_lat_alt_to_local(p[0], p[1], 0.0);
+                [l[0], l[2]]
+            })
+            .collect();
+        let n_inv = 1.0 / (poly_xz.len() as f32);
+        let centroid_xz = [
+            poly_xz.iter().map(|p| p[0]).sum::<f32>() * n_inv,
+            poly_xz.iter().map(|p| p[1]).sum::<f32>() * n_inv,
+        ];
+        let dir_rad = (cfg.flow_dir_deg as f32).to_radians();
+        let fx = dir_rad.sin();
+        let fz = -dir_rad.cos();
+
+        for item in &cfg.water_objects {
+            let Some(marker) = state.markers.iter().find(|m| m.id == item.marker_id) else {
+                continue;
+            };
+            if is_terrain_marker(marker) || state.hidden_entity_ids.contains(&marker.id) {
+                continue;
+            }
+
+            let existing_route_pose = overrides.markers.get(&marker.id).cloned();
+            let has_route_override = existing_route_pose.is_some();
+            let (mut cur_lng, mut cur_lat, cur_alt, mut cur_rot_y, cur_moving, cur_move_anim) =
+                if let Some(ref rp) = existing_route_pose {
+                    (
+                        rp.lng,
+                        rp.lat,
+                        rp.altitude,
+                        rp.rot_y,
+                        rp.moving,
+                        rp.move_anim.clone(),
+                    )
+                } else {
+                    (
+                        marker.lng,
+                        marker.lat,
+                        marker.altitude,
+                        marker.rot_y,
+                        false,
+                        RouteMoveAnimConfig::default(),
+                    )
+                };
+
+            let editor_preview_elapsed = if !is_play_mode
+                && let Some((paid, pmid, el)) = state.water_sink_preview
+                && paid == anim.id
+                && pmid == marker.id
+            {
+                Some(el as f64)
+            } else {
+                None
+            };
+
+            let run_key = (anim.id, marker.id);
+            let existing_run_state = playback
+                .water_sink_runs
+                .get(&run_key)
+                .map(|r| r.state)
+                .unwrap_or(WaterSinkRunState::Idle);
+
+            // If already sinking or sunk, hold the locked XZ position where sinking began
+            if is_play_mode
+                && item.behavior == WaterObjectBehavior::Sink
+                && matches!(
+                    existing_run_state,
+                    WaterSinkRunState::Sinking | WaterSinkRunState::Sunk
+                )
+                && let Some(run) = playback.water_sink_runs.get(&run_key)
+                && let Some(locked) = run.locked_lnglat
+            {
+                cur_lng = locked[0];
+                cur_lat = locked[1];
+                if let Some(ry) = run.locked_rot_y {
+                    cur_rot_y = ry;
+                }
+            }
+
+            let inside_water = point_in_water_polygon_lnglat(cur_lng, cur_lat, &anim.geom);
+
+            // Skip airborne markers flying high above water
+            let air_threshold_alt =
+                cfg.base_altitude_m + (level_m as f64).max(0.0) + 2.5;
+            if cur_alt > air_threshold_alt
+                && editor_preview_elapsed.is_none()
+                && existing_run_state == WaterSinkRunState::Idle
+            {
+                continue;
+            }
+
+            if !inside_water
+                && editor_preview_elapsed.is_none()
+                && existing_run_state == WaterSinkRunState::Idle
+            {
+                continue;
+            }
+
+            let obj_h = marker_bounds
+                .bounds
+                .get(&marker.id)
+                .map(|b| (b.world_max.y - b.world_min.y) as f64)
+                .filter(|h| h.is_finite() && *h > 0.25)
+                .unwrap_or_else(|| (marker.scale_y.abs() * 12.0).clamp(1.6, 18.0));
+            let obj_radius = marker_bounds
+                .bounds
+                .get(&marker.id)
+                .map(|b| b.footprint_radius.max(0.8))
+                .unwrap_or_else(|| (obj_h as f32 * 0.45).clamp(0.8, 12.0));
+
+            // Optional gentle current drift for stationary floating objects in Play Skenario
+            if item.behavior == WaterObjectBehavior::Float
+                && item.drift_enabled
+                && !has_route_override
+                && is_play_mode
+                && track_active
+            {
+                let drift_dist =
+                    (cfg.flow_speed_mps * item.drift_factor * water_elapsed).max(0.0) as f32;
+                if drift_dist > 0.01 {
+                    let start_l = state
+                        .geo_anchor
+                        .lng_lat_alt_to_local(cur_lng, cur_lat, 0.0);
+                    let cand_x = start_l[0] + fx * drift_dist;
+                    let cand_z = start_l[2] + fz * drift_dist;
+                    let (cand_lng, cand_lat, _) =
+                        state.geo_anchor.local_to_lng_lat_alt([cand_x, 0.0, cand_z]);
+                    if point_in_water_polygon_lnglat(cand_lng, cand_lat, &anim.geom) {
+                        cur_lng = cand_lng;
+                        cur_lat = cand_lat;
+                    } else {
+                        // Binary-search along drift ray so object stops neatly inside the shoreline
+                        let mut lo = 0.0_f32;
+                        let mut hi = 1.0_f32;
+                        for _ in 0..7 {
+                            let mid = 0.5 * (lo + hi);
+                            let mx = start_l[0] + fx * drift_dist * mid;
+                            let mz = start_l[2] + fz * drift_dist * mid;
+                            let (mlng, mlat, _) =
+                                state.geo_anchor.local_to_lng_lat_alt([mx, 0.0, mz]);
+                            if point_in_water_polygon_lnglat(mlng, mlat, &anim.geom) {
+                                lo = mid;
+                            } else {
+                                hi = mid;
+                            }
+                        }
+                        let fx_x = start_l[0] + fx * drift_dist * lo;
+                        let fx_z = start_l[2] + fz * drift_dist * lo;
+                        let (flng, flat, _) =
+                            state.geo_anchor.local_to_lng_lat_alt([fx_x, 0.0, fx_z]);
+                        cur_lng = flng;
+                        cur_lat = flat;
+                    }
+                }
+            }
+
+            let local = state
+                .geo_anchor
+                .lng_lat_alt_to_local(cur_lng, cur_lat, 0.0);
+            let (surface_y_f32, dh_dx, dh_dz, edge_dist) = eval_water_surface_at_xz(
+                local[0],
+                local[2],
+                &poly_xz,
+                centroid_xz,
+                &cfg,
+                level_m,
+                sim_t,
+            );
+            let surface_y = surface_y_f32 as f64;
+            // Smooth entry factor from shoreline into open water (prevents sudden vertical pop when walking/driving in)
+            let shore_entry_u = if inside_water {
+                smoothstep((edge_dist / 2.2).clamp(0.0, 1.0)) as f64
+            } else {
+                1.0
+            };
+
+            // Transform world wave slope (dh_dx, dh_dz) into object-local pitch & roll degrees
+            let yaw_rad = (cur_rot_y as f32).to_radians();
+            let cy = yaw_rad.cos();
+            let sy = yaw_rad.sin();
+            let local_slope_fwd = dh_dx * sy + dh_dz * cy;
+            let local_slope_right = dh_dx * cy - dh_dz * sy;
+            let wave_pitch_deg =
+                ((-local_slope_fwd).atan().to_degrees() as f64 * 1.15).clamp(-24.0, 24.0)
+                    * shore_entry_u;
+            let wave_roll_deg =
+                (local_slope_right.atan().to_degrees() as f64 * 1.15).clamp(-24.0, 24.0)
+                    * shore_entry_u;
+
+            match item.behavior {
+                WaterObjectBehavior::Float => {
+                    let (pose_rx, pose_rz) = item.float_pose.base_tilt_deg();
+                    let water_alt = surface_y - obj_h * 0.06;
+                    let alt = cur_alt + (water_alt - cur_alt) * shore_entry_u;
+                    overrides.markers.insert(
+                        marker.id,
+                        MarkerPlaybackPose {
+                            lng: cur_lng,
+                            lat: cur_lat,
+                            altitude: alt,
+                            rot_y: cur_rot_y,
+                            moving: cur_moving,
+                            move_anim: cur_move_anim,
+                        },
+                    );
+                    overrides.marker_tilts.insert(
+                        marker.id,
+                        MarkerTiltOverride {
+                            rot_x: marker.rot_x + pose_rx * shore_entry_u + wave_pitch_deg,
+                            rot_z: marker.rot_z + pose_rz * shore_entry_u + wave_roll_deg,
+                        },
+                    );
+                }
+                WaterObjectBehavior::HalfSubmerged => {
+                    let water_alt = surface_y - obj_h * item.submerge_ratio;
+                    let alt = cur_alt + (water_alt - cur_alt) * shore_entry_u;
+                    overrides.markers.insert(
+                        marker.id,
+                        MarkerPlaybackPose {
+                            lng: cur_lng,
+                            lat: cur_lat,
+                            altitude: alt,
+                            rot_y: cur_rot_y,
+                            moving: cur_moving,
+                            move_anim: cur_move_anim,
+                        },
+                    );
+                    overrides.marker_tilts.insert(
+                        marker.id,
+                        MarkerTiltOverride {
+                            rot_x: marker.rot_x + wave_pitch_deg * 0.65,
+                            rot_z: marker.rot_z + wave_roll_deg * 0.65,
+                        },
+                    );
+                }
+                WaterObjectBehavior::Sink => {
+                    // Case 1: Live Plot Editor preview for this sinking object
+                    if let Some(el) = editor_preview_elapsed {
+                        let dur = item.sink_duration_sec.max(0.5);
+                        let p = (el / dur).clamp(0.0, 1.0);
+                        if p >= 1.0 {
+                            overrides.visibility.insert(
+                                marker.id,
+                                MarkerVisibilityOverride {
+                                    visible: false,
+                                    scale_factor: 0.01,
+                                    altitude_offset_m: -obj_h * 1.4,
+                                },
+                            );
+                        } else {
+                            let smooth_p = smoothstep(p as f32) as f64;
+                            let sink_depth = obj_h * 1.35 * p.powf(1.35);
+                            let alt = surface_y - sink_depth;
+                            overrides.markers.insert(
+                                marker.id,
+                                MarkerPlaybackPose {
+                                    lng: cur_lng,
+                                    lat: cur_lat,
+                                    altitude: alt,
+                                    rot_y: cur_rot_y,
+                                    moving: false,
+                                    move_anim: RouteMoveAnimConfig::default(),
+                                },
+                            );
+                            overrides.marker_tilts.insert(
+                                marker.id,
+                                MarkerTiltOverride {
+                                    rot_x: marker.rot_x
+                                        + item.sink_tilt_deg * 0.45 * smooth_p
+                                        + wave_pitch_deg * (1.0 - p * 0.6),
+                                    rot_z: marker.rot_z
+                                        + item.sink_tilt_deg * smooth_p
+                                        + wave_roll_deg * (1.0 - p * 0.6),
+                                },
+                            );
+                            overrides.water_sink_ripples.push(WaterSinkFxRipple {
+                                lng: cur_lng,
+                                lat: cur_lat,
+                                surface_y: surface_y_f32,
+                                progress: p as f32,
+                                radius_m: obj_radius,
+                            });
+                        }
+                        continue;
+                    }
+
+                    // Case 2: Play Skenario runtime sinking state machine
+                    if is_play_mode {
+                        let should_auto_trigger = existing_run_state == WaterSinkRunState::Idle
+                            && match item.sink_trigger {
+                                WaterSinkTrigger::Manual => false,
+                                WaterSinkTrigger::OnEnterWater => inside_water,
+                                WaterSinkTrigger::OnWaterPlay => {
+                                    inside_water
+                                        && track_playing
+                                        && water_elapsed >= item.sink_delay_sec
+                                }
+                            };
+                        if should_auto_trigger {
+                            let run = playback.water_sink_runs.entry(run_key).or_default();
+                            run.state = WaterSinkRunState::Sinking;
+                            run.elapsed_sec = 0.0;
+                            run.locked_lnglat = Some([cur_lng, cur_lat, surface_y]);
+                            run.locked_rot_y = Some(cur_rot_y);
+                        }
+
+                        let run_state = playback
+                            .water_sink_runs
+                            .get(&run_key)
+                            .map(|r| r.state)
+                            .unwrap_or(WaterSinkRunState::Idle);
+
+                        match run_state {
+                            WaterSinkRunState::Idle => {
+                                // Float steadily on surface until user clicks Play Sink (or trigger fires)
+                                let water_alt = surface_y - obj_h * 0.06;
+                                let alt = cur_alt + (water_alt - cur_alt) * shore_entry_u;
+                                overrides.markers.insert(
+                                    marker.id,
+                                    MarkerPlaybackPose {
+                                        lng: cur_lng,
+                                        lat: cur_lat,
+                                        altitude: alt,
+                                        rot_y: cur_rot_y,
+                                        moving: cur_moving,
+                                        move_anim: cur_move_anim,
+                                    },
+                                );
+                                overrides.marker_tilts.insert(
+                                    marker.id,
+                                    MarkerTiltOverride {
+                                        rot_x: marker.rot_x + wave_pitch_deg,
+                                        rot_z: marker.rot_z + wave_roll_deg,
+                                    },
+                                );
+                            }
+                            WaterSinkRunState::Sinking => {
+                                let dur = item.sink_duration_sec.max(0.5);
+                                let paused_water = track_opt
+                                    .as_ref()
+                                    .is_some_and(|t| t.status == AnimRunStatus::Paused);
+                                let (p, lock_lng, lock_lat, lock_ry) = {
+                                    let run = playback.water_sink_runs.entry(run_key).or_default();
+                                    if run.locked_lnglat.is_none() {
+                                        run.locked_lnglat = Some([cur_lng, cur_lat, surface_y]);
+                                        run.locked_rot_y = Some(cur_rot_y);
+                                    }
+                                    if !paused_water {
+                                        run.elapsed_sec += dt;
+                                    }
+                                    let prog = (run.elapsed_sec / dur).clamp(0.0, 1.0);
+                                    if prog >= 1.0 {
+                                        run.state = WaterSinkRunState::Sunk;
+                                    }
+                                    let lk = run.locked_lnglat.unwrap_or([cur_lng, cur_lat, surface_y]);
+                                    (prog, lk[0], lk[1], run.locked_rot_y.unwrap_or(cur_rot_y))
+                                };
+
+                                if p >= 1.0 {
+                                    overrides.visibility.insert(
+                                        marker.id,
+                                        MarkerVisibilityOverride {
+                                            visible: false,
+                                            scale_factor: 0.01,
+                                            altitude_offset_m: -obj_h * 1.4,
+                                        },
+                                    );
+                                } else {
+                                    let smooth_p = smoothstep(p as f32) as f64;
+                                    let sink_depth = obj_h * 1.35 * p.powf(1.35);
+                                    let alt = surface_y - sink_depth;
+                                    overrides.markers.insert(
+                                        marker.id,
+                                        MarkerPlaybackPose {
+                                            lng: lock_lng,
+                                            lat: lock_lat,
+                                            altitude: alt,
+                                            rot_y: lock_ry,
+                                            moving: false,
+                                            move_anim: RouteMoveAnimConfig::default(),
+                                        },
+                                    );
+                                    overrides.marker_tilts.insert(
+                                        marker.id,
+                                        MarkerTiltOverride {
+                                            rot_x: marker.rot_x
+                                                + item.sink_tilt_deg * 0.45 * smooth_p
+                                                + wave_pitch_deg * (1.0 - p * 0.6),
+                                            rot_z: marker.rot_z
+                                                + item.sink_tilt_deg * smooth_p
+                                                + wave_roll_deg * (1.0 - p * 0.6),
+                                        },
+                                    );
+                                    overrides.water_sink_ripples.push(WaterSinkFxRipple {
+                                        lng: lock_lng,
+                                        lat: lock_lat,
+                                        surface_y: surface_y_f32,
+                                        progress: p as f32,
+                                        radius_m: obj_radius,
+                                    });
+                                }
+                            }
+                            WaterSinkRunState::Sunk => {
+                                overrides.visibility.insert(
+                                    marker.id,
+                                    MarkerVisibilityOverride {
+                                        visible: false,
+                                        scale_factor: 0.01,
+                                        altitude_offset_m: -obj_h * 1.4,
+                                    },
+                                );
+                            }
+                        }
+                    } else {
+                        // Plot Editor idle (no sink preview running): show gently floating at surface
+                        let water_alt = surface_y - obj_h * 0.06;
+                        let alt = cur_alt + (water_alt - cur_alt) * shore_entry_u;
+                        overrides.markers.insert(
+                            marker.id,
+                            MarkerPlaybackPose {
+                                lng: cur_lng,
+                                lat: cur_lat,
+                                altitude: alt,
+                                rot_y: cur_rot_y,
+                                moving: cur_moving,
+                                move_anim: cur_move_anim,
+                            },
+                        );
+                        overrides.marker_tilts.insert(
+                            marker.id,
+                            MarkerTiltOverride {
+                                rot_x: marker.rot_x + wave_pitch_deg,
+                                rot_z: marker.rot_z + wave_roll_deg,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn environment_fx_visual_system(
     mut commands: Commands,
     time: Res<Time>,
     mut state: ResMut<AppState>,
     playback: Res<PlaybackState>,
+    overrides: Res<PlaybackOverrides>,
     mut pool: ResMut<EnvironmentFxPool>,
     (volcano_pool, wind_pool): (Res<VolcanoFxPool>, Res<WindFxPool>),
     mut meshes: ResMut<Assets<Mesh>>,
@@ -888,8 +1770,7 @@ pub fn environment_fx_visual_system(
                         [l[0], l[2]]
                     })
                     .collect();
-                if let Some((top_xz, top_indices, skirt_xz)) = build_subdivided_water_topology(&ring_xz)
-                {
+                if let Some(topo) = build_subdivided_water_topology(&ring_xz) {
                     let n_inv = 1.0 / (ring_xz.len() as f32);
                     let cx = ring_xz.iter().map(|p| p[0]).sum::<f32>() * n_inv;
                     let cz = ring_xz.iter().map(|p| p[1]).sum::<f32>() * n_inv;
@@ -923,9 +1804,10 @@ pub fn environment_fx_visual_system(
                             mesh: mesh_h,
                             material: mat_h,
                             geom_sig: sig,
-                            top_xz,
-                            top_indices,
-                            skirt_xz,
+                            top_xz: topo.top_xz,
+                            top_edge_dist: topo.top_edge_dist,
+                            top_indices: topo.top_indices,
+                            skirt_xz: topo.skirt_xz,
                             centroid_xz: [cx, cz],
                         },
                     );
@@ -944,10 +1826,15 @@ pub fn environment_fx_visual_system(
                         WaterSimKind::Flood => 0.28,
                     };
                 }
-                // Show polygon outline gizmo in Plot Editor when selected
+                // Show polygon outline gizmo & registered object rings in Plot Editor when selected
                 if !playback.play_test_mode && is_selected && rig.skirt_xz.len() >= 3 {
                     let outline_col = Color::srgb(0.22, 0.88, 0.98);
-                    let y_line = (level_m + 0.15).max(0.2);
+                    let base_alt = cfg.base_altitude_m as f32;
+                    let y_line = if cfg.effective_edge_style() == WaterEdgeStyle::NaturalShore {
+                        base_alt + 0.18
+                    } else {
+                        base_alt + (level_m + 0.15).max(0.2)
+                    };
                     for i in 0..rig.skirt_xz.len() {
                         let a = rig.skirt_xz[i];
                         let b = rig.skirt_xz[(i + 1) % rig.skirt_xz.len()];
@@ -956,6 +1843,25 @@ pub fn environment_fx_visual_system(
                             Vec3::new(b[0], y_line, b[1]),
                             outline_col,
                         );
+                    }
+                    for item in &cfg.water_objects {
+                        if let Some(m) = state.markers.iter().find(|mk| mk.id == item.marker_id) {
+                            let ml = state
+                                .geo_anchor
+                                .lng_lat_alt_to_local(m.lng, m.lat, (y_line + 0.12) as f64);
+                            let col = match item.behavior {
+                                WaterObjectBehavior::Float => Color::srgb(0.22, 0.86, 0.98),
+                                WaterObjectBehavior::HalfSubmerged => Color::srgb(0.98, 0.78, 0.22),
+                                WaterObjectBehavior::Sink => Color::srgb(0.98, 0.34, 0.45),
+                            };
+                            let iso = Isometry3d::new(
+                                Vec3::new(ml[0], ml[1], ml[2]),
+                                Quat::from_rotation_x(FRAC_PI_2),
+                            );
+                            let rad = (m.scale_x.abs().max(m.scale_z.abs()) as f32 * 5.0)
+                                .clamp(1.6, 10.0);
+                            gizmos.circle(iso, rad, col);
+                        }
                     }
                 }
             }
@@ -1176,6 +2082,38 @@ pub fn environment_fx_visual_system(
         }
     }
 
+    // Render expanding surface ripple & foam bubble rings around sinking 3D objects
+    for rip in &overrides.water_sink_ripples {
+        let lp = state
+            .geo_anchor
+            .lng_lat_alt_to_local(rip.lng, rip.lat, (rip.surface_y + 0.08) as f64);
+        let center = Vec3::new(lp[0], lp[1], lp[2]);
+        let iso = Isometry3d::new(center, Quat::from_rotation_x(FRAC_PI_2));
+        for ring_i in 0..3 {
+            let phase = (wall_t * 1.15 + ring_i as f32 * 0.333).fract();
+            let rad = rip.radius_m * (0.45 + phase * 1.65);
+            let alpha = ((1.0 - phase) * (1.0 - rip.progress * 0.35)).clamp(0.08, 0.92);
+            let col = Color::srgba(0.84, 0.96, 1.0, alpha);
+            gizmos.circle(iso, rad, col);
+        }
+        // Subtle foam bubbles swirling around the sinking hull/body
+        for b_i in 0..6 {
+            let ang = wall_t * 2.2 + (b_i as f32 / 6.0) * TAU;
+            let br = rip.radius_m * (0.28 + 0.32 * ((wall_t * 1.7 + b_i as f32).sin() * 0.5 + 0.5));
+            let bp = Vec3::new(
+                center.x + ang.cos() * br,
+                center.y + 0.04,
+                center.z + ang.sin() * br,
+            );
+            let b_iso = Isometry3d::new(bp, Quat::from_rotation_x(FRAC_PI_2));
+            gizmos.circle(
+                b_iso,
+                (rip.radius_m * 0.14).clamp(0.25, 1.1),
+                Color::srgba(0.92, 0.98, 1.0, 0.72 * (1.0 - rip.progress * 0.3)),
+            );
+        }
+    }
+
     // Despawn inactive water/rain rigs
     let stale_water: Vec<Uuid> = pool
         .water_rigs
@@ -1211,5 +2149,374 @@ pub fn environment_fx_visual_system(
         let flash_boost = combined_flash * base_lux * 1.35;
         let target_lux = base_lux * dim_mult + flash_boost;
         sun.illuminance += (target_lux - sun.illuminance) * (time.delta_secs() * 14.0).clamp(0.0, 1.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::mesh::VertexAttributeValues;
+
+    fn make_test_rig(half_size: f32) -> WaterSurfaceRig {
+        let ring = [
+            [-half_size, -half_size],
+            [half_size, -half_size],
+            [half_size, half_size],
+            [-half_size, half_size],
+        ];
+        let topo = build_subdivided_water_topology(&ring).expect("valid square water polygon");
+        WaterSurfaceRig {
+            entity: Entity::PLACEHOLDER,
+            mesh: Handle::default(),
+            material: Handle::default(),
+            geom_sig: 0,
+            top_xz: topo.top_xz,
+            top_edge_dist: topo.top_edge_dist,
+            top_indices: topo.top_indices,
+            skirt_xz: topo.skirt_xz,
+            centroid_xz: [0.0, 0.0],
+        }
+    }
+
+    #[test]
+    fn natural_shore_feathers_edges_without_skirt_and_respects_altitude() {
+        let rig = make_test_rig(25.0);
+        let mut cfg = WaterAnimConfig::default_for(WaterSimKind::Ocean);
+        cfg.base_altitude_m = 12.0;
+        cfg.shore_feather_m = 6.0;
+        cfg.wave_height_m = 0.8;
+        assert_eq!(cfg.effective_edge_style(), WaterEdgeStyle::NaturalShore);
+
+        let mesh = build_animated_water_mesh(&rig, &cfg, 0.5, 1.25);
+        let Some(VertexAttributeValues::Float32x3(positions)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("missing positions");
+        };
+        let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("missing colors");
+        };
+        let Some(VertexAttributeValues::Float32x3(normals)) =
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
+        else {
+            panic!("missing normals");
+        };
+
+        // NaturalShore never emits side skirt walls
+        assert_eq!(positions.len(), rig.top_xz.len());
+
+        let mut boundary_count = 0;
+        let mut interior_count = 0;
+        let mut tilted_normals = 0;
+        for i in 0..rig.top_xz.len() {
+            let d = rig.top_edge_dist[i];
+            if d < 0.01 {
+                boundary_count += 1;
+                assert!(
+                    (positions[i][1] - 12.03).abs() < 1e-3,
+                    "boundary vertex should sit flush at base_alt + 0.03, got {}",
+                    positions[i][1]
+                );
+                assert!(
+                    colors[i][3] <= 1e-4,
+                    "boundary vertex should feather to alpha 0, got {}",
+                    colors[i][3]
+                );
+            } else if d >= 6.0 {
+                interior_count += 1;
+                assert!(
+                    colors[i][3] > 0.5,
+                    "interior vertex should retain full water opacity, got {}",
+                    colors[i][3]
+                );
+                if normals[i][0].abs() > 1e-3 || normals[i][2].abs() > 1e-3 {
+                    tilted_normals += 1;
+                }
+            }
+        }
+        assert!(boundary_count >= 4);
+        assert!(interior_count >= 1);
+        assert!(tilted_normals >= 1, "wave normals should remain lively");
+    }
+
+    #[test]
+    fn raised_pool_emits_skirt_and_elevates_from_base_altitude() {
+        let rig = make_test_rig(15.0);
+        let mut cfg = WaterAnimConfig::default_for(WaterSimKind::Flood);
+        cfg.base_altitude_m = 5.0;
+        assert_eq!(cfg.effective_edge_style(), WaterEdgeStyle::RaisedPool);
+
+        let mesh = build_animated_water_mesh(&rig, &cfg, 2.0, 0.5);
+        let Some(VertexAttributeValues::Float32x3(positions)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("missing positions");
+        };
+        let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("missing colors");
+        };
+
+        // RaisedPool emits top surface + 4 vertices per skirt edge
+        assert_eq!(positions.len(), rig.top_xz.len() + rig.skirt_xz.len() * 4);
+        // Boundary top vertices stay solid (opaque/translucent, not faded to 0)
+        for i in 0..rig.top_xz.len() {
+            if rig.top_edge_dist[i] < 0.01 {
+                assert!(colors[i][3] >= 0.2);
+                assert!(positions[i][1] > 6.5);
+            }
+        }
+    }
+
+    fn make_water_anim(
+        anchor: &GeoAnchor,
+        local_ring: &[[f32; 2]],
+        cfg: &WaterAnimConfig,
+    ) -> Anim {
+        let now = chrono::Utc::now();
+        let geom = local_ring
+            .iter()
+            .map(|&[x, z]| {
+                let (lng, lat, _) = anchor.local_to_lng_lat_alt([x, 0.0, z]);
+                [lng, lat, 0.0]
+            })
+            .collect();
+        let mut anim = Anim {
+            id: Uuid::new_v4(),
+            operasi_id: Uuid::new_v4(),
+            skenario_id: Uuid::new_v4(),
+            marker_id: None,
+            name: "Laut Test".into(),
+            anim_type: twg_shared::environment_anim::ANIM_TYPE_WATER_SIM.into(),
+            sort_order: 0,
+            speed: 1.0,
+            duration_sec: 30.0,
+            replay: false,
+            autoplay: false,
+            geom,
+            data: serde_json::json!({}),
+            allowed_user_ids: Vec::new(),
+            created_by: None,
+            created_at: now,
+            updated_at: now,
+        };
+        twg_shared::environment_anim::write_water_anim_config(&mut anim, cfg);
+        anim
+    }
+
+    fn make_test_marker(anchor: &GeoAnchor, x: f32, z: f32, name: &str) -> twg_shared::models::Marker {
+        let now = chrono::Utc::now();
+        let (lng, lat, _) = anchor.local_to_lng_lat_alt([x, 0.0, z]);
+        twg_shared::models::Marker {
+            id: Uuid::new_v4(),
+            operasi_id: Uuid::new_v4(),
+            skenario_id: Uuid::new_v4(),
+            unit_id: "unit_test".into(),
+            quantity: 1,
+            category: "marine".into(),
+            name: name.into(),
+            description: None,
+            model_path: "models/boat.glb".into(),
+            lng,
+            lat,
+            altitude: 0.0,
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            scale_x: 0.1,
+            scale_y: 0.1,
+            scale_z: 0.1,
+            is_spawn: true,
+            metadata: serde_json::json!({}),
+            allowed_user_ids: Vec::new(),
+            created_by: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn unlisted_route_stops_at_water_shoreline_while_listed_and_airborne_pass() {
+        let anchor = GeoAnchor::new(115.2, -8.65);
+        let listed_id = Uuid::new_v4();
+        let unlisted_id = Uuid::new_v4();
+
+        let mut cfg = WaterAnimConfig::default_for(WaterSimKind::Ocean);
+        cfg.water_objects.push(twg_shared::environment_anim::WaterTrackedObject::new(
+            listed_id,
+            WaterObjectBehavior::Float,
+        ));
+        let water_anim = make_water_anim(
+            &anchor,
+            &[[20.0, -30.0], [80.0, -30.0], [80.0, 30.0], [20.0, 30.0]],
+            &cfg,
+        );
+        let anims = vec![water_anim];
+        let hidden = HashSet::new();
+
+        // Surface route going from x=0 (land) to x=60 (inside ocean)
+        let (lng0, lat0, _) = anchor.local_to_lng_lat_alt([0.0, 0.0, 0.0]);
+        let (lng1, lat1, _) = anchor.local_to_lng_lat_alt([60.0, 0.0, 0.0]);
+        let surface_route = vec![[lng0, lat0, 0.0], [lng1, lat1, 0.0]];
+
+        let (clamped_unlisted, blocked_unlisted) = clamp_route_distance_for_water(
+            &surface_route,
+            50.0,
+            unlisted_id,
+            &anims,
+            &hidden,
+            &anchor,
+        );
+        assert!(blocked_unlisted, "unlisted surface object must stop at shoreline");
+        assert!(
+            clamped_unlisted > 18.0 && clamped_unlisted < 20.5,
+            "expected stop near shoreline x=20m, got {clamped_unlisted}"
+        );
+
+        let (clamped_listed, blocked_listed) = clamp_route_distance_for_water(
+            &surface_route,
+            50.0,
+            listed_id,
+            &anims,
+            &hidden,
+            &anchor,
+        );
+        assert!(!blocked_listed, "listed water object must enter freely");
+        assert!((clamped_listed - 50.0).abs() < 1e-4);
+
+        // Airborne route at altitude 40m flying over sea must NOT be blocked
+        let airborne_route = vec![[lng0, lat0, 40.0], [lng1, lat1, 40.0]];
+        let (clamped_air, blocked_air) = clamp_route_distance_for_water(
+            &airborne_route,
+            50.0,
+            unlisted_id,
+            &anims,
+            &hidden,
+            &anchor,
+        );
+        assert!(!blocked_air, "airborne object must fly freely over water");
+        assert!((clamped_air - 50.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn water_float_half_submerged_and_sink_auto_hide_work() {
+        let mut state = AppState::new(std::path::PathBuf::new());
+        state.geo_anchor = GeoAnchor::new(115.2, -8.65);
+
+        let floater = make_test_marker(&state.geo_anchor, 0.0, 0.0, "Korban Apung");
+        let half_sub = make_test_marker(&state.geo_anchor, 5.0, 0.0, "Orang Setengah");
+        let sinker = make_test_marker(&state.geo_anchor, -5.0, 0.0, "Kapal Tenggelam");
+
+        let mut cfg = WaterAnimConfig::default_for(WaterSimKind::Ocean);
+        let mut float_item = twg_shared::environment_anim::WaterTrackedObject::new(
+            floater.id,
+            WaterObjectBehavior::Float,
+        );
+        float_item.float_pose = twg_shared::environment_anim::WaterFloatPose::Supine;
+
+        let mut half_item = twg_shared::environment_anim::WaterTrackedObject::new(
+            half_sub.id,
+            WaterObjectBehavior::HalfSubmerged,
+        );
+        half_item.submerge_ratio = 0.5;
+
+        let mut sink_item = twg_shared::environment_anim::WaterTrackedObject::new(
+            sinker.id,
+            WaterObjectBehavior::Sink,
+        );
+        sink_item.sink_duration_sec = 4.0;
+        sink_item.sink_trigger = WaterSinkTrigger::Manual;
+
+        cfg.water_objects = vec![float_item, half_item, sink_item];
+
+        let water_anim = make_water_anim(
+            &state.geo_anchor,
+            &[[-40.0, -40.0], [40.0, -40.0], [40.0, 40.0], [-40.0, 40.0]],
+            &cfg,
+        );
+        let water_id = water_anim.id;
+        state.anims.push(water_anim);
+        state.markers.push(floater.clone());
+        state.markers.push(half_sub.clone());
+        state.markers.push(sinker.clone());
+
+        let mut bounds = MarkerWorldBounds::default();
+        for mid in [floater.id, half_sub.id, sinker.id] {
+            bounds.bounds.insert(
+                mid,
+                crate::scene::markers::MarkerBoundsInfo {
+                    world_min: Vec3::new(-1.0, 0.0, -1.0),
+                    world_max: Vec3::new(1.0, 4.0, 1.0),
+                    footprint_center: Vec3::ZERO,
+                    footprint_radius: 1.5,
+                },
+            );
+        }
+
+        let mut playback = PlaybackState::default();
+        playback.enter_play_mode();
+        playback.play_anim(water_id);
+        playback.trigger_water_sink(water_id, sinker.id);
+
+        // Step 1: mid-sink at dt = 2.0s (50%)
+        let mut overrides = PlaybackOverrides::default();
+        apply_water_object_interactions(
+            &state,
+            &mut playback,
+            None,
+            &bounds,
+            2.0,
+            2.0,
+            &mut overrides,
+        );
+
+        let f_tilt = overrides.marker_tilts.get(&floater.id).expect("floater tilt");
+        assert!(
+            f_tilt.rot_x < -60.0,
+            "supine floater should lie back (~-86 deg), got {}",
+            f_tilt.rot_x
+        );
+
+        let h_pose = overrides.markers.get(&half_sub.id).expect("half_sub pose");
+        assert!(
+            h_pose.altitude < -1.5 && h_pose.altitude > -2.5,
+            "half-submerged 4m object should sit ~2m below surface, got {}",
+            h_pose.altitude
+        );
+
+        let s_pose = overrides.markers.get(&sinker.id).expect("sinking pose");
+        assert!(
+            s_pose.altitude < -1.0,
+            "sinking object should descend below surface, got {}",
+            s_pose.altitude
+        );
+        assert_eq!(overrides.water_sink_ripples.len(), 1);
+        assert!(overrides.visibility.get(&sinker.id).is_none());
+
+        // Step 2: finish sinking at +2.5s (total 4.5s >= 4.0s) -> auto-hide!
+        overrides.markers.clear();
+        overrides.marker_tilts.clear();
+        overrides.visibility.clear();
+        overrides.water_sink_ripples.clear();
+        apply_water_object_interactions(
+            &state,
+            &mut playback,
+            None,
+            &bounds,
+            2.5,
+            4.5,
+            &mut overrides,
+        );
+
+        let vis = overrides
+            .visibility
+            .get(&sinker.id)
+            .expect("sunk object must emit visibility override");
+        assert!(!vis.visible, "fully sunk object must auto-hide");
+        assert_eq!(
+            playback.water_sink_runs.get(&(water_id, sinker.id)).map(|r| r.state),
+            Some(WaterSinkRunState::Sunk)
+        );
     }
 }

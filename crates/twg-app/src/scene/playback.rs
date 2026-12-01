@@ -58,15 +58,26 @@ pub struct MarkerTiltOverride {
     pub rot_z: f64,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct WaterSinkFxRipple {
+    pub lng: f64,
+    pub lat: f64,
+    pub surface_y: f32,
+    pub progress: f32,
+    pub radius_m: f32,
+}
+
 #[derive(Resource, Default)]
 pub struct PlaybackOverrides {
     pub markers: HashMap<Uuid, MarkerPlaybackPose>,
-    /// Optional runtime pitch/roll tilts (e.g. 3D objects tumbled & swept by tsunami currents).
+    /// Optional runtime pitch/roll tilts (e.g. 3D objects tumbled by tsunami or bobbing on water waves).
     pub marker_tilts: HashMap<Uuid, MarkerTiltOverride>,
-    /// Runtime visibility & transition scale/altitude overrides driven by `Spawn & Hide` animations.
+    /// Runtime visibility & transition scale/altitude overrides driven by `Spawn & Hide` and sinking Water objects.
     pub visibility: HashMap<Uuid, MarkerVisibilityOverride>,
     /// Active expanding ground-ring pulses for `Spawn & Hide` transitions (Play mode & Editor preview).
     pub spawn_hide_fx_rings: Vec<SpawnHideFxRing>,
+    /// Active surface ripple/bubble rings around sinking 3D objects in Water animations.
+    pub water_sink_ripples: Vec<WaterSinkFxRipple>,
 }
 
 impl PlaybackOverrides {
@@ -112,15 +123,18 @@ pub fn playback_system(
     mut playback: ResMut<PlaybackState>,
     mut overrides: ResMut<PlaybackOverrides>,
     terrain_cache: Res<TerrainHeightCache>,
+    marker_bounds: Res<crate::scene::markers::MarkerWorldBounds>,
 ) {
     overrides.markers.clear();
     overrides.marker_tilts.clear();
     overrides.visibility.clear();
     overrides.spawn_hide_fx_rings.clear();
+    overrides.water_sink_ripples.clear();
     if !state.is_3d_map_screen() {
         playback.playing = false;
         playback.stop_editor_preview();
         state.spawn_hide_preview = None;
+        state.water_sink_preview = None;
         return;
     }
 
@@ -149,6 +163,7 @@ pub fn playback_system(
                 | ToolMode::PickDialogSpeaker
                 | ToolMode::PlaceParticle
                 | ToolMode::DrawWaterPolygon
+                | ToolMode::PickWaterObject
                 | ToolMode::PlaceRainZone
                 | ToolMode::PlaceEarthquake
                 | ToolMode::PlaceWindZone
@@ -219,11 +234,61 @@ pub fn playback_system(
                 state.tsunami_pose_preview = None;
             }
         }
+        // Live Plot-Editor Preview for Water objects (Float / HalfSubmerged bobbing + Sink preview)
+        if let Some((preview_aid, preview_mid, elapsed_f32)) = state.water_sink_preview {
+            if state.selected == SelectedEntity::Anim(preview_aid) {
+                let target_anim = state
+                    .anim_edit
+                    .as_ref()
+                    .filter(|a| a.id == preview_aid)
+                    .or_else(|| state.anims.iter().find(|a| a.id == preview_aid));
+                if let Some(anim) = target_anim
+                    && twg_shared::environment_anim::is_water_anim(anim)
+                {
+                    let cfg = twg_shared::environment_anim::parse_water_anim_config(anim);
+                    if let Some(obj) = cfg.find_object(preview_mid) {
+                        let next_elapsed = elapsed_f32 + dt as f32;
+                        if next_elapsed as f64 > obj.sink_duration_sec + 1.0 {
+                            state.water_sink_preview = None;
+                        } else {
+                            state.water_sink_preview =
+                                Some((preview_aid, preview_mid, next_elapsed));
+                        }
+                    } else {
+                        state.water_sink_preview = None;
+                    }
+                } else {
+                    state.water_sink_preview = None;
+                }
+            } else {
+                state.water_sink_preview = None;
+            }
+        }
+        if let SelectedEntity::Anim(sel_aid) = state.selected {
+            let is_sel_water = state
+                .anim_edit
+                .as_ref()
+                .filter(|a| a.id == sel_aid)
+                .or_else(|| state.anims.iter().find(|a| a.id == sel_aid))
+                .is_some_and(twg_shared::environment_anim::is_water_anim);
+            if is_sel_water {
+                crate::scene::environment_fx::apply_water_object_interactions(
+                    &state,
+                    &mut playback,
+                    None,
+                    &marker_bounds,
+                    dt,
+                    time.elapsed_secs(),
+                    &mut overrides,
+                );
+            }
+        }
         return;
     }
 
     state.spawn_hide_preview = None;
     state.tsunami_pose_preview = None;
+    state.water_sink_preview = None;
 
     // Remove stale tracks for deleted animations
     playback
@@ -717,40 +782,76 @@ pub fn playback_system(
                 let cfg = parse_multi_route_config(anim);
                 let poses = sample_multi_route_poses(&anim.geom, &cfg, dist);
                 for p in poses {
+                    let (clamped_d, blocked) =
+                        crate::scene::environment_fx::clamp_route_distance_for_water(
+                            &anim.geom,
+                            dist,
+                            p.marker_id,
+                            &state.anims,
+                            &state.hidden_entity_ids,
+                            &state.geo_anchor,
+                        );
+                    let eff_p = if blocked {
+                        sample_multi_route_poses(&anim.geom, &cfg, clamped_d)
+                            .into_iter()
+                            .find(|q| q.marker_id == p.marker_id)
+                            .unwrap_or(p)
+                    } else {
+                        p
+                    };
                     let elev_alt = apply_terrain_elevation(
-                        p.altitude,
-                        terrain_cache.sample_height_at_lnglat(&state.geo_anchor, p.lng, p.lat),
+                        eff_p.altitude,
+                        terrain_cache.sample_height_at_lnglat(
+                            &state.geo_anchor,
+                            eff_p.lng,
+                            eff_p.lat,
+                        ),
                     );
+                    let eff_moving = is_moving && !blocked;
                     let pose = MarkerPlaybackPose {
-                        lng: p.lng,
-                        lat: p.lat,
+                        lng: eff_p.lng,
+                        lat: eff_p.lat,
                         altitude: elev_alt,
-                        rot_y: p.rot_y,
-                        moving: is_moving,
-                        move_anim: move_anim.effective_for_marker(p.marker_id),
+                        rot_y: eff_p.rot_y,
+                        moving: eff_moving,
+                        move_anim: move_anim.effective_for_marker(eff_p.marker_id),
                     };
                     let replace = overrides
                         .markers
-                        .get(&p.marker_id)
-                        .is_none_or(|prev| !prev.moving || is_moving);
+                        .get(&eff_p.marker_id)
+                        .is_none_or(|prev| !prev.moving || eff_moving);
                     if replace {
-                        overrides.markers.insert(p.marker_id, pose);
+                        overrides.markers.insert(eff_p.marker_id, pose);
                     }
                 }
-            } else if let Some(marker_id) = anim.marker_id
-                && let Some(mut pose) = sample_route_at_distance(anim, dist, is_moving)
-            {
-                pose.altitude = apply_terrain_elevation(
-                    pose.altitude,
-                    terrain_cache.sample_height_at_lnglat(&state.geo_anchor, pose.lng, pose.lat),
-                );
-                // If multiple routes reference the same marker, an actively moving route wins
-                let replace = overrides
-                    .markers
-                    .get(&marker_id)
-                    .is_none_or(|prev| !prev.moving || is_moving);
-                if replace {
-                    overrides.markers.insert(marker_id, pose);
+            } else if let Some(marker_id) = anim.marker_id {
+                let (clamped_dist, blocked) =
+                    crate::scene::environment_fx::clamp_route_distance_for_water(
+                        &anim.geom,
+                        dist,
+                        marker_id,
+                        &state.anims,
+                        &state.hidden_entity_ids,
+                        &state.geo_anchor,
+                    );
+                let eff_moving = is_moving && !blocked;
+                if let Some(mut pose) = sample_route_at_distance(anim, clamped_dist, eff_moving) {
+                    pose.altitude = apply_terrain_elevation(
+                        pose.altitude,
+                        terrain_cache.sample_height_at_lnglat(
+                            &state.geo_anchor,
+                            pose.lng,
+                            pose.lat,
+                        ),
+                    );
+                    // If multiple routes reference the same marker, an actively moving route wins
+                    let replace = overrides
+                        .markers
+                        .get(&marker_id)
+                        .is_none_or(|prev| !prev.moving || eff_moving);
+                    if replace {
+                        overrides.markers.insert(marker_id, pose);
+                    }
                 }
             }
         }
@@ -789,6 +890,16 @@ pub fn playback_system(
         preview_scope.as_ref(),
         &mut overrides_mut.visibility,
         &mut overrides_mut.spawn_hide_fx_rings,
+    );
+
+    crate::scene::environment_fx::apply_water_object_interactions(
+        &state,
+        &mut playback,
+        preview_scope.as_ref(),
+        &marker_bounds,
+        step_dt,
+        time.elapsed_secs(),
+        overrides_mut,
     );
 
     crate::scene::tsunami_fx::apply_tsunami_object_sweeps(

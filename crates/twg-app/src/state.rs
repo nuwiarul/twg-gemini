@@ -1138,6 +1138,7 @@ pub enum ToolMode {
     PlaceTrafficLight,
     PlaceBillboard,
     DrawWaterPolygon,
+    PickWaterObject,
     DrawTacticalArrow,
     PlaceRainZone,
     PlaceEarthquake,
@@ -1176,6 +1177,7 @@ impl ToolMode {
             Self::PlaceTrafficLight => "Pasang Lampu Merah",
             Self::PlaceBillboard => "Pasang Billboard",
             Self::DrawWaterPolygon => "Gambar Area Air",
+            Self::PickWaterObject => "Pilih Objek 3D di Perairan",
             Self::DrawTacticalArrow => "Gambar Panah Taktis",
             Self::PlaceRainZone => "Zona Hujan Lokal",
             Self::PlaceEarthquake => "Titik Pusat Gempa",
@@ -1479,6 +1481,22 @@ impl AnimRuntimeTrack {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WaterSinkRunState {
+    #[default]
+    Idle,
+    Sinking,
+    Sunk,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WaterSinkRun {
+    pub state: WaterSinkRunState,
+    pub elapsed_sec: f64,
+    pub locked_lnglat: Option<[f64; 3]>,
+    pub locked_rot_y: Option<f64>,
+}
+
 #[derive(Resource)]
 pub struct PlaybackState {
     pub session_generation: u64,
@@ -1493,6 +1511,8 @@ pub struct PlaybackState {
     pub loop_anim: bool,
     pub hide_gizmos_in_play: bool,
     pub tracks: HashMap<Uuid, AnimRuntimeTrack>,
+    /// Per-`(water_anim_id, marker_id)` runtime sinking state for Water animations.
+    pub water_sink_runs: HashMap<(Uuid, Uuid), WaterSinkRun>,
     pub next_trigger_seq: u64,
     pub play_panel_category: Option<AnimCategory>,
     pub play_panel_search: String,
@@ -1512,6 +1532,7 @@ impl Default for PlaybackState {
             loop_anim: false,
             hide_gizmos_in_play: true,
             tracks: HashMap::new(),
+            water_sink_runs: HashMap::new(),
             next_trigger_seq: 0,
             play_panel_category: None,
             play_panel_search: String::new(),
@@ -1520,6 +1541,25 @@ impl Default for PlaybackState {
 }
 
 impl PlaybackState {
+    /// Triggers sinking for `(water_anim_id, marker_id)` during Play Skenario.
+    pub fn trigger_water_sink(&mut self, anim_id: Uuid, marker_id: Uuid) {
+        let run = self.water_sink_runs.entry((anim_id, marker_id)).or_default();
+        run.state = WaterSinkRunState::Sinking;
+        run.elapsed_sec = 0.0;
+        run.locked_lnglat = None;
+        run.locked_rot_y = None;
+    }
+
+    /// Resets sinking state for `(water_anim_id, marker_id)` back to `Idle` (visible & floating).
+    pub fn reset_water_sink(&mut self, anim_id: Uuid, marker_id: Uuid) {
+        self.water_sink_runs.remove(&(anim_id, marker_id));
+    }
+
+    /// Clears all per-object sinking runs belonging to `anim_id`.
+    pub fn clear_water_sinks_for_anim(&mut self, anim_id: Uuid) {
+        self.water_sink_runs.retain(|&(aid, _), _| aid != anim_id);
+    }
+
     /// Returns `true` when either full Play Skenario or a Plot-Editor Route/Group preview is active.
     pub fn is_playback_active(&self) -> bool {
         self.play_test_mode || self.editor_preview_anim_id.is_some()
@@ -1535,6 +1575,7 @@ impl PlaybackState {
         self.session_generation = self.session_generation.wrapping_add(1);
         self.play_test_mode = false;
         self.tracks.clear();
+        self.water_sink_runs.clear();
         self.next_trigger_seq = 0;
         self.editor_preview_anim_id = Some(anim_id);
         self.play_anim(anim_id);
@@ -1546,6 +1587,7 @@ impl PlaybackState {
         if !self.play_test_mode {
             self.playing = false;
             self.tracks.clear();
+            self.water_sink_runs.clear();
             self.next_trigger_seq = 0;
         }
     }
@@ -1559,6 +1601,7 @@ impl PlaybackState {
         self.elapsed_sec = 0.0;
         self.hide_gizmos_in_play = true;
         self.tracks.clear();
+        self.water_sink_runs.clear();
         self.next_trigger_seq = 0;
         self.play_panel_search.clear();
     }
@@ -1590,6 +1633,7 @@ impl PlaybackState {
         entry.queue_clearance_at_sec = None;
         entry.queue_manual_events.clear();
         entry.diversion_events.clear();
+        self.clear_water_sinks_for_anim(anim_id);
         self.active_anim_id = Some(anim_id);
         self.playing = true;
     }
@@ -1650,6 +1694,7 @@ impl PlaybackState {
         entry.queue_clearance_at_sec = None;
         entry.queue_manual_events.clear();
         entry.diversion_events.clear();
+        self.clear_water_sinks_for_anim(anim_id);
         self.playing = self
             .tracks
             .values()
@@ -1821,6 +1866,7 @@ impl PlaybackState {
         self.playing = false;
         self.elapsed_sec = 0.0;
         self.tracks.clear();
+        self.water_sink_runs.clear();
         self.next_trigger_seq = 0;
         self.play_panel_search.clear();
     }
@@ -2111,6 +2157,9 @@ pub struct AppState {
     pub picking_tsunami_objects_for_anim_id: Option<Uuid>,
     /// Live Plot-Editor pose preview `(tsunami_anim_id, marker_id)` when adjusting rotation style.
     pub tsunami_pose_preview: Option<(Uuid, Uuid)>,
+    pub picking_water_objects_for_anim_id: Option<Uuid>,
+    /// Live Plot-Editor sinking preview `(water_anim_id, marker_id, elapsed_sec)` for a `Sink` object.
+    pub water_sink_preview: Option<(Uuid, Uuid, f32)>,
     pub environment_status: HashMap<Uuid, String>,
     pub new_shoot_kind: twg_shared::shoot_anim::ShootAnimKind,
     pub new_shoot_name: String,
@@ -2407,6 +2456,8 @@ impl AppState {
             redrawing_tsunami_anim_id: None,
             picking_tsunami_objects_for_anim_id: None,
             tsunami_pose_preview: None,
+            picking_water_objects_for_anim_id: None,
+            water_sink_preview: None,
             environment_status: HashMap::new(),
             drawing_traffic_queue_target: None,
             drawing_traffic_queue_is_gridlock: false,

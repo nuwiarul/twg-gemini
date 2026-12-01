@@ -890,6 +890,7 @@ pub fn egui_root_system(
                 | ToolMode::PickDialogSpeaker
                 | ToolMode::PlaceParticle
                 | ToolMode::DrawWaterPolygon
+                | ToolMode::PickWaterObject
                 | ToolMode::DrawTacticalArrow
                 | ToolMode::PlaceRainZone
                 | ToolMode::PlaceEarthquake

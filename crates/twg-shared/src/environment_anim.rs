@@ -80,11 +80,240 @@ impl WaterSimKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaterEdgeStyle {
+    /// Flush with flat OSM map: zero side walls, soft shoreline opacity feathering, surf foam, and normal-shaded ripples.
+    #[default]
+    NaturalShore,
+    /// Elevated water slab with solid vertical side walls (ideal for Flood, Swimming Pool, Dam, Reservoir).
+    RaisedPool,
+}
+
+impl WaterEdgeStyle {
+    pub const ALL: &'static [Self] = &[Self::NaturalShore, Self::RaisedPool];
+
+    pub fn default_for(kind: WaterSimKind) -> Self {
+        match kind {
+            WaterSimKind::Ocean | WaterSimKind::River => Self::NaturalShore,
+            WaterSimKind::Flood => Self::RaisedPool,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NaturalShore => "Pantai / Sungai Alami (Menyatu Peta)",
+            Self::RaisedPool => "Tinggi / Kolam / Genangan (Dengan Dinding)",
+        }
+    }
+}
+
+/// Buoyancy / sinking behavior for a 3D object registered on a Water (Ocean/River/Flood) animation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaterObjectBehavior {
+    /// Floats on top of waves & follows wave pitch/roll; composes cleanly with Route & Model Action.
+    #[default]
+    Float,
+    /// Half-submerged in water (default 50% body depth) bobbing with waves; pairs great with 3D Actions & Routes.
+    HalfSubmerged,
+    /// Gradually tilts & sinks beneath the water surface with ripple/bubble FX, then auto-hides at 100%.
+    Sink,
+}
+
+impl WaterObjectBehavior {
+    pub const ALL: &'static [Self] = &[Self::Float, Self::HalfSubmerged, Self::Sink];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Float => "Mengapung",
+            Self::HalfSubmerged => "Setengah Terapung",
+            Self::Sink => "Tenggelam",
+        }
+    }
+
+    pub fn compact_label(self) -> &'static str {
+        match self {
+            Self::Float => "Mengapung",
+            Self::HalfSubmerged => "Setengah",
+            Self::Sink => "Tenggelam",
+        }
+    }
+}
+
+/// Optional resting tilt pose for floating 3D objects (e.g. upright boat/swimmer vs supine/prone victim).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaterFloatPose {
+    #[default]
+    Upright,
+    Supine,
+    Prone,
+    SideTilt,
+}
+
+impl WaterFloatPose {
+    pub const ALL: &'static [Self] = &[Self::Upright, Self::Supine, Self::Prone, Self::SideTilt];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Upright => "Normal / Tegak (Kapal / Berenang)",
+            Self::Supine => "Terlentang (Korban Mengapung)",
+            Self::Prone => "Tengkurap (Korban Mengapung)",
+            Self::SideTilt => "Miring Samping (Terombang-ambing)",
+        }
+    }
+
+    /// Returns `(rot_x_deg, rot_z_deg)` base tilt offsets added before wave pitch/roll.
+    pub fn base_tilt_deg(self) -> (f64, f64) {
+        match self {
+            Self::Upright => (0.0, 0.0),
+            Self::Supine => (-86.0, 0.0),
+            Self::Prone => (86.0, 0.0),
+            Self::SideTilt => (0.0, 78.0),
+        }
+    }
+}
+
+/// When a `WaterObjectBehavior::Sink` object begins sinking during Play Skenario.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaterSinkTrigger {
+    /// Waits for user to click the per-object Play button on the Water animation card in Play Panel.
+    #[default]
+    Manual,
+    /// Starts sinking automatically as soon as the object enters (or starts inside) the water polygon.
+    OnEnterWater,
+    /// Starts sinking automatically after `sink_delay_sec` once the Water animation plays.
+    OnWaterPlay,
+}
+
+impl WaterSinkTrigger {
+    pub const ALL: &'static [Self] = &[Self::Manual, Self::OnEnterWater, Self::OnWaterPlay];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Manual => "Manual (Tombol Play di Card)",
+            Self::OnEnterWater => "Otomatis Saat Masuk Air",
+            Self::OnWaterPlay => "Otomatis Saat Air Play (+ Jeda)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WaterTrackedObject {
+    pub marker_id: Uuid,
+    #[serde(default)]
+    pub behavior: WaterObjectBehavior,
+    #[serde(default)]
+    pub float_pose: WaterFloatPose,
+    /// Optional gentle current drift when floating without an active Route animation.
+    #[serde(default)]
+    pub drift_enabled: bool,
+    /// Multiplier on water `flow_speed_mps` when `drift_enabled` is true (`0.0..=2.0`).
+    #[serde(default = "default_water_drift_factor")]
+    pub drift_factor: f64,
+    /// Fraction of estimated object height submerged below water surface in `HalfSubmerged` mode (`0.15..=0.85`).
+    #[serde(default = "default_water_submerge_ratio")]
+    pub submerge_ratio: f64,
+    /// Duration in seconds to sink completely under water before auto-hiding (`1.0..=60.0`).
+    #[serde(default = "default_water_sink_duration")]
+    pub sink_duration_sec: f64,
+    /// Progressive roll/pitch tilt angle (degrees) while sinking (`0.0..=85.0`).
+    #[serde(default = "default_water_sink_tilt")]
+    pub sink_tilt_deg: f64,
+    /// How sinking is triggered during Play Skenario.
+    #[serde(default)]
+    pub sink_trigger: WaterSinkTrigger,
+    /// Delay in seconds after Water animation starts when `sink_trigger == OnWaterPlay`.
+    #[serde(default)]
+    pub sink_delay_sec: f64,
+}
+
+fn default_water_drift_factor() -> f64 {
+    0.35
+}
+fn default_water_submerge_ratio() -> f64 {
+    0.50
+}
+fn default_water_sink_duration() -> f64 {
+    6.0
+}
+fn default_water_sink_tilt() -> f64 {
+    24.0
+}
+
+impl WaterTrackedObject {
+    pub fn new(marker_id: Uuid, behavior: WaterObjectBehavior) -> Self {
+        Self {
+            marker_id,
+            behavior,
+            float_pose: WaterFloatPose::Upright,
+            drift_enabled: false,
+            drift_factor: default_water_drift_factor(),
+            submerge_ratio: default_water_submerge_ratio(),
+            sink_duration_sec: default_water_sink_duration(),
+            sink_tilt_deg: default_water_sink_tilt(),
+            sink_trigger: WaterSinkTrigger::Manual,
+            sink_delay_sec: 0.0,
+        }
+    }
+
+    pub fn sanitized(mut self) -> Self {
+        let clamp_f = |v: f64, lo: f64, hi: f64, def: f64| {
+            if v.is_finite() { v.clamp(lo, hi) } else { def }
+        };
+        self.drift_factor = clamp_f(self.drift_factor, 0.0, 2.0, 0.35);
+        self.submerge_ratio = clamp_f(self.submerge_ratio, 0.15, 0.85, 0.50);
+        self.sink_duration_sec = clamp_f(self.sink_duration_sec, 1.0, 60.0, 6.0);
+        self.sink_tilt_deg = clamp_f(self.sink_tilt_deg, 0.0, 85.0, 24.0);
+        self.sink_delay_sec = clamp_f(self.sink_delay_sec, 0.0, 300.0, 0.0);
+        self
+    }
+}
+
+/// Ray-casting point-in-polygon check in `(lng, lat)` coordinates for water polygon rings.
+pub fn point_in_water_polygon_lnglat(lng: f64, lat: f64, ring: &[[f64; 3]]) -> bool {
+    let n = ring.len();
+    if n < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let xi = ring[i][0];
+        let yi = ring[i][1];
+        let xj = ring[j][0];
+        let yj = ring[j][1];
+        let crosses = (yi > lat) != (yj > lat);
+        if crosses {
+            let denom = yj - yi;
+            if denom.abs() > 1e-15 {
+                let x_hit = (xj - xi) * (lat - yi) / denom + xi;
+                if lng < x_hit {
+                    inside = !inside;
+                }
+            }
+        }
+        j = i;
+    }
+    inside
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WaterAnimConfig {
     #[serde(default)]
     pub kind: WaterSimKind,
-    /// Starting water surface elevation (meters above ground) at t=0.
+    /// Optional explicit shoreline rendering style (defaults to `NaturalShore` for Ocean/River and `RaisedPool` for Flood).
+    #[serde(default)]
+    pub edge_style: Option<WaterEdgeStyle>,
+    /// Base ground altitude (meters) where the water polygon sits (`0.0` on flat OSM, or higher on Terrain 3D hills/craters).
+    #[serde(default)]
+    pub base_altitude_m: f64,
+    /// Shoreline feathering transition width in meters for `NaturalShore` (`0.5..=80.0`).
+    #[serde(default = "default_shore_feather")]
+    pub shore_feather_m: f64,
+    /// Starting water surface elevation (meters above `base_altitude_m`) at t=0.
     #[serde(default = "default_water_start_level")]
     pub start_level_m: f64,
     /// Target / peak water surface elevation (meters above ground) during playback.
@@ -133,6 +362,13 @@ pub struct WaterAnimConfig {
     /// Show animated water preview directly in Plot Editor even when not in Play mode.
     #[serde(default = "default_true")]
     pub always_preview_in_editor: bool,
+    /// When true (default for Ocean/River), surface Routes whose 3D object is NOT in `water_objects`
+    /// stop cleanly at the shoreline instead of entering the water polygon.
+    #[serde(default)]
+    pub block_unlisted_routes: Option<bool>,
+    /// Curated 3D objects allowed inside this water body with Float / HalfSubmerged / Sink behaviors.
+    #[serde(default)]
+    pub water_objects: Vec<WaterTrackedObject>,
 }
 
 fn default_true() -> bool {
@@ -174,6 +410,9 @@ fn default_foam() -> f64 {
 fn default_water_duration() -> f64 {
     30.0
 }
+fn default_shore_feather() -> f64 {
+    4.5
+}
 
 impl Default for WaterAnimConfig {
     fn default() -> Self {
@@ -182,12 +421,29 @@ impl Default for WaterAnimConfig {
 }
 
 impl WaterAnimConfig {
+    pub fn effective_edge_style(&self) -> WaterEdgeStyle {
+        self.edge_style
+            .unwrap_or_else(|| WaterEdgeStyle::default_for(self.kind))
+    }
+
+    pub fn effective_block_unlisted_routes(&self) -> bool {
+        self.block_unlisted_routes
+            .unwrap_or(matches!(self.kind, WaterSimKind::Ocean | WaterSimKind::River))
+    }
+
+    pub fn find_object(&self, marker_id: Uuid) -> Option<&WaterTrackedObject> {
+        self.water_objects.iter().find(|o| o.marker_id == marker_id)
+    }
+
     pub fn default_for(kind: WaterSimKind) -> Self {
         match kind {
             WaterSimKind::Ocean => Self {
                 kind,
-                start_level_m: 0.25,
-                target_level_m: 0.25,
+                edge_style: Some(WaterEdgeStyle::NaturalShore),
+                base_altitude_m: 0.0,
+                shore_feather_m: 6.0,
+                start_level_m: 0.08,
+                target_level_m: 0.08,
                 rise_duration_sec: 10.0,
                 recede_after_peak: false,
                 peak_hold_sec: 8.0,
@@ -202,15 +458,20 @@ impl WaterAnimConfig {
                 duration_sec: 30.0,
                 delay_sec: 0.0,
                 always_preview_in_editor: true,
+                block_unlisted_routes: Some(true),
+                water_objects: Vec::new(),
             },
             WaterSimKind::River => Self {
                 kind,
-                start_level_m: 0.20,
-                target_level_m: 0.20,
+                edge_style: Some(WaterEdgeStyle::NaturalShore),
+                base_altitude_m: 0.0,
+                shore_feather_m: 3.0,
+                start_level_m: 0.05,
+                target_level_m: 0.05,
                 rise_duration_sec: 10.0,
                 recede_after_peak: false,
                 peak_hold_sec: 8.0,
-                wave_height_m: 0.16,
+                wave_height_m: 0.22,
                 wave_frequency: 1.6,
                 flow_speed_mps: 4.5,
                 flow_dir_deg: 90.0,
@@ -221,9 +482,14 @@ impl WaterAnimConfig {
                 duration_sec: 30.0,
                 delay_sec: 0.0,
                 always_preview_in_editor: true,
+                block_unlisted_routes: Some(true),
+                water_objects: Vec::new(),
             },
             WaterSimKind::Flood => Self {
                 kind,
+                edge_style: Some(WaterEdgeStyle::RaisedPool),
+                base_altitude_m: 0.0,
+                shore_feather_m: 3.5,
                 start_level_m: 0.02,
                 target_level_m: 2.2,
                 rise_duration_sec: 15.0,
@@ -240,6 +506,8 @@ impl WaterAnimConfig {
                 duration_sec: 35.0,
                 delay_sec: 0.0,
                 always_preview_in_editor: true,
+                block_unlisted_routes: Some(false),
+                water_objects: Vec::new(),
             },
         }
     }
@@ -248,7 +516,9 @@ impl WaterAnimConfig {
         let clamp_f = |v: f64, lo: f64, hi: f64, def: f64| {
             if v.is_finite() { v.clamp(lo, hi) } else { def }
         };
-        self.start_level_m = clamp_f(self.start_level_m, -5.0, 50.0, 0.2);
+        self.base_altitude_m = clamp_f(self.base_altitude_m, -50.0, 2000.0, 0.0);
+        self.shore_feather_m = clamp_f(self.shore_feather_m, 0.5, 80.0, 4.5);
+        self.start_level_m = clamp_f(self.start_level_m, -5.0, 50.0, 0.08);
         self.target_level_m = clamp_f(self.target_level_m, -5.0, 50.0, self.start_level_m);
         self.rise_duration_sec = clamp_f(self.rise_duration_sec, 0.5, 600.0, 15.0);
         self.peak_hold_sec = clamp_f(self.peak_hold_sec, 0.0, 600.0, 8.0);
@@ -266,6 +536,11 @@ impl WaterAnimConfig {
         self.delay_sec = clamp_f(self.delay_sec, 0.0, 3600.0, 0.0);
         if self.color_hex.trim().is_empty() {
             self.color_hex = default_ocean_color();
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.water_objects.retain(|o| seen.insert(o.marker_id));
+        for obj in &mut self.water_objects {
+            *obj = obj.clone().sanitized();
         }
         self
     }

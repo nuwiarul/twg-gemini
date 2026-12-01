@@ -1294,6 +1294,40 @@ fn draw_tool_settings(ui: &mut egui::Ui, state: &mut AppState, api: &ApiClientBr
                 }
             });
         }
+        ToolMode::PickWaterObject => {
+            let target_anim = state
+                .picking_water_objects_for_anim_id
+                .and_then(|aid| state.anims.iter().find(|a| a.id == aid))
+                .cloned();
+            inspector_card(ui, "Pilih Objek 3D di Perairan", true, |ui| {
+                if let Some(wa) = &target_anim {
+                    let cfg = twg_shared::environment_anim::parse_water_anim_config(wa);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Animasi: {}  ({} objek dipilih)",
+                            wa.name,
+                            cfg.water_objects.len()
+                        ))
+                        .size(11.5)
+                        .strong()
+                        .color(egui::Color32::from_rgb(56, 189, 248)),
+                    );
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Klik objek 3D di peta (di dalam air maupun di darat yang akan masuk lewat Rute) untuk menambah/melepasnya dari daftar perairan.",
+                    )
+                    .size(10.5)
+                    .color(egui::Color32::from_rgb(203, 213, 225)),
+                );
+                ui.add_space(6.0);
+                if ui.small_button("Selesai Pilih (Esc)").clicked() {
+                    state.picking_water_objects_for_anim_id = None;
+                    state.tool_mode = ToolMode::Select;
+                }
+            });
+        }
         ToolMode::PickPointerMarker => {
             let rebinding_anim = state
                 .picking_pointer_for_anim_id

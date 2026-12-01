@@ -461,6 +461,10 @@ pub fn draw_projected_labels(
                 "Mode Pilih Objek Tersapu Tsunami: Klik objek 3D di dalam koridor sapuan untuk tambah/lepas - Esc selesai"
                     .to_string()
             }
+            ToolMode::PickWaterObject => {
+                "Mode Pilih Objek Perairan: Klik objek 3D di peta untuk tambah/lepas dari daftar Laut/Sungai - Esc selesai"
+                    .to_string()
+            }
             ToolMode::DrawTrafficQueueLane => format!(
                 "Gambar {} ({} titik) — Min 2 titik, Enter selesai, Backspace undo, Esc batal",
                 match state.drawing_traffic_queue_target {

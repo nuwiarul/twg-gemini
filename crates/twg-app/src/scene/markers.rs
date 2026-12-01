@@ -4194,6 +4194,7 @@ pub fn selection_gizmo_system(
                 | ToolMode::PickDialogSpeaker
                 | ToolMode::PickVolcanoTerrain
                 | ToolMode::PickTsunamiObject
+                | ToolMode::PickWaterObject
         );
 
     // Resolve active Animation whose bound marker(s) should be highlighted in Warm Amber/Gold
@@ -4235,6 +4236,10 @@ pub fn selection_gizmo_system(
     } else if !playback.play_test_mode && state.tool_mode == ToolMode::PickTsunamiObject {
         state
             .picking_tsunami_objects_for_anim_id
+            .and_then(|aid| state.anims.iter().find(|a| a.id == aid))
+    } else if !playback.play_test_mode && state.tool_mode == ToolMode::PickWaterObject {
+        state
+            .picking_water_objects_for_anim_id
             .and_then(|aid| state.anims.iter().find(|a| a.id == aid))
     } else if !playback.play_test_mode
         && let SelectedEntity::Anim(aid) = state.selected
@@ -4923,6 +4928,12 @@ pub fn map_interaction_system(
                 state.status_banner = Some("Selesai memilih objek tersapu Tsunami.".into());
                 return;
             }
+            if state.tool_mode == ToolMode::PickWaterObject {
+                state.picking_water_objects_for_anim_id = None;
+                state.tool_mode = ToolMode::Select;
+                state.status_banner = Some("Selesai memilih objek 3D di perairan.".into());
+                return;
+            }
             if state.tool_mode == ToolMode::PickModelActionMarker {
                 state.picking_model_action_for_anim_id = None;
                 state.tool_mode = ToolMode::Select;
@@ -5486,6 +5497,7 @@ pub fn map_interaction_system(
                     | ToolMode::PickDialogSpeaker
                     | ToolMode::PickVolcanoTerrain
                     | ToolMode::PickTsunamiObject
+                    | ToolMode::PickWaterObject
             ))
         && gizmo_state.hovered_handle.is_none()
     {
@@ -5542,14 +5554,17 @@ pub fn map_interaction_system(
                     | ToolMode::PickModelActionMarker
                     | ToolMode::PickDialogSpeaker
                     | ToolMode::PickTsunamiObject
+                    | ToolMode::PickWaterObject
             ) {
                 match picked {
                     Some(SelectedEntity::Marker(mid)) => {
-                        if state.tool_mode == ToolMode::PickTsunamiObject
-                            && state
-                                .markers
-                                .iter()
-                                .any(|m| m.id == mid && is_terrain_marker(m))
+                        if matches!(
+                            state.tool_mode,
+                            ToolMode::PickTsunamiObject | ToolMode::PickWaterObject
+                        ) && state
+                            .markers
+                            .iter()
+                            .any(|m| m.id == mid && is_terrain_marker(m))
                         {
                             None
                         } else {
@@ -7344,6 +7359,135 @@ pub fn map_interaction_system(
             } else {
                 state.status_banner = Some(
                     "Klik langsung pada objek 3D di dalam koridor sapuan Tsunami (Esc selesai)."
+                        .into(),
+                );
+            }
+        }
+        ToolMode::PickWaterObject => {
+            if playback.play_test_mode {
+                return;
+            }
+            let Some(anim_id) = state.picking_water_objects_for_anim_id else {
+                state.tool_mode = ToolMode::Select;
+                return;
+            };
+            if let Some(SelectedEntity::Marker(marker_id)) = gizmo_state.hovered_entity
+                && let Some(marker) = state.markers.iter().find(|m| m.id == marker_id).cloned()
+            {
+                if is_terrain_marker(&marker) {
+                    state.status_banner = Some(
+                        "Terrain 3D tidak dapat dimasukkan ke daftar objek perairan — pilih objek 3D lain."
+                            .into(),
+                    );
+                    return;
+                }
+                let Some(anim_snapshot) = state.anims.iter().find(|a| a.id == anim_id).cloned()
+                else {
+                    state.picking_water_objects_for_anim_id = None;
+                    state.tool_mode = ToolMode::Select;
+                    return;
+                };
+                let mut cfg =
+                    twg_shared::environment_anim::parse_water_anim_config(&anim_snapshot);
+                if let Some(pos) = cfg
+                    .water_objects
+                    .iter()
+                    .position(|o| o.marker_id == marker_id)
+                {
+                    cfg.water_objects.remove(pos);
+                    if state
+                        .water_sink_preview
+                        .is_some_and(|(aid, mid, _)| aid == anim_id && mid == marker_id)
+                    {
+                        state.water_sink_preview = None;
+                    }
+                    if let Some(anim) = state.anims.iter_mut().find(|a| a.id == anim_id) {
+                        twg_shared::environment_anim::write_water_anim_config(anim, &cfg);
+                        let updated = anim.clone();
+                        state.selected = SelectedEntity::Anim(anim_id);
+                        state.anim_edit = Some(updated.clone());
+                        state.dirty_anim_ids.insert(anim_id);
+                        if !state.offline_preview
+                            && let Some(auth) = current_auth(&state)
+                        {
+                            api.send(ApiCommand::UpdateAnim {
+                                auth,
+                                id: anim_id,
+                                req: UpdateAnimRequest {
+                                    marker_id: updated.marker_id,
+                                    name: updated.name.clone(),
+                                    anim_type: updated.anim_type,
+                                    sort_order: updated.sort_order,
+                                    speed: updated.speed,
+                                    duration_sec: updated.duration_sec,
+                                    replay: updated.replay,
+                                    autoplay: updated.autoplay,
+                                    geom: updated.geom,
+                                    data: updated.data,
+                                    allowed_user_ids: None,
+                                },
+                            });
+                        }
+                    }
+                    state.status_banner = Some(format!(
+                        "'{}' dihapus dari daftar objek perairan (klik objek lain atau Esc selesai).",
+                        marker.name
+                    ));
+                } else {
+                    cfg.water_objects
+                        .push(twg_shared::environment_anim::WaterTrackedObject::new(
+                            marker_id,
+                            twg_shared::environment_anim::WaterObjectBehavior::Float,
+                        ));
+                    if let Some(anim) = state.anims.iter_mut().find(|a| a.id == anim_id) {
+                        twg_shared::environment_anim::write_water_anim_config(anim, &cfg);
+                        let updated = anim.clone();
+                        state.selected = SelectedEntity::Anim(anim_id);
+                        state.anim_edit = Some(updated.clone());
+                        state.dirty_anim_ids.insert(anim_id);
+                        if !state.offline_preview
+                            && let Some(auth) = current_auth(&state)
+                        {
+                            api.send(ApiCommand::UpdateAnim {
+                                auth,
+                                id: anim_id,
+                                req: UpdateAnimRequest {
+                                    marker_id: updated.marker_id,
+                                    name: updated.name.clone(),
+                                    anim_type: updated.anim_type,
+                                    sort_order: updated.sort_order,
+                                    speed: updated.speed,
+                                    duration_sec: updated.duration_sec,
+                                    replay: updated.replay,
+                                    autoplay: updated.autoplay,
+                                    geom: updated.geom,
+                                    data: updated.data,
+                                    allowed_user_ids: None,
+                                },
+                            });
+                        }
+                    }
+                    let inside = twg_shared::environment_anim::point_in_water_polygon_lnglat(
+                        marker.lng,
+                        marker.lat,
+                        &anim_snapshot.geom,
+                    );
+                    state.status_banner = Some(if inside {
+                        format!(
+                            "'{}' ditambahkan ke perairan (Mengapung) — klik objek lain atau Esc selesai.",
+                            marker.name
+                        )
+                    } else {
+                        format!(
+                            "'{}' ditambahkan ke perairan (di darat, diizinkan masuk air via Rute) — Esc selesai.",
+                            marker.name
+                        )
+                    });
+                }
+                gizmo_state.suppress_camera_pan = true;
+            } else {
+                state.status_banner = Some(
+                    "Klik langsung pada objek 3D di peta untuk menambah/menghapus dari daftar perairan (Esc selesai)."
                         .into(),
                 );
             }

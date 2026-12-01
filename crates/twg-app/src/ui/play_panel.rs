@@ -876,6 +876,12 @@ pub fn draw_play_animation_panel(
                                         fly_to = Some((lng, lat));
                                     }
                                 }
+                                Some(EnvPlayAction::WaterSinkPlay(mid)) => {
+                                    playback.trigger_water_sink(anim.id, mid);
+                                }
+                                Some(EnvPlayAction::WaterSinkReset(mid)) => {
+                                    playback.reset_water_sink(anim.id, mid);
+                                }
                                 None => {}
                             }
                             continue;
