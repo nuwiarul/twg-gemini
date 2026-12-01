@@ -29,6 +29,7 @@ pub struct PendingDeleteEntity {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AppScreen {
+    AppUpdate,
     #[default]
     Login,
     Operasis,
@@ -41,6 +42,29 @@ pub enum AppScreen {
     Assets,
     Graphics,
     Profile,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum AppUpdatePhase {
+    #[default]
+    Idle,
+    Checking,
+    Downloading,
+    Verifying,
+    Installing,
+    Restarting,
+    Failed {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AppUpdateState {
+    pub phase: AppUpdatePhase,
+    pub latest_info: Option<twg_shared::updates::LatestUpdateInfo>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub staging_dir: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1806,6 +1830,7 @@ pub struct AppState {
     /// Local output only; never broadcast as a scenario command.
     pub scenario_audio_enabled: bool,
     pub screen: AppScreen,
+    pub app_update: AppUpdateState,
     pub offline_preview: bool,
     pub server_url: String,
     pub server_settings: crate::settings::LocalServerSettings,
@@ -2131,6 +2156,7 @@ impl AppState {
 
         Self {
             screen: AppScreen::Login,
+            app_update: AppUpdateState::default(),
             offline_preview: false,
             server_url,
             server_settings,

@@ -51,3 +51,18 @@ Binary `twg-app` langsung menentukan folder data & cache yang dapat ditulis per-
 - **Linux**: `~/.local/share/twg-app/`
 
 Jika sewaktu-waktu dibutuhkan override environment di komputer target (misalnya lokasi cache/aset khusus), cukup letakkan file **`twg-app.env`** (atau **`.env`**) di **folder yang sama dengan binary `twg-app`**, di `TWG-3D.app/Contents/Resources/` (macOS), atau di folder data aplikasi user di atas.
+
+## Distribusi Auto-Update ke Server Publik (`releases/`)
+Setiap script packaging otomatis menghasilkan folder siap unggah di **`dist/releases/<nama-brand>/`** berisi:
+- File paket update platform (`twg-app-...-windows-x64-vX.Y.Z.exe`, `twg-app-...-linux-x86_64-vX.Y.Z`, `TWG-3D-...-macos-universal-vX.Y.Z.tar.gz`)
+- `manifest.json` lengkap dengan `version`, `notes`, `sha256`, `size_bytes`, dan `format`.
+
+### Cara Merilis Versi Baru ke Server Publik Polda
+1. Build rilis baru dengan nomor versi lebih tinggi (misal `-Version 0.2.0 -ReleaseNotes "Perbaikan bug & fitur baru"`).
+2. Unggah isi `dist/releases/<nama-brand>/` ke folder `releases/` (atau `releases/<nama-brand>/`) pada server publik `twg-server` (lokasi default diatur lewat env `RELEASES_DIR=releases`).
+3. Saat aplikasi `twg-app` (build release) dibuka di komputer pengguna:
+   - Aplikasi otomatis mengecek `GET /api/v1/updates/latest?platform=...&brand=...` ke Server Publik bawaan (timeout 5 detik).
+   - Jika ada versi lebih baru → otomatis masuk ke **Halaman Update**, mengunduh, memverifikasi **SHA-256**, mengganti binary, dan **restart otomatis**.
+   - Jika server offline / error / unduhan gagal → aplikasi tetap **fail-open** dengan tombol **Coba Lagi** dan **Lanjut ke Aplikasi** agar operasional tidak terhenti.
+   - Pada mode **development** (`cargo run` / tanpa `PUBLIC_SERVER_URL`), pengecekan update otomatis dilewati.
+

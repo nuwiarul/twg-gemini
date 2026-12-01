@@ -37,6 +37,14 @@ async fn main() -> Result<()> {
                 config.upload_dir.display()
             )
         })?;
+    tokio::fs::create_dir_all(&config.releases_dir)
+        .await
+        .with_context(|| {
+            format!(
+                "failed to create releases directory '{}'",
+                config.releases_dir.display()
+            )
+        })?;
 
     tracing::info!(addr = %config.bind_addr, "Connecting to PostgreSQL...");
     let db = PgPoolOptions::new()

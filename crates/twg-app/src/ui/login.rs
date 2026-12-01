@@ -347,6 +347,14 @@ fn draw_hidden_server_settings_section(
         if clicked {
             state.show_server_settings = !state.show_server_settings;
         }
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                egui::RichText::new(format!("v{}", branding::app_version()))
+                    .size(10.0)
+                    .color(egui::Color32::from_rgb(71, 85, 105)),
+            );
+        });
     });
 
     if !state.show_server_settings {

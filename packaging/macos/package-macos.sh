@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build & package twg-app for macOS (.app bundle + .dmg)
+# Build & package twg-app for macOS (.app bundle + .dmg + auto-update manifest)
 # Direct native binary inside Contents/MacOS/twg-app — no shell launcher wrapper required.
 # Usage (run on macOS):
 #   bash packaging/macos/package-macos.sh \
@@ -9,7 +9,7 @@ set -euo pipefail
 #     [--public-server-url https://twg.domain-anda.com] \
 #     [--brand-dir packaging/brands/polda-bali] [--logos-dir ...] \
 #     [--org-name "POLDA BALI"] [--org-subtitle "Biro Ops • Bid TIK"] \
-#     [--app-title "Tactical Wall Game 3D"] [--version 0.1.0] [--sign-identity "-"] [--skip-build]
+#     [--app-title "Tactical Wall Game 3D"] [--version 0.1.0] [--release-notes "..."] [--sign-identity "-"] [--skip-build]
 
 BRAND=""
 ARCH="arm64"
@@ -20,6 +20,7 @@ ORG_NAME=""
 ORG_SUBTITLE=""
 APP_TITLE=""
 VERSION="0.1.0"
+RELEASE_NOTES=""
 SIGN_IDENTITY="-"
 SKIP_BUILD=0
 
@@ -34,6 +35,7 @@ while [[ $# -gt 0 ]]; do
     --org-subtitle) ORG_SUBTITLE="$2"; shift 2 ;;
     --app-title) APP_TITLE="$2"; shift 2 ;;
     --version) VERSION="$2"; shift 2 ;;
+    --release-notes) RELEASE_NOTES="$2"; shift 2 ;;
     --sign-identity) SIGN_IDENTITY="$2"; shift 2 ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     *) echo "Unknown arg: $1" >&2; exit 1 ;;
@@ -51,6 +53,7 @@ if [[ -n "$PUBLIC_SERVER_URL" ]]; then export TWG_PUBLIC_SERVER_URL="$PUBLIC_SER
 if [[ -n "$ORG_NAME" ]]; then export TWG_ORG_NAME="$ORG_NAME"; fi
 if [[ -n "$ORG_SUBTITLE" ]]; then export TWG_ORG_SUBTITLE="$ORG_SUBTITLE"; fi
 if [[ -n "$APP_TITLE" ]]; then export TWG_APP_TITLE="$APP_TITLE"; fi
+export TWG_APP_VERSION="$VERSION"
 
 if [[ -n "${TWG_BRAND_DIR:-}" ]]; then
   RESOLVED_BRAND_DIR="$TWG_BRAND_DIR"
@@ -184,6 +187,66 @@ if [[ "$SIGN_IDENTITY" != "-" ]]; then
   codesign --force --sign "$SIGN_IDENTITY" "$DMG_PATH"
 fi
 
+# Generate auto-update server bundle under dist/releases/<brand>/ (ready to upload to twg-server releases/)
+RELEASE_DIR="$REPO_ROOT/dist/releases/${BRAND_SLUG}"
+mkdir -p "$RELEASE_DIR"
+PLATFORM_KEY="macos-${ARCH}"
+UPDATE_FILE="TWG-3D-${BRAND_SLUG}-${PLATFORM_KEY}-v${VERSION}.tar.gz"
+tar -C "$DIST_DIR" -czf "$RELEASE_DIR/$UPDATE_FILE" "TWG-3D.app"
+UPDATE_SHA256="$(shasum -a 256 "$RELEASE_DIR/$UPDATE_FILE" | awk '{print tolower($1)}')"
+UPDATE_SIZE="$(stat -f%z "$RELEASE_DIR/$UPDATE_FILE")"
+PUBLISHED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+MANIFEST_PATH="$RELEASE_DIR/manifest.json"
+
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$MANIFEST_PATH" "$VERSION" "$RELEASE_NOTES" "$PUBLISHED_AT" "$PLATFORM_KEY" "$UPDATE_FILE" "$UPDATE_SHA256" "$UPDATE_SIZE" "macos_app_tar_gz" <<'PYEOF'
+import json, os, sys
+manifest_path, version, notes, published_at, platform_key, filename, sha256, size_bytes, fmt = sys.argv[1:]
+platforms = {}
+if os.path.isfile(manifest_path):
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            existing = json.load(f)
+        if existing.get("version") == version and isinstance(existing.get("platforms"), dict):
+            platforms = existing["platforms"]
+    except Exception:
+        pass
+platforms[platform_key] = {
+    "file": filename,
+    "sha256": sha256,
+    "size_bytes": int(size_bytes),
+    "format": fmt,
+}
+with open(manifest_path, "w", encoding="utf-8") as f:
+    json.dump({
+        "version": version,
+        "notes": notes,
+        "published_at": published_at,
+        "platforms": platforms,
+    }, f, indent=2)
+PYEOF
+else
+  cat <<EOF > "$MANIFEST_PATH"
+{
+  "version": "${VERSION}",
+  "notes": "${RELEASE_NOTES}",
+  "published_at": "${PUBLISHED_AT}",
+  "platforms": {
+    "${PLATFORM_KEY}": {
+      "file": "${UPDATE_FILE}",
+      "sha256": "${UPDATE_SHA256}",
+      "size_bytes": ${UPDATE_SIZE},
+      "format": "macos_app_tar_gz"
+    }
+  }
+}
+EOF
+fi
+
+echo "==> Auto-Update bundle ready in $RELEASE_DIR"
+echo "    Artifact : $UPDATE_FILE ($UPDATE_SIZE bytes)"
+echo "    SHA-256  : $UPDATE_SHA256"
+echo "    Manifest : $MANIFEST_PATH"
 echo "==> Done! macOS artifacts [brand: $BRAND_SLUG]:"
 echo "    App Bundle : $APP_BUNDLE"
 echo "    DMG Image  : $DMG_PATH"

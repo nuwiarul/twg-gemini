@@ -43,6 +43,19 @@ pub fn app_title() -> &'static str {
     }
 }
 
+pub fn app_version() -> &'static str {
+    let trimmed = APP_VERSION.trim();
+    if trimmed.is_empty() {
+        env!("CARGO_PKG_VERSION")
+    } else {
+        trimmed
+    }
+}
+
+pub fn brand_slug() -> &'static str {
+    BRAND_SLUG.trim()
+}
+
 pub fn window_title() -> String {
     if let Some(org) = org_name() {
         format!("{} — {}", app_title(), org)

@@ -11,6 +11,7 @@ pub struct AppConfig {
     pub refresh_token_ttl_secs: u64,
     pub upload_dir: PathBuf,
     pub assets_dir: PathBuf,
+    pub releases_dir: PathBuf,
     #[allow(dead_code)]
     pub cors_allowed_origins: String,
 }
@@ -40,6 +41,8 @@ impl AppConfig {
             PathBuf::from(std::env::var("UPLOAD_DIR").unwrap_or_else(|_| "assets/uploads".into()));
         let assets_dir =
             PathBuf::from(std::env::var("ASSETS_DIR").unwrap_or_else(|_| "assets".into()));
+        let releases_dir =
+            PathBuf::from(std::env::var("RELEASES_DIR").unwrap_or_else(|_| "releases".into()));
         let cors_allowed_origins =
             std::env::var("CORS_ALLOWED_ORIGINS").unwrap_or_else(|_| "*".into());
 
@@ -51,6 +54,7 @@ impl AppConfig {
             refresh_token_ttl_secs,
             upload_dir,
             assets_dir,
+            releases_dir,
             cors_allowed_origins,
         })
     }

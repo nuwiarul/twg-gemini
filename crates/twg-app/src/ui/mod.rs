@@ -31,6 +31,7 @@ pub mod spinner;
 mod table;
 mod tactical_page;
 mod topbar;
+mod update_page;
 mod user_page;
 
 use bevy::{camera::Viewport, prelude::*, window::PrimaryWindow};
@@ -38,7 +39,10 @@ use bevy_egui::{EguiContext, EguiContexts, egui};
 
 use crate::{
     map::camera::{TacticalCamera, screen_pos_to_world_ground},
-    net::{asset_sync::AssetSyncBridge, client::ApiClientBridge, ws_client::WsClientBridge},
+    net::{
+        asset_sync::AssetSyncBridge, client::ApiClientBridge, updater::AppUpdaterBridge,
+        ws_client::WsClientBridge,
+    },
     scene::{
         asset_preview::AssetPreviewStage,
         basic_mesh::{BasicMeshConfig, BasicMeshShape},
@@ -88,9 +92,12 @@ pub fn egui_root_system(
     mut preview_stage: ResMut<AssetPreviewStage>,
     mut media_player: ResMut<MediaPreviewPlayer>,
     mut ui_state: ResMut<UiPointerState>,
-    api: Res<ApiClientBridge>,
-    ws: Res<WsClientBridge>,
-    sync_bridge: Res<AssetSyncBridge>,
+    (api, ws, sync_bridge, updater): (
+        Res<ApiClientBridge>,
+        Res<WsClientBridge>,
+        Res<AssetSyncBridge>,
+        Res<AppUpdaterBridge>,
+    ),
     window: Single<&Window, With<PrimaryWindow>>,
     mut cam_q: Query<(&mut Camera, &mut TacticalCamera, &GlobalTransform), Without<EguiContext>>,
 ) -> Result {
@@ -103,6 +110,14 @@ pub fn egui_root_system(
             .layer_id(egui::LayerId::background())
             .max_rect(screen_rect),
     );
+
+    if state.screen == AppScreen::AppUpdate {
+        update_page::draw_update_screen(&mut viewport_ui, &mut state, &updater);
+        ui_state.wants_pointer = true;
+        ui_state.wants_keyboard = true;
+        ui_state.viewport_rect_logical = None;
+        return Ok(());
+    }
 
     if state.screen == AppScreen::Login {
         login::draw_login_screen(&mut viewport_ui, &mut state, &api, &sync_bridge);

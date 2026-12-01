@@ -79,6 +79,7 @@ fn main() {
         "TWG_ORG_NAME",
         "TWG_ORG_SUBTITLE",
         "TWG_APP_TITLE",
+        "TWG_APP_VERSION",
     ] {
         println!("cargo:rerun-if-env-changed={env_key}");
     }
@@ -144,6 +145,13 @@ fn main() {
         &file_map,
         "Tactical Wall Game 3D",
     );
+    let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".to_string());
+    let app_version = resolve_brand_value("TWG_APP_VERSION", "APP_VERSION", &file_map, &pkg_version);
+    let brand_slug = brand_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("default")
+        .to_string();
 
     let logos_dir = std::env::var("TWG_BRAND_LOGOS_DIR")
         .ok()
@@ -178,6 +186,11 @@ fn main() {
         org_subtitle
     ));
     code.push_str(&format!("pub const APP_TITLE: &str = {:?};\n", app_title));
+    code.push_str(&format!(
+        "pub const APP_VERSION: &str = {:?};\n",
+        app_version
+    ));
+    code.push_str(&format!("pub const BRAND_SLUG: &str = {:?};\n", brand_slug));
     code.push_str("pub const BRAND_LOGOS_PNG: &[&[u8]] = &[\n");
     for lp in &logo_paths {
         code.push_str(&format!("    include_bytes!({:?}),\n", lp));

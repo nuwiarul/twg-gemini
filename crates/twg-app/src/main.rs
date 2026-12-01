@@ -28,6 +28,10 @@ use crate::{
     net::{
         asset_sync::{AssetSyncBridge, AssetSyncCommand, AssetSyncEvent},
         client::{ApiClientBridge, ApiCommand, ApiEvent},
+        updater::{
+            AppUpdaterBridge, UpdateCommand, UpdateEvent, cleanup_stale_update_backups,
+            should_check_updates_on_startup, spawn_restarted_app, update_check_server_url,
+        },
         ws_client::{WsClientBridge, WsInEvent, WsOutCommand},
     },
     scene::{
@@ -278,10 +282,30 @@ fn clean_absolute_path(path: &std::path::Path) -> PathBuf {
 
 fn main() {
     bootstrap_runtime_environment();
+    cleanup_stale_update_backups();
     let assets_dir = resolve_client_assets_dir();
     let asset_path_str = assets_dir.to_string_lossy().into_owned();
-    let initial_state = AppState::new(assets_dir.clone());
+    let mut initial_state = AppState::new(assets_dir.clone());
     let sync_bridge = AssetSyncBridge::start();
+    let updater_bridge = AppUpdaterBridge::start();
+
+    let update_staging_dir = resolve_user_data_dir().join("updates");
+    initial_state.app_update.staging_dir = update_staging_dir.clone();
+    if should_check_updates_on_startup()
+        && let Some((update_server_url, hide_url)) =
+            update_check_server_url(&initial_state.server_url)
+    {
+        initial_state.screen = AppScreen::AppUpdate;
+        initial_state.app_update.phase = crate::state::AppUpdatePhase::Checking;
+        updater_bridge.send(UpdateCommand::CheckAndInstall {
+            server_url: update_server_url,
+            current_version: branding::app_version().to_string(),
+            brand_slug: branding::brand_slug().to_string(),
+            staging_dir: update_staging_dir,
+            hide_url,
+        });
+    }
+
     // Automatically check server & sync 3D models offline on every launch
     sync_bridge.send(AssetSyncCommand::SyncWithServer {
         server_url: initial_state.server_url.clone(),
@@ -324,6 +348,7 @@ fn main() {
         .insert_resource(ApiClientBridge::start())
         .insert_resource(WsClientBridge::start())
         .insert_resource(sync_bridge)
+        .insert_resource(updater_bridge)
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
@@ -356,6 +381,7 @@ fn main() {
             (
                 set_winit_window_icon_system,
                 (
+                    process_app_update_events_system,
                     process_asset_sync_events_system,
                     process_net_events_system,
                     map_interaction_system,
@@ -468,6 +494,66 @@ fn setup_scene_system(
     ));
 }
 
+fn process_app_update_events_system(
+    mut state: ResMut<AppState>,
+    updater: Res<AppUpdaterBridge>,
+) {
+    use crate::state::AppUpdatePhase;
+
+    for evt in updater.drain_events() {
+        match evt {
+            UpdateEvent::Checking => {
+                state.app_update.phase = AppUpdatePhase::Checking;
+            }
+            UpdateEvent::UpToDate => {
+                state.app_update.phase = AppUpdatePhase::Idle;
+                if state.screen == AppScreen::AppUpdate {
+                    state.screen = AppScreen::Login;
+                }
+            }
+            UpdateEvent::UpdateAvailable(info) => {
+                state.app_update.total_bytes = info.size_bytes;
+                state.app_update.downloaded_bytes = 0;
+                state.app_update.latest_info = Some(info);
+                state.app_update.phase = AppUpdatePhase::Downloading;
+                state.screen = AppScreen::AppUpdate;
+            }
+            UpdateEvent::DownloadProgress {
+                downloaded_bytes,
+                total_bytes,
+            } => {
+                state.app_update.downloaded_bytes = downloaded_bytes;
+                state.app_update.total_bytes = total_bytes;
+                state.app_update.phase = AppUpdatePhase::Downloading;
+            }
+            UpdateEvent::Verifying => {
+                state.app_update.phase = AppUpdatePhase::Verifying;
+            }
+            UpdateEvent::Installing => {
+                state.app_update.phase = AppUpdatePhase::Installing;
+            }
+            UpdateEvent::ReadyToRestart {
+                launch_path,
+                is_macos_bundle,
+            } => {
+                state.app_update.phase = AppUpdatePhase::Restarting;
+                match spawn_restarted_app(&launch_path, is_macos_bundle) {
+                    Ok(()) => {
+                        std::process::exit(0);
+                    }
+                    Err(err) => {
+                        state.app_update.phase = AppUpdatePhase::Failed { message: err };
+                    }
+                }
+            }
+            UpdateEvent::Failed { message } => {
+                state.app_update.phase = AppUpdatePhase::Failed { message };
+                state.screen = AppScreen::AppUpdate;
+            }
+        }
+    }
+}
+
 fn process_asset_sync_events_system(
     mut state: ResMut<AppState>,
     sync_bridge: Res<AssetSyncBridge>,
@@ -480,8 +566,11 @@ fn process_asset_sync_events_system(
                 state.sync_status.checking = true;
                 state.sync_status.offline_mode = false;
                 state.sync_status.last_error = None;
-                state.sync_status.summary_text =
-                    format!("Mengecek model terbaru di {server_url}...");
+                state.sync_status.summary_text = if state.server_settings.is_public_mode() {
+                    "Mengecek model terbaru di Server Publik...".to_string()
+                } else {
+                    format!("Mengecek model terbaru di {server_url}...")
+                };
             }
             AssetSyncEvent::ManifestLoaded {
                 manifest,

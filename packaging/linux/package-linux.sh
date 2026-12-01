@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build & package twg-app for Linux (.tar.gz + optional .deb & .AppImage)
+# Build & package twg-app for Linux (.tar.gz + optional .deb & .AppImage + auto-update manifest)
 # Direct native binary — no .sh launcher wrapper required.
 # Usage:
 #   bash packaging/linux/package-linux.sh \
 #     [--brand polda-bali] [--public-server-url https://twg.domain-anda.com] \
 #     [--brand-dir packaging/brands/polda-bali] [--logos-dir ...] \
 #     [--org-name "POLDA BALI"] [--org-subtitle "Biro Ops • Bid TIK"] \
-#     [--app-title "Tactical Wall Game 3D"] [--version 0.1.0] [--skip-build]
+#     [--app-title "Tactical Wall Game 3D"] [--version 0.1.0] [--release-notes "..."] [--skip-build]
 
 BRAND=""
 PUBLIC_SERVER_URL=""
@@ -18,6 +18,7 @@ ORG_NAME=""
 ORG_SUBTITLE=""
 APP_TITLE=""
 VERSION="0.1.0"
+RELEASE_NOTES=""
 SKIP_BUILD=0
 
 while [[ $# -gt 0 ]]; do
@@ -30,6 +31,7 @@ while [[ $# -gt 0 ]]; do
     --org-subtitle) ORG_SUBTITLE="$2"; shift 2 ;;
     --app-title) APP_TITLE="$2"; shift 2 ;;
     --version) VERSION="$2"; shift 2 ;;
+    --release-notes) RELEASE_NOTES="$2"; shift 2 ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     *) echo "Unknown arg: $1" >&2; exit 1 ;;
   esac
@@ -46,6 +48,7 @@ if [[ -n "$PUBLIC_SERVER_URL" ]]; then export TWG_PUBLIC_SERVER_URL="$PUBLIC_SER
 if [[ -n "$ORG_NAME" ]]; then export TWG_ORG_NAME="$ORG_NAME"; fi
 if [[ -n "$ORG_SUBTITLE" ]]; then export TWG_ORG_SUBTITLE="$ORG_SUBTITLE"; fi
 if [[ -n "$APP_TITLE" ]]; then export TWG_APP_TITLE="$APP_TITLE"; fi
+export TWG_APP_VERSION="$VERSION"
 
 if [[ -n "${TWG_BRAND_DIR:-}" ]]; then
   RESOLVED_BRAND_DIR="$TWG_BRAND_DIR"
@@ -61,7 +64,7 @@ fi
 BRAND_SLUG="$(basename "$RESOLVED_BRAND_DIR")"
 
 if [[ $SKIP_BUILD -eq 0 ]]; then
-  echo "==> Building twg-app (release) for Linux [brand: $BRAND_SLUG]..."
+  echo "==> Building twg-app (release) for Linux [brand: $BRAND_SLUG, v$VERSION]..."
   cargo build --release -p twg-app
 fi
 
@@ -135,4 +138,64 @@ if command -v appimagetool >/dev/null 2>&1; then
   ARCH="$ARCH" appimagetool "$APPDIR" "$DIST_DIR/TWG-3D-${BRAND_SLUG}-${ARCH}-v${VERSION}.AppImage"
 fi
 
+# Generate auto-update server bundle under dist/releases/<brand>/ (ready to upload to twg-server releases/)
+RELEASE_DIR="$DIST_DIR/releases/${BRAND_SLUG}"
+mkdir -p "$RELEASE_DIR"
+PLATFORM_KEY="linux-${ARCH}"
+UPDATE_FILE="twg-app-${BRAND_SLUG}-${PLATFORM_KEY}-v${VERSION}"
+install -m 0755 "$BIN_PATH" "$RELEASE_DIR/$UPDATE_FILE"
+UPDATE_SHA256="$(sha256sum "$RELEASE_DIR/$UPDATE_FILE" | awk '{print tolower($1)}')"
+UPDATE_SIZE="$(stat -c%s "$RELEASE_DIR/$UPDATE_FILE")"
+PUBLISHED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+MANIFEST_PATH="$RELEASE_DIR/manifest.json"
+
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$MANIFEST_PATH" "$VERSION" "$RELEASE_NOTES" "$PUBLISHED_AT" "$PLATFORM_KEY" "$UPDATE_FILE" "$UPDATE_SHA256" "$UPDATE_SIZE" "raw_binary" <<'PYEOF'
+import json, os, sys
+manifest_path, version, notes, published_at, platform_key, filename, sha256, size_bytes, fmt = sys.argv[1:]
+platforms = {}
+if os.path.isfile(manifest_path):
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            existing = json.load(f)
+        if existing.get("version") == version and isinstance(existing.get("platforms"), dict):
+            platforms = existing["platforms"]
+    except Exception:
+        pass
+platforms[platform_key] = {
+    "file": filename,
+    "sha256": sha256,
+    "size_bytes": int(size_bytes),
+    "format": fmt,
+}
+with open(manifest_path, "w", encoding="utf-8") as f:
+    json.dump({
+        "version": version,
+        "notes": notes,
+        "published_at": published_at,
+        "platforms": platforms,
+    }, f, indent=2)
+PYEOF
+else
+  cat <<EOF > "$MANIFEST_PATH"
+{
+  "version": "${VERSION}",
+  "notes": "${RELEASE_NOTES}",
+  "published_at": "${PUBLISHED_AT}",
+  "platforms": {
+    "${PLATFORM_KEY}": {
+      "file": "${UPDATE_FILE}",
+      "sha256": "${UPDATE_SHA256}",
+      "size_bytes": ${UPDATE_SIZE},
+      "format": "raw_binary"
+    }
+  }
+}
+EOF
+fi
+
+echo "==> Auto-Update bundle ready in $RELEASE_DIR"
+echo "    Artifact : $UPDATE_FILE ($UPDATE_SIZE bytes)"
+echo "    SHA-256  : $UPDATE_SHA256"
+echo "    Manifest : $MANIFEST_PATH"
 echo "==> Done! Linux artifacts in $DIST_DIR"

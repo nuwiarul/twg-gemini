@@ -8,6 +8,7 @@
     [string]$OrgSubtitle = "",
     [string]$AppTitle = "",
     [string]$Version = "0.1.0",
+    [string]$ReleaseNotes = "",
     [switch]$SkipBuild,
     [switch]$IncludeOfflineSeed,
     [string]$FfmpegBinDir = "",
@@ -26,6 +27,7 @@ $SavedBrandEnv = @{
     TWG_ORG_NAME          = $env:TWG_ORG_NAME
     TWG_ORG_SUBTITLE      = $env:TWG_ORG_SUBTITLE
     TWG_APP_TITLE         = $env:TWG_APP_TITLE
+    TWG_APP_VERSION       = $env:TWG_APP_VERSION
 }
 
 try {
@@ -36,6 +38,7 @@ try {
     if ($OrgName)         { $env:TWG_ORG_NAME = $OrgName }
     if ($OrgSubtitle)     { $env:TWG_ORG_SUBTITLE = $OrgSubtitle }
     if ($AppTitle)        { $env:TWG_APP_TITLE = $AppTitle }
+    $env:TWG_APP_VERSION = $Version
 
     $ResolvedBrandDir = if ($env:TWG_BRAND_DIR) {
         if ([System.IO.Path]::IsPathRooted($env:TWG_BRAND_DIR)) { $env:TWG_BRAND_DIR } else { Join-Path $RepoRoot $env:TWG_BRAND_DIR }
@@ -55,7 +58,7 @@ try {
     }
     $FoundLogos = @(1, 2, 3 | Where-Object { Test-Path (Join-Path $ResolvedLogosDir "$_.png") } | ForEach-Object { "$_.png" })
 
-    Write-Host "==> Branding Profile: $ResolvedBrandDir" -ForegroundColor Cyan
+    Write-Host "==> Branding Profile: $ResolvedBrandDir (v$Version)" -ForegroundColor Cyan
     Write-Host "    Logos embedded  : $(if ($FoundLogos.Count -gt 0) { $FoundLogos -join ', ' } else { '(none)' })" -ForegroundColor Cyan
     Write-Host "    Public Server   : $(if ($env:TWG_PUBLIC_SERVER_URL) { 'override via param (compiled into binary, hidden)' } else { 'from brand.env (compiled into binary, hidden)' })" -ForegroundColor Cyan
 
@@ -159,7 +162,7 @@ Tactical Wall Game 3D (twg-app) v$Version — Windows x64
 
 Cara Menjalankan:
 1. Klik dua kali twg-app.exe langsung (tidak memerlukan file .bat).
-2. Saat pertama kali dibuka, aplikasi otomatis terhubung ke Server Publik bawaan
+2. Saat dibuka, aplikasi otomatis memeriksa pembaruan ke Server Publik bawaan
    dan menyinkronkan model 3D glTF (LOD0 + LOD2) ke folder data lokal:
    %LOCALAPPDATA%\TWG-3D\offline_assets
 3. Untuk beralih antara mode Server Publik dan Server Lokal (LAN), buka
@@ -191,6 +194,49 @@ Persyaratan:
     } else {
         Write-Host "==> Inno Setup not installed — skipped .exe installer (ZIP archive ready)." -ForegroundColor Yellow
     }
+
+    # Generate auto-update server bundle under dist/releases/<brand>/ (ready to copy into twg-server releases/)
+    $ReleaseDir = Join-Path $DistRoot "releases\$BrandSlug"
+    New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
+    $UpdateFileName = "twg-app-$BrandSlug-windows-x64-v$Version.exe"
+    $UpdateFilePath = Join-Path $ReleaseDir $UpdateFileName
+    Copy-Item -Force $ExePath $UpdateFilePath
+    $UpdateSha256 = (Get-FileHash -Algorithm SHA256 -Path $UpdateFilePath).Hash.ToLowerInvariant()
+    $UpdateSize = (Get-Item $UpdateFilePath).Length
+    $ManifestPath = Join-Path $ReleaseDir "manifest.json"
+
+    $PlatformsMap = @{}
+    if (Test-Path $ManifestPath) {
+        try {
+            $Existing = Get-Content -Raw -Path $ManifestPath | ConvertFrom-Json
+            if ($Existing.version -eq $Version -and $null -ne $Existing.platforms) {
+                foreach ($prop in $Existing.platforms.PSObject.Properties) {
+                    $PlatformsMap[$prop.Name] = $prop.Value
+                }
+            }
+        } catch {
+            # Start fresh manifest if unreadable
+        }
+    }
+    $PlatformsMap["windows-x64"] = @{
+        file       = $UpdateFileName
+        sha256     = $UpdateSha256
+        size_bytes = $UpdateSize
+        format     = "raw_binary"
+    }
+    $ManifestObj = [ordered]@{
+        version      = $Version
+        notes        = $ReleaseNotes
+        published_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+        platforms    = $PlatformsMap
+    }
+    $ManifestJson = $ManifestObj | ConvertTo-Json -Depth 6
+    [System.IO.File]::WriteAllText($ManifestPath, $ManifestJson, (New-Object System.Text.UTF8Encoding($false)))
+
+    Write-Host "==> Auto-Update bundle ready in $ReleaseDir" -ForegroundColor Green
+    Write-Host "    Artifact : $UpdateFileName ($UpdateSize bytes)" -ForegroundColor Cyan
+    Write-Host "    SHA-256  : $UpdateSha256" -ForegroundColor Cyan
+    Write-Host "    Manifest : $ManifestPath" -ForegroundColor Cyan
 
     Write-Host "`nDone! Output artifacts in $DistRoot" -ForegroundColor Green
 } finally {

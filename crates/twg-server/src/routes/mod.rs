@@ -8,6 +8,7 @@ pub mod operasis;
 pub mod satkers;
 pub mod skenarios;
 pub mod snapshots;
+pub mod updates;
 pub mod uploads;
 pub mod users;
 
@@ -37,6 +38,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/healthz", get(health::healthz))
         .route("/readyz", get(health::readyz))
         .route("/ws", get(ws::ws_handler))
+        // App Auto-Update (public endpoints, read-only from releases/)
+        .route("/api/v1/updates/latest", get(updates::get_latest_update))
+        .route(
+            "/api/v1/updates/download/{*file_path}",
+            get(updates::download_update_file),
+        )
         // Auth & Profile
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/refresh", post(auth::refresh))

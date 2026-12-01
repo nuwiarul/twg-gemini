@@ -1108,6 +1108,6 @@ pub(super) fn leave_plot(
         AppScreen::Profile => {
             open_profile_screen(state, playback, ws);
         }
-        AppScreen::PlotSkenario => {}
+        AppScreen::PlotSkenario | AppScreen::AppUpdate => {}
     }
 }

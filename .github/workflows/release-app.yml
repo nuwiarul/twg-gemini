@@ -94,6 +94,7 @@ jobs:
           path: |
             dist/twg-app-*-windows-x64-*.zip
             dist/TWG-3D-*-Setup-x64-*.exe
+            dist/releases/**
 
   build-app-linux:
     needs: meta
@@ -125,6 +126,7 @@ jobs:
           path: |
             dist/twg-app-*-linux-*.tar.gz
             dist/twg-app-*.deb
+            dist/releases/**
 
   build-app-macos:
     needs: meta
@@ -155,7 +157,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: twg-app-macos-universal
-          path: dist/TWG-3D-*-macOS-universal-*.dmg
+          path: |
+            dist/TWG-3D-*-macOS-universal-*.dmg
+            dist/releases/**
 
   publish-release:
     if: github.ref_type == 'tag'
