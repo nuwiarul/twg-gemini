@@ -4,6 +4,7 @@ pub mod benchmark;
 pub mod billboard;
 pub mod buildings;
 pub mod camera_anim;
+pub mod earthquake_fx;
 pub mod environment_fx;
 pub mod gizmo;
 pub mod lines;
@@ -23,9 +24,12 @@ pub mod tactical_arrow;
 pub mod terrain;
 pub mod terrain_sculpt;
 pub mod traffic;
+pub mod tsunami_fx;
 pub mod video_recorder;
 pub mod viewport_shading;
+pub mod volcano_fx;
 pub mod water_cannon;
+pub mod wind_fx;
 
 pub fn parse_hex_color(hex: &str, alpha: f32) -> bevy::prelude::Color {
     let clean = hex.trim().trim_start_matches('#');
@@ -179,6 +183,42 @@ pub fn anim_primary_focus_lnglat(
             return Some((cfg.lng, cfg.lat));
         }
         return None;
+    }
+    if twg_shared::environment_anim::is_volcano_anim(anim) {
+        let cfg = twg_shared::environment_anim::parse_volcano_anim_config(anim);
+        return cfg
+            .terrain_marker_id
+            .and_then(|mid| markers.iter().find(|m| m.id == mid))
+            .map(|m| (m.lng, m.lat));
+    }
+    if twg_shared::environment_anim::is_earthquake_anim(anim) {
+        let cfg = twg_shared::environment_anim::parse_earthquake_anim_config(anim);
+        if cfg.has_playable_setup(anim) {
+            return Some((cfg.lng, cfg.lat));
+        }
+        return None;
+    }
+    if twg_shared::environment_anim::is_wind_anim(anim) {
+        let cfg = twg_shared::environment_anim::parse_wind_anim_config(anim);
+        if cfg.mode == twg_shared::environment_anim::WindSimMode::Tornado
+            && cfg.tornado_motion == twg_shared::environment_anim::TornadoMotion::FollowPath
+        {
+            return anim.geom.first().map(|p| (p[0], p[1]));
+        }
+        if cfg.mode == twg_shared::environment_anim::WindSimMode::StrongWind
+            && cfg.coverage == twg_shared::environment_anim::WindCoverage::Global
+        {
+            return None;
+        }
+        if cfg.has_playable_setup(anim) {
+            return Some((cfg.lng, cfg.lat));
+        }
+        return None;
+    }
+    if twg_shared::environment_anim::is_tsunami_anim(anim) && anim.geom.len() >= 2 {
+        let lng = (anim.geom[0][0] + anim.geom[1][0]) * 0.5;
+        let lat = (anim.geom[0][1] + anim.geom[1][1]) * 0.5;
+        return Some((lng, lat));
     }
     if twg_shared::traffic_anim::is_traffic_flow_or_signal(anim) {
         let cfg = twg_shared::traffic_anim::parse_traffic_anim_config(anim);

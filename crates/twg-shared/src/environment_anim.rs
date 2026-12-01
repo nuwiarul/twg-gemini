@@ -1,9 +1,14 @@
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
-use crate::models::Anim;
+use crate::models::{Anim, Marker};
 
 pub const ANIM_TYPE_WATER_SIM: &str = "water_sim";
 pub const ANIM_TYPE_RAIN_SIM: &str = "rain_sim";
+pub const ANIM_TYPE_VOLCANO_SIM: &str = "volcano_sim";
+pub const ANIM_TYPE_EARTHQUAKE_SIM: &str = "earthquake_sim";
+pub const ANIM_TYPE_WIND_SIM: &str = "wind_sim";
+pub const ANIM_TYPE_TSUNAMI_SIM: &str = "tsunami_sim";
 
 pub fn is_water_anim(anim: &Anim) -> bool {
     anim.anim_type == ANIM_TYPE_WATER_SIM
@@ -13,8 +18,29 @@ pub fn is_rain_anim(anim: &Anim) -> bool {
     anim.anim_type == ANIM_TYPE_RAIN_SIM
 }
 
+pub fn is_volcano_anim(anim: &Anim) -> bool {
+    anim.anim_type == ANIM_TYPE_VOLCANO_SIM
+}
+
+pub fn is_earthquake_anim(anim: &Anim) -> bool {
+    anim.anim_type == ANIM_TYPE_EARTHQUAKE_SIM
+}
+
+pub fn is_wind_anim(anim: &Anim) -> bool {
+    anim.anim_type == ANIM_TYPE_WIND_SIM
+}
+
+pub fn is_tsunami_anim(anim: &Anim) -> bool {
+    anim.anim_type == ANIM_TYPE_TSUNAMI_SIM
+}
+
 pub fn is_environment_anim(anim: &Anim) -> bool {
-    is_water_anim(anim) || is_rain_anim(anim)
+    is_water_anim(anim)
+        || is_rain_anim(anim)
+        || is_volcano_anim(anim)
+        || is_earthquake_anim(anim)
+        || is_wind_anim(anim)
+        || is_tsunami_anim(anim)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -596,6 +622,2235 @@ pub fn write_rain_anim_config(anim: &mut Anim, cfg: &RainAnimConfig) {
     };
 }
 
+// ============================================================================
+// Volcano Eruption Simulation (Gunung Meletus linked to Terrain 3D)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VolcanoPreset {
+    /// Level II–III: light sulfatara steam & glowing crater vent.
+    Waspada,
+    /// Merapi / Agung style: towering ash plume, ballistic volcanic bombs, pyroclastic surge, volcanic lightning.
+    #[default]
+    Explosive,
+    /// Effusive eruption: lava fountain & multiple glowing lava rivers descending terrain valleys.
+    Effusive,
+    /// Catastrophic full-scale eruption combining towering plume, fast pyroclastic surge, massive lava flows & heavy ash fall.
+    Catastrophic,
+}
+
+impl VolcanoPreset {
+    pub const ALL: &'static [Self] = &[
+        Self::Waspada,
+        Self::Explosive,
+        Self::Effusive,
+        Self::Catastrophic,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Waspada => "Waspada (Asap Kawah)",
+            Self::Explosive => "Eksplosif / Awan Panas",
+            Self::Effusive => "Efusif / Aliran Lava",
+            Self::Catastrophic => "Katastrofik (Skala Besar)",
+        }
+    }
+
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            Self::Waspada => "WASPADA",
+            Self::Explosive => "ERUPSI",
+            Self::Effusive => "LAVA",
+            Self::Catastrophic => "KATASTROFIK",
+        }
+    }
+
+    pub fn default_name(self, idx: usize) -> String {
+        match self {
+            Self::Waspada => format!("Aktivitas Kawah {idx}"),
+            Self::Explosive => format!("Gunung Meletus {idx}"),
+            Self::Effusive => format!("Aliran Lava {idx}"),
+            Self::Catastrophic => format!("Erupsi Besar {idx}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VolcanoPhaseEval {
+    pub phase_label: &'static str,
+    /// Overall eruption power multiplier (`0.0..=1.0`).
+    pub eruption_power: f32,
+    /// Plume vertical growth factor (`0.0..=1.0`).
+    pub plume_growth: f32,
+    /// Lava descent progress along terrain slopes (`0.0..=1.0`).
+    pub lava_progress: f32,
+    /// Pyroclastic surge descent progress (`0.0..=1.0`).
+    pub pyroclastic_progress: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VolcanoAnimConfig {
+    #[serde(default)]
+    pub preset: VolcanoPreset,
+    /// Linked Terrain 3D marker ID.
+    #[serde(default)]
+    pub terrain_marker_id: Option<Uuid>,
+    /// Automatically detect the highest summit vertex on the linked Terrain 3D as crater center.
+    #[serde(default = "default_true")]
+    pub auto_detect_peak: bool,
+    /// Optional crater horizontal offset X (meters in terrain local space) from peak/center.
+    #[serde(default)]
+    pub crater_offset_x_m: f64,
+    /// Optional crater horizontal offset Z (meters in terrain local space) from peak/center.
+    #[serde(default)]
+    pub crater_offset_z_m: f64,
+    /// Fine vertical offset (meters) for the crater core.
+    #[serde(default)]
+    pub crater_elevation_offset_m: f64,
+    /// Crater vent radius in meters (`2.0..=150.0`).
+    #[serde(default = "default_crater_radius")]
+    pub crater_radius_m: f64,
+
+    // Timeline & Phases
+    /// Optional start delay in seconds.
+    #[serde(default)]
+    pub delay_sec: f64,
+    /// Phase 1: pre-eruption steam/glow buildup duration in seconds.
+    #[serde(default = "default_volcano_pre")]
+    pub pre_eruption_sec: f64,
+    /// Phase 2: full peak eruption duration in seconds (used for finite mode & lava timing).
+    #[serde(default = "default_volcano_peak")]
+    pub peak_eruption_sec: f64,
+    /// Phase 3: fade-out / subsidence duration when `continuous == false`.
+    #[serde(default = "default_volcano_fade")]
+    pub fade_out_sec: f64,
+    /// Keep erupting continuously after reaching peak until stopped.
+    #[serde(default = "default_true")]
+    pub continuous: bool,
+    /// Show live animated eruption preview in Plot Editor.
+    #[serde(default = "default_true")]
+    pub always_preview_in_editor: bool,
+
+    // Visual & Physics
+    /// Global eruption intensity multiplier (`0.15..=2.0`).
+    #[serde(default = "default_volcano_intensity")]
+    pub intensity: f64,
+    /// Maximum ash column height above crater in meters (`15.0..=600.0`).
+    #[serde(default = "default_plume_height")]
+    pub plume_height_m: f64,
+    /// Ash umbrella radius at top of column in meters (`6.0..=220.0`).
+    #[serde(default = "default_plume_radius")]
+    pub plume_radius_m: f64,
+    /// Wind compass direction (0° = North, 90° = East, 180° = South, 270° = West).
+    #[serde(default = "default_volcano_wind_dir")]
+    pub wind_dir_deg: f64,
+    /// Wind speed bending & drifting ash plume (m/s, `0.0..=35.0`).
+    #[serde(default = "default_volcano_wind_speed")]
+    pub wind_speed_mps: f64,
+
+    /// Enable glowing molten lava rivers following terrain steepest-descent slopes.
+    #[serde(default = "default_true")]
+    pub lava_flow_enabled: bool,
+    /// Number of distinct lava streams radiating down terrain valleys (`1..=6`).
+    #[serde(default = "default_lava_streams")]
+    pub lava_stream_count: u32,
+    /// Lava flow advance speed along slope in m/s (`0.5..=25.0`).
+    #[serde(default = "default_lava_speed")]
+    pub lava_speed_mps: f64,
+    /// Maximum lava flow descent distance in meters (`10.0..=800.0`).
+    #[serde(default = "default_lava_reach")]
+    pub lava_reach_m: f64,
+
+    /// Enable pyroclastic density current (Awan Panas / Wedhus Gembel) hugging terrain slopes.
+    #[serde(default = "default_true")]
+    pub pyroclastic_enabled: bool,
+    /// Maximum pyroclastic surge reach down slope in meters (`15.0..=900.0`).
+    #[serde(default = "default_pyroclastic_reach")]
+    pub pyroclastic_reach_m: f64,
+
+    /// Enable incandescent ballistic volcanic bombs / lava fountain arcs landing on terrain.
+    #[serde(default = "default_true")]
+    pub lava_bombs_enabled: bool,
+    /// Horizontal throw distance for volcanic bombs in meters (`10.0..=500.0`).
+    #[serde(default = "default_bomb_range")]
+    pub bomb_range_m: f64,
+
+    /// Enable falling volcanic ash particles drifting downwind.
+    #[serde(default = "default_true")]
+    pub ash_fall_enabled: bool,
+    /// Enable dirty-thunderstorm volcanic lightning inside the ash column.
+    #[serde(default = "default_true")]
+    pub volcanic_lightning_enabled: bool,
+    /// Atmospheric sunlight dimming / reddish volcanic haze strength (`0.0..=1.0`).
+    #[serde(default = "default_volcano_dim")]
+    pub atmosphere_dim_strength: f64,
+
+    // Tactical Hazard Rings (Zona Bahaya KRB draped on terrain)
+    #[serde(default)]
+    pub krb_zones_enabled: bool,
+    /// KRB III (Red — High Hazard) radius in meters.
+    #[serde(default = "default_krb3")]
+    pub krb3_radius_m: f64,
+    /// KRB II (Orange — Medium Hazard) radius in meters.
+    #[serde(default = "default_krb2")]
+    pub krb2_radius_m: f64,
+    /// KRB I (Yellow — Caution / Lahar) radius in meters.
+    #[serde(default = "default_krb1")]
+    pub krb1_radius_m: f64,
+    /// Opacity of terrain-draped KRB rings (`0.15..=0.95`).
+    #[serde(default = "default_krb_opacity")]
+    pub krb_opacity: f64,
+}
+
+fn default_crater_radius() -> f64 {
+    10.0
+}
+fn default_volcano_pre() -> f64 {
+    5.0
+}
+fn default_volcano_peak() -> f64 {
+    28.0
+}
+fn default_volcano_fade() -> f64 {
+    10.0
+}
+fn default_volcano_intensity() -> f64 {
+    1.1
+}
+fn default_plume_height() -> f64 {
+    130.0
+}
+fn default_plume_radius() -> f64 {
+    34.0
+}
+fn default_volcano_wind_dir() -> f64 {
+    65.0
+}
+fn default_volcano_wind_speed() -> f64 {
+    7.5
+}
+fn default_lava_streams() -> u32 {
+    3
+}
+fn default_lava_speed() -> f64 {
+    4.5
+}
+fn default_lava_reach() -> f64 {
+    90.0
+}
+fn default_pyroclastic_reach() -> f64 {
+    105.0
+}
+fn default_bomb_range() -> f64 {
+    65.0
+}
+fn default_volcano_dim() -> f64 {
+    0.48
+}
+fn default_krb3() -> f64 {
+    35.0
+}
+fn default_krb2() -> f64 {
+    65.0
+}
+fn default_krb1() -> f64 {
+    95.0
+}
+fn default_krb_opacity() -> f64 {
+    0.58
+}
+
+impl Default for VolcanoAnimConfig {
+    fn default() -> Self {
+        Self::default_for(VolcanoPreset::Explosive)
+    }
+}
+
+impl VolcanoAnimConfig {
+    pub fn default_for(preset: VolcanoPreset) -> Self {
+        let mut cfg = Self {
+            preset,
+            terrain_marker_id: None,
+            auto_detect_peak: true,
+            crater_offset_x_m: 0.0,
+            crater_offset_z_m: 0.0,
+            crater_elevation_offset_m: 0.0,
+            crater_radius_m: default_crater_radius(),
+            delay_sec: 0.0,
+            pre_eruption_sec: default_volcano_pre(),
+            peak_eruption_sec: default_volcano_peak(),
+            fade_out_sec: default_volcano_fade(),
+            continuous: true,
+            always_preview_in_editor: true,
+            intensity: default_volcano_intensity(),
+            plume_height_m: default_plume_height(),
+            plume_radius_m: default_plume_radius(),
+            wind_dir_deg: default_volcano_wind_dir(),
+            wind_speed_mps: default_volcano_wind_speed(),
+            lava_flow_enabled: true,
+            lava_stream_count: default_lava_streams(),
+            lava_speed_mps: default_lava_speed(),
+            lava_reach_m: default_lava_reach(),
+            pyroclastic_enabled: true,
+            pyroclastic_reach_m: default_pyroclastic_reach(),
+            lava_bombs_enabled: true,
+            bomb_range_m: default_bomb_range(),
+            ash_fall_enabled: true,
+            volcanic_lightning_enabled: true,
+            atmosphere_dim_strength: default_volcano_dim(),
+            krb_zones_enabled: false,
+            krb3_radius_m: default_krb3(),
+            krb2_radius_m: default_krb2(),
+            krb1_radius_m: default_krb1(),
+            krb_opacity: default_krb_opacity(),
+        };
+        cfg.apply_preset(preset);
+        cfg
+    }
+
+    pub fn apply_preset(&mut self, preset: VolcanoPreset) {
+        self.preset = preset;
+        match preset {
+            VolcanoPreset::Waspada => {
+                self.intensity = 0.45;
+                self.plume_height_m = 55.0;
+                self.plume_radius_m = 16.0;
+                self.wind_speed_mps = 4.5;
+                self.lava_flow_enabled = false;
+                self.lava_stream_count = 1;
+                self.lava_speed_mps = 2.0;
+                self.lava_reach_m = 35.0;
+                self.pyroclastic_enabled = false;
+                self.pyroclastic_reach_m = 45.0;
+                self.lava_bombs_enabled = false;
+                self.bomb_range_m = 25.0;
+                self.ash_fall_enabled = false;
+                self.volcanic_lightning_enabled = false;
+                self.atmosphere_dim_strength = 0.12;
+                self.pre_eruption_sec = 4.0;
+                self.peak_eruption_sec = 25.0;
+                self.fade_out_sec = 8.0;
+            }
+            VolcanoPreset::Explosive => {
+                self.intensity = 1.15;
+                self.plume_height_m = 140.0;
+                self.plume_radius_m = 36.0;
+                self.wind_speed_mps = 8.0;
+                self.lava_flow_enabled = true;
+                self.lava_stream_count = 3;
+                self.lava_speed_mps = 4.5;
+                self.lava_reach_m = 85.0;
+                self.pyroclastic_enabled = true;
+                self.pyroclastic_reach_m = 110.0;
+                self.lava_bombs_enabled = true;
+                self.bomb_range_m = 70.0;
+                self.ash_fall_enabled = true;
+                self.volcanic_lightning_enabled = true;
+                self.atmosphere_dim_strength = 0.50;
+                self.pre_eruption_sec = 5.0;
+                self.peak_eruption_sec = 30.0;
+                self.fade_out_sec = 10.0;
+            }
+            VolcanoPreset::Effusive => {
+                self.intensity = 0.95;
+                self.plume_height_m = 72.0;
+                self.plume_radius_m = 20.0;
+                self.wind_speed_mps = 5.5;
+                self.lava_flow_enabled = true;
+                self.lava_stream_count = 5;
+                self.lava_speed_mps = 6.0;
+                self.lava_reach_m = 135.0;
+                self.pyroclastic_enabled = false;
+                self.pyroclastic_reach_m = 60.0;
+                self.lava_bombs_enabled = true;
+                self.bomb_range_m = 45.0;
+                self.ash_fall_enabled = false;
+                self.volcanic_lightning_enabled = false;
+                self.atmosphere_dim_strength = 0.25;
+                self.pre_eruption_sec = 4.0;
+                self.peak_eruption_sec = 35.0;
+                self.fade_out_sec = 10.0;
+            }
+            VolcanoPreset::Catastrophic => {
+                self.intensity = 1.75;
+                self.plume_height_m = 230.0;
+                self.plume_radius_m = 65.0;
+                self.wind_speed_mps = 12.0;
+                self.lava_flow_enabled = true;
+                self.lava_stream_count = 6;
+                self.lava_speed_mps = 8.5;
+                self.lava_reach_m = 180.0;
+                self.pyroclastic_enabled = true;
+                self.pyroclastic_reach_m = 200.0;
+                self.lava_bombs_enabled = true;
+                self.bomb_range_m = 120.0;
+                self.ash_fall_enabled = true;
+                self.volcanic_lightning_enabled = true;
+                self.atmosphere_dim_strength = 0.78;
+                self.pre_eruption_sec = 6.0;
+                self.peak_eruption_sec = 40.0;
+                self.fade_out_sec = 14.0;
+            }
+        }
+    }
+
+    pub fn sanitized(mut self) -> Self {
+        let clamp_f = |v: f64, lo: f64, hi: f64, def: f64| {
+            if v.is_finite() { v.clamp(lo, hi) } else { def }
+        };
+        self.crater_offset_x_m = clamp_f(self.crater_offset_x_m, -1000.0, 1000.0, 0.0);
+        self.crater_offset_z_m = clamp_f(self.crater_offset_z_m, -1000.0, 1000.0, 0.0);
+        self.crater_elevation_offset_m = clamp_f(self.crater_elevation_offset_m, -50.0, 100.0, 0.0);
+        self.crater_radius_m = clamp_f(self.crater_radius_m, 2.0, 150.0, 10.0);
+        self.delay_sec = clamp_f(self.delay_sec, 0.0, 3600.0, 0.0);
+        self.pre_eruption_sec = clamp_f(self.pre_eruption_sec, 0.0, 300.0, 5.0);
+        self.peak_eruption_sec = clamp_f(self.peak_eruption_sec, 2.0, 1800.0, 28.0);
+        self.fade_out_sec = clamp_f(self.fade_out_sec, 0.0, 300.0, 10.0);
+        self.intensity = clamp_f(self.intensity, 0.15, 2.0, 1.1);
+        self.plume_height_m = clamp_f(self.plume_height_m, 15.0, 600.0, 130.0);
+        self.plume_radius_m = clamp_f(self.plume_radius_m, 6.0, 220.0, 34.0);
+        self.wind_dir_deg = if self.wind_dir_deg.is_finite() {
+            self.wind_dir_deg.rem_euclid(360.0)
+        } else {
+            65.0
+        };
+        self.wind_speed_mps = clamp_f(self.wind_speed_mps, 0.0, 35.0, 7.5);
+        self.lava_stream_count = self.lava_stream_count.clamp(1, 6);
+        self.lava_speed_mps = clamp_f(self.lava_speed_mps, 0.5, 25.0, 4.5);
+        self.lava_reach_m = clamp_f(self.lava_reach_m, 10.0, 800.0, 90.0);
+        self.pyroclastic_reach_m = clamp_f(self.pyroclastic_reach_m, 15.0, 900.0, 105.0);
+        self.bomb_range_m = clamp_f(self.bomb_range_m, 10.0, 500.0, 65.0);
+        self.atmosphere_dim_strength = clamp_f(self.atmosphere_dim_strength, 0.0, 1.0, 0.48);
+        self.krb3_radius_m = clamp_f(self.krb3_radius_m, 5.0, 2500.0, 35.0);
+        self.krb2_radius_m = clamp_f(
+            self.krb2_radius_m,
+            self.krb3_radius_m + 5.0,
+            4000.0,
+            65.0,
+        );
+        self.krb1_radius_m = clamp_f(
+            self.krb1_radius_m,
+            self.krb2_radius_m + 5.0,
+            6000.0,
+            95.0,
+        );
+        self.krb_opacity = clamp_f(self.krb_opacity, 0.15, 0.95, 0.58);
+        self
+    }
+
+    pub fn finite_active_duration_sec(&self) -> f64 {
+        (self.pre_eruption_sec + self.peak_eruption_sec + self.fade_out_sec).max(2.0)
+    }
+
+    pub fn has_playable_setup(&self, markers: &[Marker]) -> bool {
+        self.terrain_marker_id
+            .is_some_and(|tid| markers.iter().any(|m| m.id == tid))
+    }
+
+    /// Evaluates eruption phase & progression at elapsed playback seconds `elapsed_sec`
+    /// (after `delay_sec`).
+    pub fn evaluate_at(&self, elapsed_sec: f64) -> VolcanoPhaseEval {
+        let t = elapsed_sec.max(0.0);
+        let pre = self.pre_eruption_sec.max(0.0);
+        let peak = self.peak_eruption_sec.max(1.0);
+        let fade = self.fade_out_sec.max(0.0);
+
+        let smoothstep = |u: f64| -> f32 {
+            let x = u.clamp(0.0, 1.0);
+            (x * x * (3.0 - 2.0 * x)) as f32
+        };
+
+        let lava_travel_sec = (self.lava_reach_m / self.lava_speed_mps.max(0.5)).clamp(3.0, 120.0);
+        let pyro_travel_sec = (self.pyroclastic_reach_m / (self.lava_speed_mps * 2.4).max(4.0))
+            .clamp(2.5, 45.0);
+
+        if pre > 0.05 && t < pre {
+            let u = (t / pre).clamp(0.0, 1.0);
+            let s = smoothstep(u);
+            VolcanoPhaseEval {
+                phase_label: "Siaga / Aktivitas Awal",
+                eruption_power: 0.18 + 0.32 * s,
+                plume_growth: 0.18 + 0.30 * s,
+                lava_progress: 0.0,
+                pyroclastic_progress: 0.0,
+            }
+        } else {
+            let post_pre = (t - pre).max(0.0);
+            let burst_ramp = smoothstep(post_pre / 2.2);
+            let lava_p = if self.lava_flow_enabled {
+                (post_pre / lava_travel_sec).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            let pyro_p = if self.pyroclastic_enabled {
+                (post_pre / pyro_travel_sec).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+
+            if self.continuous || post_pre <= peak {
+                let phase_label = if self.preset == VolcanoPreset::Waspada {
+                    "Aktivitas Kawah Aktif"
+                } else if post_pre < 4.5 {
+                    "Letusan Utama (Erupsi)"
+                } else if self.lava_flow_enabled || self.pyroclastic_enabled {
+                    "Erupsi & Aliran Lereng"
+                } else {
+                    "Erupsi Puncak"
+                };
+                VolcanoPhaseEval {
+                    phase_label,
+                    eruption_power: 0.50 + 0.50 * burst_ramp,
+                    plume_growth: 0.48 + 0.52 * burst_ramp,
+                    lava_progress: lava_p,
+                    pyroclastic_progress: pyro_p,
+                }
+            } else {
+                let fade_t = post_pre - peak;
+                let fade_u = if fade > 0.05 {
+                    1.0 - smoothstep(fade_t / fade)
+                } else {
+                    0.0
+                };
+                VolcanoPhaseEval {
+                    phase_label: "Mereda / Pasca-Erupsi",
+                    eruption_power: fade_u,
+                    plume_growth: (0.35 + 0.65 * fade_u).min(1.0),
+                    lava_progress: lava_p,
+                    pyroclastic_progress: pyro_p * fade_u,
+                }
+            }
+        }
+    }
+}
+
+pub fn parse_volcano_anim_config(anim: &Anim) -> VolcanoAnimConfig {
+    let mut cfg: VolcanoAnimConfig = anim
+        .data
+        .get("volcano_sim")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    if cfg.terrain_marker_id.is_none() && anim.marker_id.is_some() {
+        cfg.terrain_marker_id = anim.marker_id;
+    }
+    cfg.sanitized()
+}
+
+pub fn write_volcano_anim_config(anim: &mut Anim, cfg: &VolcanoAnimConfig) {
+    let clean = cfg.clone().sanitized();
+    if !anim.data.is_object() {
+        anim.data = serde_json::json!({});
+    }
+    if let Some(obj) = anim.data.as_object_mut() {
+        obj.insert(
+            "volcano_sim".to_string(),
+            serde_json::to_value(&clean).unwrap_or_else(|_| serde_json::json!({})),
+        );
+    }
+    anim.marker_id = clean.terrain_marker_id;
+    anim.duration_sec = if clean.continuous {
+        0.0
+    } else {
+        clean.delay_sec + clean.finite_active_duration_sec()
+    };
+}
+
+// ============================================================================
+// Earthquake Simulation (Gempa Bumi — Seismic Waves & Camera Shake)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EarthquakePreset {
+    /// M 3.8: light tremor, local radius.
+    Light,
+    /// M 5.4: moderate felt earthquake.
+    Moderate,
+    /// M 6.8: strong damaging earthquake with wide seismic waves.
+    #[default]
+    Strong,
+    /// M 8.2: megathrust / catastrophic regional earthquake.
+    Megathrust,
+}
+
+impl EarthquakePreset {
+    pub const ALL: &'static [Self] = &[
+        Self::Light,
+        Self::Moderate,
+        Self::Strong,
+        Self::Megathrust,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Light => "Ringan (M 3.8)",
+            Self::Moderate => "Sedang (M 5.4)",
+            Self::Strong => "Kuat (M 6.8)",
+            Self::Megathrust => "Megathrust (M 8.2)",
+        }
+    }
+
+    pub fn compact_label(self) -> &'static str {
+        match self {
+            Self::Light => "Ringan",
+            Self::Moderate => "Sedang",
+            Self::Strong => "Kuat",
+            Self::Megathrust => "Megathrust",
+        }
+    }
+
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            Self::Light => "GEMPA RINGAN",
+            Self::Moderate => "GEMPA",
+            Self::Strong => "GEMPA KUAT",
+            Self::Megathrust => "MEGATHRUST",
+        }
+    }
+
+    pub fn default_name(self, idx: usize) -> String {
+        match self {
+            Self::Light => format!("Gempa Ringan {idx}"),
+            Self::Moderate => format!("Gempa Sedang {idx}"),
+            Self::Strong => format!("Gempa Kuat {idx}"),
+            Self::Megathrust => format!("Gempa Megathrust {idx}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EarthquakeRadiusUnit {
+    #[default]
+    Meters,
+    Kilometers,
+}
+
+impl EarthquakeRadiusUnit {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Meters => "Meter (m)",
+            Self::Kilometers => "Kilometer (km)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EarthquakeEval {
+    pub phase_label: &'static str,
+    pub is_aftershock: bool,
+    pub wave_active: bool,
+    /// Normalized shake envelope (`0.0..=1.0`, before magnitude/camera scaling).
+    pub shake_envelope: f32,
+    /// Effective magnitude (main quake magnitude, or reduced for aftershock).
+    pub effective_magnitude: f64,
+    /// Elapsed seconds inside the active shaking pulse phase.
+    pub wave_time_sec: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EarthquakeAnimConfig {
+    #[serde(default)]
+    pub preset: EarthquakePreset,
+    /// Epicenter longitude.
+    #[serde(default)]
+    pub lng: f64,
+    /// Epicenter latitude.
+    #[serde(default)]
+    pub lat: f64,
+    /// Moment magnitude (`1.0..=10.0 Mw`) controlling shake intensity & visual energy.
+    #[serde(default = "default_quake_mag")]
+    pub magnitude: f64,
+    /// Hypocenter depth in kilometers (informational & subtle wave cadence).
+    #[serde(default = "default_quake_depth")]
+    pub depth_km: f64,
+    /// Maximum seismic impact radius in meters (**unbounded upper limit** — user may enter meters or kilometers freely!).
+    #[serde(default = "default_quake_radius")]
+    pub impact_radius_m: f64,
+    /// Preferred UI input unit for `impact_radius_m`.
+    #[serde(default)]
+    pub radius_unit: EarthquakeRadiusUnit,
+
+    // Timeline
+    /// Optional start delay in seconds.
+    #[serde(default)]
+    pub delay_sec: f64,
+    /// Main earthquake duration in seconds (`1.0..=3600.0`).
+    #[serde(default = "default_quake_duration")]
+    pub duration_sec: f64,
+    /// Keep pulsing & shaking continuously until stopped manually.
+    #[serde(default)]
+    pub continuous: bool,
+    /// Optional aftershock tremor after main quake finishes (when `!continuous`).
+    #[serde(default)]
+    pub aftershock_enabled: bool,
+    /// Quiet pause seconds between main quake end and aftershock onset.
+    #[serde(default = "default_aftershock_delay")]
+    pub aftershock_delay_sec: f64,
+    /// Aftershock duration in seconds.
+    #[serde(default = "default_aftershock_dur")]
+    pub aftershock_duration_sec: f64,
+    /// Show expanding seismic wave preview in Plot Editor (without shaking camera while editing).
+    #[serde(default = "default_true")]
+    pub always_preview_in_editor: bool,
+
+    // Seismic Wave Visuals
+    /// Seconds for a single seismic pulse ring to expand from epicenter to `impact_radius_m`.
+    #[serde(default = "default_wave_travel")]
+    pub wave_travel_sec: f64,
+    /// Number of simultaneous expanding rings (`1..=6`).
+    #[serde(default = "default_ring_count")]
+    pub ring_count: u32,
+    /// Radial thickness of each ring as a fraction of `impact_radius_m` (`0.01..=0.25`).
+    #[serde(default = "default_ring_thickness")]
+    pub ring_thickness_ratio: f64,
+    /// Show dual P-Wave (fast thin amber precursor) + S-Wave (stronger main pulse).
+    #[serde(default = "default_true")]
+    pub dual_wave_enabled: bool,
+    /// Primary S-Wave ring color hex.
+    #[serde(default = "default_quake_color")]
+    pub color_hex: String,
+
+    // Camera Shake
+    /// Shake the camera/viewport during Play / Preview based on `magnitude`.
+    #[serde(default = "default_true")]
+    pub camera_shake_enabled: bool,
+    /// Fine multiplier for camera shake strength (`0.0..=2.5`).
+    #[serde(default = "default_shake_mult")]
+    pub camera_shake_multiplier: f64,
+    /// If true, camera shake fades smoothly when camera target lies outside `impact_radius_m`.
+    #[serde(default)]
+    pub attenuate_shake_by_distance: bool,
+
+    // Extra Visuals & Tactical MMI
+    /// Show pulsing 3D epicenter crosshair & beacon.
+    #[serde(default = "default_true")]
+    pub epicenter_beacon_enabled: bool,
+    /// Show radial ground cracks & seismic dust puffs near epicenter.
+    #[serde(default = "default_true")]
+    pub ground_cracks_enabled: bool,
+    /// Show translucent MMI / ShakeMap zones (Red / Orange / Yellow) inside `impact_radius_m`.
+    #[serde(default = "default_true")]
+    pub mmi_zones_enabled: bool,
+    /// Opacity of MMI ShakeMap zones (`0.10..=0.90`).
+    #[serde(default = "default_mmi_opacity")]
+    pub mmi_opacity: f64,
+    /// Show compact seismic alert HUD badge while playing.
+    #[serde(default = "default_true")]
+    pub hud_alert_enabled: bool,
+}
+
+fn default_quake_mag() -> f64 {
+    6.8
+}
+fn default_quake_depth() -> f64 {
+    10.0
+}
+fn default_quake_radius() -> f64 {
+    600.0
+}
+fn default_quake_duration() -> f64 {
+    18.0
+}
+fn default_aftershock_delay() -> f64 {
+    5.0
+}
+fn default_aftershock_dur() -> f64 {
+    8.0
+}
+fn default_wave_travel() -> f64 {
+    4.5
+}
+fn default_ring_count() -> u32 {
+    3
+}
+fn default_ring_thickness() -> f64 {
+    0.045
+}
+fn default_quake_color() -> String {
+    "#ef4444".to_string()
+}
+fn default_shake_mult() -> f64 {
+    1.0
+}
+fn default_mmi_opacity() -> f64 {
+    0.34
+}
+
+impl Default for EarthquakeAnimConfig {
+    fn default() -> Self {
+        Self::default_for(EarthquakePreset::Strong)
+    }
+}
+
+impl EarthquakeAnimConfig {
+    pub fn default_for(preset: EarthquakePreset) -> Self {
+        let mut cfg = Self {
+            preset,
+            lng: 0.0,
+            lat: 0.0,
+            magnitude: default_quake_mag(),
+            depth_km: default_quake_depth(),
+            impact_radius_m: default_quake_radius(),
+            radius_unit: EarthquakeRadiusUnit::Meters,
+            delay_sec: 0.0,
+            duration_sec: default_quake_duration(),
+            continuous: false,
+            aftershock_enabled: false,
+            aftershock_delay_sec: default_aftershock_delay(),
+            aftershock_duration_sec: default_aftershock_dur(),
+            always_preview_in_editor: true,
+            wave_travel_sec: default_wave_travel(),
+            ring_count: default_ring_count(),
+            ring_thickness_ratio: default_ring_thickness(),
+            dual_wave_enabled: true,
+            color_hex: default_quake_color(),
+            camera_shake_enabled: true,
+            camera_shake_multiplier: default_shake_mult(),
+            attenuate_shake_by_distance: false,
+            epicenter_beacon_enabled: true,
+            ground_cracks_enabled: true,
+            mmi_zones_enabled: true,
+            mmi_opacity: default_mmi_opacity(),
+            hud_alert_enabled: true,
+        };
+        cfg.apply_preset(preset);
+        cfg
+    }
+
+    pub fn apply_preset(&mut self, preset: EarthquakePreset) {
+        self.preset = preset;
+        match preset {
+            EarthquakePreset::Light => {
+                self.magnitude = 3.8;
+                self.depth_km = 18.0;
+                self.impact_radius_m = 250.0;
+                self.radius_unit = EarthquakeRadiusUnit::Meters;
+                self.duration_sec = 10.0;
+                self.wave_travel_sec = 3.5;
+                self.ring_count = 2;
+                self.ring_thickness_ratio = 0.04;
+                self.color_hex = "#f59e0b".to_string();
+                self.ground_cracks_enabled = false;
+                self.aftershock_enabled = false;
+            }
+            EarthquakePreset::Moderate => {
+                self.magnitude = 5.4;
+                self.depth_km = 14.0;
+                self.impact_radius_m = 500.0;
+                self.radius_unit = EarthquakeRadiusUnit::Meters;
+                self.duration_sec = 15.0;
+                self.wave_travel_sec = 4.0;
+                self.ring_count = 3;
+                self.ring_thickness_ratio = 0.045;
+                self.color_hex = "#f97316".to_string();
+                self.ground_cracks_enabled = true;
+                self.aftershock_enabled = false;
+            }
+            EarthquakePreset::Strong => {
+                self.magnitude = 6.8;
+                self.depth_km = 10.0;
+                self.impact_radius_m = 1500.0;
+                self.radius_unit = EarthquakeRadiusUnit::Kilometers;
+                self.duration_sec = 22.0;
+                self.wave_travel_sec = 4.8;
+                self.ring_count = 3;
+                self.ring_thickness_ratio = 0.05;
+                self.color_hex = "#ef4444".to_string();
+                self.ground_cracks_enabled = true;
+                self.aftershock_enabled = true;
+                self.aftershock_delay_sec = 5.0;
+                self.aftershock_duration_sec = 8.0;
+            }
+            EarthquakePreset::Megathrust => {
+                self.magnitude = 8.2;
+                self.depth_km = 24.0;
+                self.impact_radius_m = 5000.0;
+                self.radius_unit = EarthquakeRadiusUnit::Kilometers;
+                self.duration_sec = 35.0;
+                self.wave_travel_sec = 5.5;
+                self.ring_count = 4;
+                self.ring_thickness_ratio = 0.055;
+                self.color_hex = "#dc2626".to_string();
+                self.ground_cracks_enabled = true;
+                self.aftershock_enabled = true;
+                self.aftershock_delay_sec = 6.0;
+                self.aftershock_duration_sec = 12.0;
+            }
+        }
+    }
+
+    pub fn sanitized(mut self) -> Self {
+        let clamp_f = |v: f64, lo: f64, hi: f64, def: f64| {
+            if v.is_finite() { v.clamp(lo, hi) } else { def }
+        };
+        self.lng = clamp_f(self.lng, -180.0, 180.0, 0.0);
+        self.lat = clamp_f(self.lat, -85.0, 85.0, 0.0);
+        self.magnitude = clamp_f(self.magnitude, 1.0, 10.0, 6.8);
+        self.depth_km = clamp_f(self.depth_km, 0.5, 700.0, 10.0);
+        // Intentionally NO upper cap on impact_radius_m so user can set meters or arbitrary kilometers!
+        self.impact_radius_m = if self.impact_radius_m.is_finite() && self.impact_radius_m >= 5.0 {
+            self.impact_radius_m
+        } else {
+            default_quake_radius()
+        };
+        self.delay_sec = clamp_f(self.delay_sec, 0.0, 3600.0, 0.0);
+        self.duration_sec = clamp_f(self.duration_sec, 1.0, 3600.0, 18.0);
+        self.aftershock_delay_sec = clamp_f(self.aftershock_delay_sec, 1.0, 300.0, 5.0);
+        self.aftershock_duration_sec = clamp_f(self.aftershock_duration_sec, 1.0, 300.0, 8.0);
+        self.wave_travel_sec = clamp_f(self.wave_travel_sec, 0.8, 60.0, 4.5);
+        self.ring_count = self.ring_count.clamp(1, 6);
+        self.ring_thickness_ratio = clamp_f(self.ring_thickness_ratio, 0.01, 0.25, 0.045);
+        self.camera_shake_multiplier = clamp_f(self.camera_shake_multiplier, 0.0, 2.5, 1.0);
+        self.mmi_opacity = clamp_f(self.mmi_opacity, 0.10, 0.90, 0.34);
+        if self.color_hex.trim().is_empty() {
+            self.color_hex = default_quake_color();
+        }
+        self
+    }
+
+    pub fn finite_active_duration_sec(&self) -> f64 {
+        let base = self.duration_sec.max(1.0);
+        if self.aftershock_enabled {
+            base + self.aftershock_delay_sec + self.aftershock_duration_sec
+        } else {
+            base
+        }
+    }
+
+    pub fn has_playable_setup(&self, anim: &Anim) -> bool {
+        !anim.geom.is_empty() || self.lng.abs() > 1e-6 || self.lat.abs() > 1e-6
+    }
+
+    pub fn formatted_radius(&self) -> String {
+        if self.impact_radius_m >= 1000.0 {
+            let km = self.impact_radius_m / 1000.0;
+            if (km - km.round()).abs() < 0.05 {
+                format!("{:.0} km", km)
+            } else {
+                format!("{:.2} km", km)
+            }
+        } else {
+            format!("{:.0} m", self.impact_radius_m)
+        }
+    }
+
+    /// Evaluates seismic wave & camera shake envelope at elapsed seconds `elapsed_sec` (after `delay_sec`).
+    pub fn evaluate_at(&self, elapsed_sec: f64) -> EarthquakeEval {
+        let t = elapsed_sec.max(0.0);
+        let dur = self.duration_sec.max(1.0);
+        let smooth = |u: f64| -> f32 {
+            let x = u.clamp(0.0, 1.0);
+            (x * x * (3.0 - 2.0 * x)) as f32
+        };
+
+        if self.continuous {
+            let ramp = smooth(t / 1.2);
+            return EarthquakeEval {
+                phase_label: "Guncangan Aktif",
+                is_aftershock: false,
+                wave_active: true,
+                shake_envelope: ramp,
+                effective_magnitude: self.magnitude,
+                wave_time_sec: t as f32,
+            };
+        }
+
+        if t <= dur {
+            let ramp_in = smooth(t / (dur * 0.12).clamp(0.4, 2.0));
+            let fade_start = dur * 0.72;
+            let ramp_out = if t > fade_start {
+                1.0 - smooth((t - fade_start) / (dur - fade_start).max(0.25))
+            } else {
+                1.0
+            };
+            let env = (ramp_in * ramp_out).clamp(0.0, 1.0);
+            let phase_label = if t < dur * 0.15 {
+                "Gelombang Awal (P-Wave)"
+            } else if t < fade_start {
+                "Guncangan Utama (S-Wave)"
+            } else {
+                "Guncangan Mereda"
+            };
+            EarthquakeEval {
+                phase_label,
+                is_aftershock: false,
+                wave_active: true,
+                shake_envelope: env,
+                effective_magnitude: self.magnitude,
+                wave_time_sec: t as f32,
+            }
+        } else if self.aftershock_enabled {
+            let after_start = dur + self.aftershock_delay_sec;
+            let after_end = after_start + self.aftershock_duration_sec;
+            if t < after_start {
+                EarthquakeEval {
+                    phase_label: "Jeda Pra-Susulan",
+                    is_aftershock: false,
+                    wave_active: false,
+                    shake_envelope: 0.0,
+                    effective_magnitude: self.magnitude,
+                    wave_time_sec: 0.0,
+                }
+            } else if t <= after_end {
+                let at = t - after_start;
+                let adur = self.aftershock_duration_sec.max(1.0);
+                let ramp_in = smooth(at / (adur * 0.15).clamp(0.3, 1.2));
+                let ramp_out = 1.0 - smooth(((at - adur * 0.65) / (adur * 0.35).max(0.25)).max(0.0));
+                EarthquakeEval {
+                    phase_label: "Gempa Susulan",
+                    is_aftershock: true,
+                    wave_active: true,
+                    shake_envelope: (ramp_in * ramp_out * 0.55).clamp(0.0, 1.0),
+                    effective_magnitude: (self.magnitude - 1.3).max(2.0),
+                    wave_time_sec: at as f32,
+                }
+            } else {
+                EarthquakeEval {
+                    phase_label: "Selesai",
+                    is_aftershock: false,
+                    wave_active: false,
+                    shake_envelope: 0.0,
+                    effective_magnitude: self.magnitude,
+                    wave_time_sec: 0.0,
+                }
+            }
+        } else {
+            EarthquakeEval {
+                phase_label: "Selesai",
+                is_aftershock: false,
+                wave_active: false,
+                shake_envelope: 0.0,
+                effective_magnitude: self.magnitude,
+                wave_time_sec: 0.0,
+            }
+        }
+    }
+}
+
+pub fn parse_earthquake_anim_config(anim: &Anim) -> EarthquakeAnimConfig {
+    let mut cfg: EarthquakeAnimConfig = anim
+        .data
+        .get("earthquake_sim")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    if cfg.lng.abs() < 1e-9
+        && cfg.lat.abs() < 1e-9
+        && let Some(p) = anim.geom.first()
+    {
+        cfg.lng = p[0];
+        cfg.lat = p[1];
+    }
+    cfg.sanitized()
+}
+
+pub fn write_earthquake_anim_config(anim: &mut Anim, cfg: &EarthquakeAnimConfig) {
+    let clean = cfg.clone().sanitized();
+    if !anim.data.is_object() {
+        anim.data = serde_json::json!({});
+    }
+    if let Some(obj) = anim.data.as_object_mut() {
+        obj.insert(
+            "earthquake_sim".to_string(),
+            serde_json::to_value(&clean).unwrap_or_else(|_| serde_json::json!({})),
+        );
+    }
+    anim.geom = vec![[clean.lng, clean.lat, 0.0]];
+    anim.duration_sec = if clean.continuous {
+        0.0
+    } else {
+        clean.delay_sec + clean.finite_active_duration_sec()
+    };
+}
+
+// ============================================================================
+// Wind & Tornado Simulation (Angin Kencang & Puting Beliung)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindSimMode {
+    /// Linear high-velocity gusts, wind ribbons & flying debris (Global or LocalArea).
+    StrongWind,
+    /// Rotating 3D tornado / whirlwind funnel cloud (Stationary or Moving along Path).
+    #[default]
+    Tornado,
+}
+
+impl WindSimMode {
+    pub const ALL: &'static [Self] = &[Self::StrongWind, Self::Tornado];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::StrongWind => "Angin Kencang / Badai",
+            Self::Tornado => "Puting Beliung / Tornado",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindPreset {
+    Gale,
+    Cyclone,
+    #[default]
+    Whirlwind,
+    MajorTornado,
+}
+
+impl WindPreset {
+    pub const ALL: &'static [Self] = &[
+        Self::Gale,
+        Self::Cyclone,
+        Self::Whirlwind,
+        Self::MajorTornado,
+    ];
+
+    pub fn mode(self) -> WindSimMode {
+        match self {
+            Self::Gale | Self::Cyclone => WindSimMode::StrongWind,
+            Self::Whirlwind | Self::MajorTornado => WindSimMode::Tornado,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Gale => "Angin Kencang (75 km/jam)",
+            Self::Cyclone => "Badai Siklon (125 km/jam)",
+            Self::Whirlwind => "Puting Beliung (150 km/jam)",
+            Self::MajorTornado => "Tornado Besar (240 km/jam)",
+        }
+    }
+
+    pub fn compact_label(self) -> &'static str {
+        match self {
+            Self::Gale => "Kencang",
+            Self::Cyclone => "Siklon",
+            Self::Whirlwind => "Puting Beliung",
+            Self::MajorTornado => "Tornado",
+        }
+    }
+
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            Self::Gale => "ANGIN KENCANG",
+            Self::Cyclone => "SIKLON",
+            Self::Whirlwind => "PUTING BELIUNG",
+            Self::MajorTornado => "TORNADO",
+        }
+    }
+
+    pub fn default_name(self, idx: usize) -> String {
+        match self {
+            Self::Gale => format!("Angin Kencang {idx}"),
+            Self::Cyclone => format!("Badai Siklon {idx}"),
+            Self::Whirlwind => format!("Puting Beliung {idx}"),
+            Self::MajorTornado => format!("Tornado Besar {idx}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindCoverage {
+    #[default]
+    Global,
+    LocalArea,
+}
+
+impl WindCoverage {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Global => "Seluruh Area (Ikut Kamera)",
+            Self::LocalArea => "Area Lokal di Peta",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TornadoMotion {
+    /// Funnel rotates in place at `[lng, lat]`.
+    #[default]
+    Stationary,
+    /// Funnel travels along a drawn polyline (`anim.geom` with >= 2 points).
+    FollowPath,
+}
+
+impl TornadoMotion {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stationary => "Titik Tetap (Stasioner)",
+            Self::FollowPath => "Bergerak Ikut Jalur",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindAnimConfig {
+    #[serde(default)]
+    pub preset: WindPreset,
+    #[serde(default)]
+    pub mode: WindSimMode,
+    /// Coverage for `WindSimMode::StrongWind`.
+    #[serde(default)]
+    pub coverage: WindCoverage,
+    /// Motion style for `WindSimMode::Tornado`.
+    #[serde(default)]
+    pub tornado_motion: TornadoMotion,
+    /// Center coordinate for `LocalArea` or `Stationary` tornado.
+    #[serde(default)]
+    pub lng: f64,
+    #[serde(default)]
+    pub lat: f64,
+
+    // Speed & Dimensions
+    /// Wind speed in km/h (`20..=450`), driving ribbon velocity, swirl RPM & HUD readout.
+    #[serde(default = "default_wind_kmh")]
+    pub wind_speed_kmh: f64,
+    /// Compass direction (0° = North, 90° = East) for `StrongWind`.
+    #[serde(default = "default_wind_dir")]
+    pub wind_dir_deg: f64,
+    /// Local impact area radius in meters (`15..=5000`) for `LocalArea` wind or tornado danger swath.
+    #[serde(default = "default_wind_area_r")]
+    pub area_radius_m: f64,
+    /// Tornado funnel touchdown radius at ground (meters, `3..=120`).
+    #[serde(default = "default_funnel_base_r")]
+    pub funnel_base_radius_m: f64,
+    /// Tornado funnel upper radius merging into wall cloud (meters, `10..=320`).
+    #[serde(default = "default_funnel_top_r")]
+    pub funnel_top_radius_m: f64,
+    /// Tornado funnel height from ground to wall cloud (meters, `25..=450`).
+    #[serde(default = "default_funnel_height")]
+    pub funnel_height_m: f64,
+    /// Forward travel speed along path in m/s (`1..=60`) for `TornadoMotion::FollowPath`.
+    #[serde(default = "default_tornado_move_spd")]
+    pub move_speed_mps: f64,
+    /// Loop back to path start when continuous / repeating.
+    #[serde(default = "default_true")]
+    pub loop_path: bool,
+
+    // Visuals & Atmosphere
+    /// Overall density & visual power multiplier (`0.2..=2.0`).
+    #[serde(default = "default_wind_intensity")]
+    pub intensity: f64,
+    /// Gust / wobble turbulence strength (`0.0..=1.0`).
+    #[serde(default = "default_wind_gust")]
+    pub gust_turbulence: f64,
+    /// Show flying debris & swirling dust particles.
+    #[serde(default = "default_true")]
+    pub debris_enabled: bool,
+    /// Debris particle density multiplier (`0.1..=2.0`).
+    #[serde(default = "default_wind_debris")]
+    pub debris_density: f64,
+    /// Show rotating dark storm wall cloud above tornado funnel.
+    #[serde(default = "default_true")]
+    pub wall_cloud_enabled: bool,
+    /// Enable periodic storm lightning bolts.
+    #[serde(default)]
+    pub lightning_enabled: bool,
+    /// Sky overcast / dimming factor (`0.0..=1.0`).
+    #[serde(default = "default_wind_overcast")]
+    pub overcast_strength: f64,
+    /// Funnel / dust tint hex.
+    #[serde(default = "default_wind_color")]
+    pub color_hex: String,
+
+    // Camera Shake & Tactical Corridor
+    /// Subtle wind buffeting / rumble on camera during Play / Preview.
+    #[serde(default = "default_true")]
+    pub camera_shake_enabled: bool,
+    /// Camera shake intensity multiplier (`0.0..=2.5`).
+    #[serde(default = "default_wind_shake_mult")]
+    pub camera_shake_multiplier: f64,
+    /// Attenuate camera shake when camera is far from funnel / local wind zone.
+    #[serde(default = "default_true")]
+    pub attenuate_shake_by_distance: bool,
+    /// Show translucent hazard zone / tornado swath corridor draped onto ground/terrain.
+    #[serde(default = "default_true")]
+    pub danger_zone_enabled: bool,
+    /// Opacity of ground hazard zone / swath (`0.10..=0.90`).
+    #[serde(default = "default_wind_danger_op")]
+    pub danger_zone_opacity: f64,
+    /// Show compact severe weather alert HUD banner during Play.
+    #[serde(default = "default_true")]
+    pub hud_alert_enabled: bool,
+
+    // Timeline
+    /// Start delay in seconds.
+    #[serde(default)]
+    pub delay_sec: f64,
+    /// Smooth ramp-up seconds.
+    #[serde(default = "default_wind_ramp")]
+    pub ramp_up_sec: f64,
+    /// Finite duration in seconds when `continuous == false`.
+    #[serde(default = "default_wind_duration")]
+    pub duration_sec: f64,
+    /// Keep running continuously until stopped manually.
+    #[serde(default = "default_true")]
+    pub continuous: bool,
+    /// Preview live in Plot Editor (without shaking camera while editing).
+    #[serde(default = "default_true")]
+    pub always_preview_in_editor: bool,
+}
+
+fn default_wind_kmh() -> f64 {
+    150.0
+}
+fn default_wind_dir() -> f64 {
+    75.0
+}
+fn default_wind_area_r() -> f64 {
+    140.0
+}
+fn default_funnel_base_r() -> f64 {
+    10.0
+}
+fn default_funnel_top_r() -> f64 {
+    46.0
+}
+fn default_funnel_height() -> f64 {
+    130.0
+}
+fn default_tornado_move_spd() -> f64 {
+    9.0
+}
+fn default_wind_intensity() -> f64 {
+    1.1
+}
+fn default_wind_gust() -> f64 {
+    0.55
+}
+fn default_wind_debris() -> f64 {
+    1.0
+}
+fn default_wind_overcast() -> f64 {
+    0.45
+}
+fn default_wind_color() -> String {
+    "#94a3b8".to_string()
+}
+fn default_wind_shake_mult() -> f64 {
+    0.85
+}
+fn default_wind_danger_op() -> f64 {
+    0.34
+}
+fn default_wind_ramp() -> f64 {
+    2.5
+}
+fn default_wind_duration() -> f64 {
+    35.0
+}
+
+impl Default for WindAnimConfig {
+    fn default() -> Self {
+        Self::default_for(WindPreset::Whirlwind)
+    }
+}
+
+impl WindAnimConfig {
+    pub fn default_for(preset: WindPreset) -> Self {
+        let mut cfg = Self {
+            preset,
+            mode: preset.mode(),
+            coverage: WindCoverage::Global,
+            tornado_motion: TornadoMotion::Stationary,
+            lng: 0.0,
+            lat: 0.0,
+            wind_speed_kmh: default_wind_kmh(),
+            wind_dir_deg: default_wind_dir(),
+            area_radius_m: default_wind_area_r(),
+            funnel_base_radius_m: default_funnel_base_r(),
+            funnel_top_radius_m: default_funnel_top_r(),
+            funnel_height_m: default_funnel_height(),
+            move_speed_mps: default_tornado_move_spd(),
+            loop_path: true,
+            intensity: default_wind_intensity(),
+            gust_turbulence: default_wind_gust(),
+            debris_enabled: true,
+            debris_density: default_wind_debris(),
+            wall_cloud_enabled: true,
+            lightning_enabled: false,
+            overcast_strength: default_wind_overcast(),
+            color_hex: default_wind_color(),
+            camera_shake_enabled: true,
+            camera_shake_multiplier: default_wind_shake_mult(),
+            attenuate_shake_by_distance: true,
+            danger_zone_enabled: true,
+            danger_zone_opacity: default_wind_danger_op(),
+            hud_alert_enabled: true,
+            delay_sec: 0.0,
+            ramp_up_sec: default_wind_ramp(),
+            duration_sec: default_wind_duration(),
+            continuous: true,
+            always_preview_in_editor: true,
+        };
+        cfg.apply_preset(preset);
+        cfg
+    }
+
+    pub fn apply_preset(&mut self, preset: WindPreset) {
+        self.preset = preset;
+        self.mode = preset.mode();
+        match preset {
+            WindPreset::Gale => {
+                self.wind_speed_kmh = 75.0;
+                self.area_radius_m = 160.0;
+                self.intensity = 0.85;
+                self.gust_turbulence = 0.45;
+                self.debris_enabled = true;
+                self.debris_density = 0.75;
+                self.wall_cloud_enabled = false;
+                self.lightning_enabled = false;
+                self.overcast_strength = 0.25;
+                self.color_hex = "#cbd5e1".to_string();
+                self.camera_shake_multiplier = 0.45;
+                self.attenuate_shake_by_distance = false;
+            }
+            WindPreset::Cyclone => {
+                self.wind_speed_kmh = 125.0;
+                self.area_radius_m = 260.0;
+                self.intensity = 1.55;
+                self.gust_turbulence = 0.80;
+                self.debris_enabled = true;
+                self.debris_density = 1.45;
+                self.wall_cloud_enabled = false;
+                self.lightning_enabled = true;
+                self.overcast_strength = 0.68;
+                self.color_hex = "#94a3b8".to_string();
+                self.camera_shake_multiplier = 0.95;
+                self.attenuate_shake_by_distance = false;
+            }
+            WindPreset::Whirlwind => {
+                self.wind_speed_kmh = 150.0;
+                self.area_radius_m = 45.0;
+                self.funnel_base_radius_m = 9.0;
+                self.funnel_top_radius_m = 42.0;
+                self.funnel_height_m = 120.0;
+                self.move_speed_mps = 8.5;
+                self.intensity = 1.1;
+                self.gust_turbulence = 0.55;
+                self.debris_enabled = true;
+                self.debris_density = 1.05;
+                self.wall_cloud_enabled = true;
+                self.lightning_enabled = false;
+                self.overcast_strength = 0.44;
+                self.color_hex = "#9ca3af".to_string();
+                self.camera_shake_multiplier = 0.85;
+                self.attenuate_shake_by_distance = true;
+            }
+            WindPreset::MajorTornado => {
+                self.wind_speed_kmh = 245.0;
+                self.area_radius_m = 85.0;
+                self.funnel_base_radius_m = 22.0;
+                self.funnel_top_radius_m = 95.0;
+                self.funnel_height_m = 210.0;
+                self.move_speed_mps = 12.0;
+                self.intensity = 1.75;
+                self.gust_turbulence = 0.82;
+                self.debris_enabled = true;
+                self.debris_density = 1.75;
+                self.wall_cloud_enabled = true;
+                self.lightning_enabled = true;
+                self.overcast_strength = 0.74;
+                self.color_hex = "#64748b".to_string();
+                self.camera_shake_multiplier = 1.45;
+                self.attenuate_shake_by_distance = true;
+            }
+        }
+    }
+
+    pub fn sanitized(mut self) -> Self {
+        let clamp_f = |v: f64, lo: f64, hi: f64, def: f64| {
+            if v.is_finite() { v.clamp(lo, hi) } else { def }
+        };
+        self.lng = clamp_f(self.lng, -180.0, 180.0, 0.0);
+        self.lat = clamp_f(self.lat, -85.0, 85.0, 0.0);
+        self.wind_speed_kmh = clamp_f(self.wind_speed_kmh, 20.0, 450.0, 150.0);
+        self.wind_dir_deg = if self.wind_dir_deg.is_finite() {
+            self.wind_dir_deg.rem_euclid(360.0)
+        } else {
+            75.0
+        };
+        self.area_radius_m = clamp_f(self.area_radius_m, 15.0, 5000.0, 140.0);
+        self.funnel_base_radius_m = clamp_f(self.funnel_base_radius_m, 3.0, 120.0, 10.0);
+        self.funnel_top_radius_m = clamp_f(
+            self.funnel_top_radius_m,
+            self.funnel_base_radius_m + 5.0,
+            320.0,
+            46.0,
+        );
+        self.funnel_height_m = clamp_f(self.funnel_height_m, 25.0, 450.0, 130.0);
+        self.move_speed_mps = clamp_f(self.move_speed_mps, 1.0, 60.0, 9.0);
+        self.intensity = clamp_f(self.intensity, 0.2, 2.0, 1.1);
+        self.gust_turbulence = clamp_f(self.gust_turbulence, 0.0, 1.0, 0.55);
+        self.debris_density = clamp_f(self.debris_density, 0.1, 2.0, 1.0);
+        self.overcast_strength = clamp_f(self.overcast_strength, 0.0, 1.0, 0.45);
+        self.camera_shake_multiplier = clamp_f(self.camera_shake_multiplier, 0.0, 2.5, 0.85);
+        self.danger_zone_opacity = clamp_f(self.danger_zone_opacity, 0.10, 0.90, 0.34);
+        self.delay_sec = clamp_f(self.delay_sec, 0.0, 3600.0, 0.0);
+        self.ramp_up_sec = clamp_f(self.ramp_up_sec, 0.0, 20.0, 2.5);
+        self.duration_sec = clamp_f(self.duration_sec, 1.0, 3600.0, 35.0);
+        if self.color_hex.trim().is_empty() {
+            self.color_hex = default_wind_color();
+        }
+        self
+    }
+
+    pub fn has_playable_setup(&self, anim: &Anim) -> bool {
+        match self.mode {
+            WindSimMode::StrongWind => match self.coverage {
+                WindCoverage::Global => true,
+                WindCoverage::LocalArea => {
+                    !anim.geom.is_empty() || self.lng.abs() > 1e-6 || self.lat.abs() > 1e-6
+                }
+            },
+            WindSimMode::Tornado => match self.tornado_motion {
+                TornadoMotion::Stationary => {
+                    !anim.geom.is_empty() || self.lng.abs() > 1e-6 || self.lat.abs() > 1e-6
+                }
+                TornadoMotion::FollowPath => anim.geom.len() >= 2,
+            },
+        }
+    }
+}
+
+pub fn parse_wind_anim_config(anim: &Anim) -> WindAnimConfig {
+    let mut cfg: WindAnimConfig = anim
+        .data
+        .get("wind_sim")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    if cfg.lng.abs() < 1e-9
+        && cfg.lat.abs() < 1e-9
+        && let Some(p) = anim.geom.first()
+    {
+        cfg.lng = p[0];
+        cfg.lat = p[1];
+    }
+    cfg.sanitized()
+}
+
+pub fn write_wind_anim_config(anim: &mut Anim, cfg: &WindAnimConfig) {
+    let clean = cfg.clone().sanitized();
+    if !anim.data.is_object() {
+        anim.data = serde_json::json!({});
+    }
+    if let Some(obj) = anim.data.as_object_mut() {
+        obj.insert(
+            "wind_sim".to_string(),
+            serde_json::to_value(&clean).unwrap_or_else(|_| serde_json::json!({})),
+        );
+    }
+    if (clean.mode == WindSimMode::StrongWind && clean.coverage == WindCoverage::LocalArea)
+        || (clean.mode == WindSimMode::Tornado && clean.tornado_motion == TornadoMotion::Stationary)
+    {
+        anim.geom = vec![[clean.lng, clean.lat, 0.0]];
+    }
+    anim.duration_sec = if clean.continuous {
+        0.0
+    } else {
+        clean.delay_sec + clean.duration_sec
+    };
+}
+
+// ============================================================================
+// Tsunami Simulation (Gelombang Pasang — 2-Point Sweep, 4 Phases & Object Sweep)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TsunamiPreset {
+    /// 3 m coastal alert wave.
+    Advisory,
+    /// 8 m moderate damaging tsunami.
+    Moderate,
+    /// 15 m major destructive tsunami.
+    #[default]
+    Major,
+    /// 30 m catastrophic megatsunami.
+    Megatsunami,
+}
+
+impl TsunamiPreset {
+    pub const ALL: &'static [Self] = &[
+        Self::Advisory,
+        Self::Moderate,
+        Self::Major,
+        Self::Megatsunami,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Advisory => "Waspada (Tinggi 3 m)",
+            Self::Moderate => "Sedang (Tinggi 8 m)",
+            Self::Major => "Besar (Tinggi 15 m)",
+            Self::Megatsunami => "Megatsunami (Tinggi 30 m)",
+        }
+    }
+
+    pub fn compact_label(self) -> &'static str {
+        match self {
+            Self::Advisory => "Waspada 3m",
+            Self::Moderate => "Sedang 8m",
+            Self::Major => "Besar 15m",
+            Self::Megatsunami => "Mega 30m",
+        }
+    }
+
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            Self::Advisory => "TSUNAMI 3M",
+            Self::Moderate => "TSUNAMI",
+            Self::Major => "TSUNAMI BESAR",
+            Self::Megatsunami => "MEGATSUNAMI",
+        }
+    }
+
+    pub fn default_name(self, idx: usize) -> String {
+        match self {
+            Self::Advisory => format!("Tsunami Waspada {idx}"),
+            Self::Moderate => format!("Tsunami Sedang {idx}"),
+            Self::Major => format!("Tsunami Besar {idx}"),
+            Self::Megatsunami => format!("Megatsunami {idx}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TsunamiWidthUnit {
+    #[default]
+    Meters,
+    Kilometers,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TsunamiEndBehavior {
+    /// Floodwater remains inundating inland after wavefront reaches max run-up.
+    #[default]
+    HoldFlood,
+    /// Floodwater holds briefly then drains back toward the sea (Backwash).
+    BackwashRecede,
+}
+
+impl TsunamiEndBehavior {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::HoldFlood => "Genangan Bertahan di Darat",
+            Self::BackwashRecede => "Surut Kembali ke Laut (Backwash)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TsunamiSweepPose {
+    /// Rebah telentang (`pitch ≈ -82°`) — cocok untuk orang hanyut mengapung.
+    #[default]
+    ReclineBack,
+    /// Tengkurap / tersungkur (`pitch ≈ +84°`) — terseret maju ke depan.
+    FaceDown,
+    /// Miring ke samping (`roll ≈ 42°`) — cocok untuk kendaraan / bangunan ringan.
+    TiltSideways,
+    /// Terguling / berputar liar pada sumbu X/Y/Z.
+    TumbleWild,
+    /// Mengapung tegak dengan goyangan ombak halus (perahu / pelampung).
+    FloatUpright,
+    /// Sudut rotasi kustom X / Y / Z yang ditentukan pengguna.
+    Custom,
+}
+
+impl TsunamiSweepPose {
+    pub const ALL: &'static [Self] = &[
+        Self::ReclineBack,
+        Self::FaceDown,
+        Self::TiltSideways,
+        Self::TumbleWild,
+        Self::FloatUpright,
+        Self::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ReclineBack => "Rebah / Telentang",
+            Self::FaceDown => "Tengkurap / Tersungkur",
+            Self::TiltSideways => "Miring ke Samping",
+            Self::TumbleWild => "Terguling / Berputar",
+            Self::FloatUpright => "Mengapung Tegak",
+            Self::Custom => "Kustom (X / Y / Z)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TsunamiSweptObject {
+    pub marker_id: Uuid,
+    #[serde(default)]
+    pub pose: TsunamiSweepPose,
+    #[serde(default)]
+    pub custom_rot_x: f64,
+    #[serde(default)]
+    pub custom_rot_y: f64,
+    #[serde(default)]
+    pub custom_rot_z: f64,
+}
+
+impl TsunamiSweptObject {
+    pub fn new(marker_id: Uuid, pose: TsunamiSweepPose) -> Self {
+        Self {
+            marker_id,
+            pose,
+            custom_rot_x: 0.0,
+            custom_rot_y: 0.0,
+            custom_rot_z: 0.0,
+        }
+    }
+
+    pub fn sanitized(mut self) -> Self {
+        let clamp_deg = |v: f64| if v.is_finite() { v.clamp(-180.0, 180.0) } else { 0.0 };
+        self.custom_rot_x = clamp_deg(self.custom_rot_x);
+        self.custom_rot_y = clamp_deg(self.custom_rot_y);
+        self.custom_rot_z = clamp_deg(self.custom_rot_z);
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TsunamiWaveInstance {
+    /// Progress `0.0..=1.0` from Point #1 (sea) to Point #2 (inland run-up).
+    pub front_u: f32,
+    /// Relative height multiplier (`0.0..=1.0`, fades gracefully as it climbs inland).
+    pub height_mult: f32,
+    /// 1-based wave index.
+    pub wave_index: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TsunamiEval {
+    pub phase_label: &'static str,
+    /// Drawback factor (`0.0..=1.0`) during pre-wave sea recession.
+    pub drawback_factor: f32,
+    /// Overall flooded inland reach `0.0..=1.0` (max reached so far, or receding during backwash).
+    pub flood_reach_u: f32,
+    /// Current trailing floodwater level multiplier (`0.0..=1.0`).
+    pub flood_depth_mult: f32,
+    /// Active curling wavefronts (up to 4).
+    pub active_wave_count: usize,
+    pub active_waves: [TsunamiWaveInstance; 4],
+    /// Current wave number being announced (1..=wave_count).
+    pub current_wave_num: u32,
+    /// Net current direction sign (`+1.0` rushing inland, `-0.55` backwash seaward, `0.0` calm).
+    pub current_flow_sign: f32,
+    /// Impact camera shake strength (`0.0..=1.0`) peaking when wavefront surges ashore.
+    pub impact_shake: f32,
+    /// Elapsed seconds inside the tsunami surge phase (after drawback).
+    pub surge_time_sec: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TsunamiAnimConfig {
+    #[serde(default)]
+    pub preset: TsunamiPreset,
+    /// Peak curling wavefront wall height in meters (`1.0..=80.0`).
+    #[serde(default = "default_tsunami_height")]
+    pub wave_height_m: f64,
+    /// Wavefront lateral width in meters (**unbounded upper cap** so user can span narrow bays or long coastlines!).
+    #[serde(default = "default_tsunami_width")]
+    pub wavefront_width_m: f64,
+    #[serde(default)]
+    pub width_unit: TsunamiWidthUnit,
+    /// Trailing inundation flood depth behind the breaking wave in meters (`0.5..=40.0`).
+    #[serde(default = "default_tsunami_flood_depth")]
+    pub flood_depth_m: f64,
+    /// Wavefront advance speed in km/h (`10.0..=250.0`).
+    #[serde(default = "default_tsunami_speed")]
+    pub wave_speed_kmh: f64,
+    /// Number of successive tsunami waves (`1..=4`).
+    #[serde(default = "default_tsunami_waves")]
+    pub wave_count: u32,
+    /// Seconds between successive wave crests (`4.0..=120.0`).
+    #[serde(default = "default_tsunami_wave_interval")]
+    pub wave_interval_sec: f64,
+
+    // Phases & Timing
+    /// Start delay in seconds (great for chaining after an Earthquake in a Group!).
+    #[serde(default)]
+    pub delay_sec: f64,
+    /// Show realistic coastal water recession (Drawback) before Wave #1 hits.
+    #[serde(default = "default_true")]
+    pub drawback_enabled: bool,
+    /// Drawback phase duration in seconds (`1.0..=60.0`).
+    #[serde(default = "default_tsunami_drawback")]
+    pub drawback_sec: f64,
+    #[serde(default)]
+    pub end_behavior: TsunamiEndBehavior,
+    /// Seconds floodwater holds at peak inland reach before backwash (or before finishing).
+    #[serde(default = "default_tsunami_hold")]
+    pub hold_sec: f64,
+    /// Seconds for backwash to drain back toward Point #1 when `end_behavior == BackwashRecede`.
+    #[serde(default = "default_tsunami_recede")]
+    pub recede_sec: f64,
+    /// Loop / keep active continuously until Stop.
+    #[serde(default)]
+    pub continuous: bool,
+    /// Preview live animated tsunami in Plot Editor (without shaking camera or sweeping objects while editing).
+    #[serde(default = "default_true")]
+    pub always_preview_in_editor: bool,
+
+    // Visuals, Debris & Object Sweep
+    /// Deep ocean wavefront color hex.
+    #[serde(default = "default_tsunami_sea_color")]
+    pub sea_color_hex: String,
+    /// Turbid muddy inland inundation water color hex.
+    #[serde(default = "default_tsunami_inland_color")]
+    pub inland_color_hex: String,
+    /// Water opacity (`0.35..=0.98`).
+    #[serde(default = "default_tsunami_opacity")]
+    pub opacity: f64,
+    /// Breaking crest foam & spray intensity (`0.0..=1.8`).
+    #[serde(default = "default_tsunami_foam")]
+    pub foam_intensity: f64,
+    /// Show floating procedural debris carried behind the breaking wave.
+    #[serde(default = "default_true")]
+    pub debris_enabled: bool,
+    /// Explicitly chosen 3D objects to be swept by the tsunami current (with per-object impact rotation pose).
+    #[serde(default)]
+    pub swept_objects: Vec<TsunamiSweptObject>,
+    /// Drag/current strength multiplier for swept 3D objects (`0.2..=2.0`).
+    #[serde(default = "default_tsunami_sweep_strength")]
+    pub sweep_strength: f64,
+
+    // Tactical Zone, Camera Shake & HUD
+    /// Show translucent inundation corridor zone on ground/terrain.
+    #[serde(default = "default_true")]
+    pub hazard_zone_enabled: bool,
+    #[serde(default = "default_tsunami_hazard_op")]
+    pub hazard_zone_opacity: f64,
+    /// Subtle camera rumble when wave crashes ashore during Play/Preview.
+    #[serde(default = "default_true")]
+    pub camera_shake_enabled: bool,
+    #[serde(default = "default_tsunami_shake")]
+    pub camera_shake_multiplier: f64,
+    /// Show compact Tsunami Early Warning HUD badge during Play.
+    #[serde(default = "default_true")]
+    pub hud_alert_enabled: bool,
+}
+
+fn default_tsunami_height() -> f64 {
+    15.0
+}
+fn default_tsunami_width() -> f64 {
+    320.0
+}
+fn default_tsunami_flood_depth() -> f64 {
+    4.5
+}
+fn default_tsunami_speed() -> f64 {
+    55.0
+}
+fn default_tsunami_waves() -> u32 {
+    2
+}
+fn default_tsunami_wave_interval() -> f64 {
+    10.0
+}
+fn default_tsunami_drawback() -> f64 {
+    4.0
+}
+fn default_tsunami_hold() -> f64 {
+    12.0
+}
+fn default_tsunami_recede() -> f64 {
+    12.0
+}
+fn default_tsunami_sea_color() -> String {
+    "#0b4f6c".to_string()
+}
+fn default_tsunami_inland_color() -> String {
+    "#3d5a58".to_string()
+}
+fn default_tsunami_opacity() -> f64 {
+    0.88
+}
+fn default_tsunami_foam() -> f64 {
+    1.15
+}
+fn default_tsunami_sweep_strength() -> f64 {
+    1.0
+}
+fn default_tsunami_hazard_op() -> f64 {
+    0.30
+}
+fn default_tsunami_shake() -> f64 {
+    0.85
+}
+
+impl Default for TsunamiAnimConfig {
+    fn default() -> Self {
+        Self::default_for(TsunamiPreset::Major)
+    }
+}
+
+impl TsunamiAnimConfig {
+    pub fn default_for(preset: TsunamiPreset) -> Self {
+        let mut cfg = Self {
+            preset,
+            wave_height_m: default_tsunami_height(),
+            wavefront_width_m: default_tsunami_width(),
+            width_unit: TsunamiWidthUnit::Meters,
+            flood_depth_m: default_tsunami_flood_depth(),
+            wave_speed_kmh: default_tsunami_speed(),
+            wave_count: default_tsunami_waves(),
+            wave_interval_sec: default_tsunami_wave_interval(),
+            delay_sec: 0.0,
+            drawback_enabled: true,
+            drawback_sec: default_tsunami_drawback(),
+            end_behavior: TsunamiEndBehavior::HoldFlood,
+            hold_sec: default_tsunami_hold(),
+            recede_sec: default_tsunami_recede(),
+            continuous: false,
+            always_preview_in_editor: true,
+            sea_color_hex: default_tsunami_sea_color(),
+            inland_color_hex: default_tsunami_inland_color(),
+            opacity: default_tsunami_opacity(),
+            foam_intensity: default_tsunami_foam(),
+            debris_enabled: true,
+            swept_objects: Vec::new(),
+            sweep_strength: default_tsunami_sweep_strength(),
+            hazard_zone_enabled: true,
+            hazard_zone_opacity: default_tsunami_hazard_op(),
+            camera_shake_enabled: true,
+            camera_shake_multiplier: default_tsunami_shake(),
+            hud_alert_enabled: true,
+        };
+        cfg.apply_preset(preset);
+        cfg
+    }
+
+    pub fn apply_preset(&mut self, preset: TsunamiPreset) {
+        self.preset = preset;
+        match preset {
+            TsunamiPreset::Advisory => {
+                self.wave_height_m = 3.5;
+                self.wavefront_width_m = 200.0;
+                self.width_unit = TsunamiWidthUnit::Meters;
+                self.flood_depth_m = 1.4;
+                self.wave_speed_kmh = 32.0;
+                self.wave_count = 1;
+                self.wave_interval_sec = 8.0;
+                self.foam_intensity = 0.85;
+                self.camera_shake_multiplier = 0.35;
+            }
+            TsunamiPreset::Moderate => {
+                self.wave_height_m = 8.0;
+                self.wavefront_width_m = 300.0;
+                self.width_unit = TsunamiWidthUnit::Meters;
+                self.flood_depth_m = 2.8;
+                self.wave_speed_kmh = 46.0;
+                self.wave_count = 2;
+                self.wave_interval_sec = 9.0;
+                self.foam_intensity = 1.05;
+                self.camera_shake_multiplier = 0.65;
+            }
+            TsunamiPreset::Major => {
+                self.wave_height_m = 15.0;
+                self.wavefront_width_m = 450.0;
+                self.width_unit = TsunamiWidthUnit::Meters;
+                self.flood_depth_m = 5.0;
+                self.wave_speed_kmh = 62.0;
+                self.wave_count = 2;
+                self.wave_interval_sec = 10.0;
+                self.foam_intensity = 1.25;
+                self.camera_shake_multiplier = 0.95;
+            }
+            TsunamiPreset::Megatsunami => {
+                self.wave_height_m = 30.0;
+                self.wavefront_width_m = 1200.0;
+                self.width_unit = TsunamiWidthUnit::Kilometers;
+                self.flood_depth_m = 10.0;
+                self.wave_speed_kmh = 90.0;
+                self.wave_count = 3;
+                self.wave_interval_sec = 12.0;
+                self.foam_intensity = 1.55;
+                self.camera_shake_multiplier = 1.45;
+            }
+        }
+    }
+
+    pub fn sanitized(mut self) -> Self {
+        let clamp_f = |v: f64, lo: f64, hi: f64, def: f64| {
+            if v.is_finite() { v.clamp(lo, hi) } else { def }
+        };
+        self.wave_height_m = clamp_f(self.wave_height_m, 1.0, 80.0, 15.0);
+        // Unbounded upper limit for wavefront width so users can match any coastline length!
+        self.wavefront_width_m =
+            if self.wavefront_width_m.is_finite() && self.wavefront_width_m >= 15.0 {
+                self.wavefront_width_m
+            } else {
+                default_tsunami_width()
+            };
+        self.flood_depth_m = clamp_f(self.flood_depth_m, 0.3, 45.0, 4.5);
+        self.wave_speed_kmh = clamp_f(self.wave_speed_kmh, 8.0, 250.0, 55.0);
+        self.wave_count = self.wave_count.clamp(1, 4);
+        self.wave_interval_sec = clamp_f(self.wave_interval_sec, 3.0, 120.0, 10.0);
+        self.delay_sec = clamp_f(self.delay_sec, 0.0, 3600.0, 0.0);
+        self.drawback_sec = clamp_f(self.drawback_sec, 1.0, 60.0, 4.0);
+        self.hold_sec = clamp_f(self.hold_sec, 0.0, 600.0, 12.0);
+        self.recede_sec = clamp_f(self.recede_sec, 2.0, 300.0, 12.0);
+        self.opacity = clamp_f(self.opacity, 0.35, 0.98, 0.88);
+        self.foam_intensity = clamp_f(self.foam_intensity, 0.0, 1.8, 1.15);
+        self.sweep_strength = clamp_f(self.sweep_strength, 0.2, 2.0, 1.0);
+        // Deduplicate & sanitize user-selected swept objects
+        let mut seen = std::collections::HashSet::new();
+        self.swept_objects = self
+            .swept_objects
+            .into_iter()
+            .filter(|o| seen.insert(o.marker_id))
+            .map(TsunamiSweptObject::sanitized)
+            .collect();
+        self.hazard_zone_opacity = clamp_f(self.hazard_zone_opacity, 0.10, 0.90, 0.30);
+        self.camera_shake_multiplier = clamp_f(self.camera_shake_multiplier, 0.0, 2.5, 0.85);
+        if self.sea_color_hex.trim().is_empty() {
+            self.sea_color_hex = default_tsunami_sea_color();
+        }
+        if self.inland_color_hex.trim().is_empty() {
+            self.inland_color_hex = default_tsunami_inland_color();
+        }
+        self
+    }
+
+    pub fn has_playable_setup(&self, anim: &Anim) -> bool {
+        anim.geom.len() >= 2
+    }
+
+    pub fn formatted_width(&self) -> String {
+        if self.wavefront_width_m >= 1000.0 {
+            let km = self.wavefront_width_m / 1000.0;
+            if (km - km.round()).abs() < 0.05 {
+                format!("{:.0} km", km)
+            } else {
+                format!("{:.2} km", km)
+            }
+        } else {
+            format!("{:.0} m", self.wavefront_width_m)
+        }
+    }
+
+    /// Computes exact sweep distance (meters) between Point #1 (sea) and Point #2 (inland).
+    pub fn sweep_length_m(anim: &Anim) -> f64 {
+        if anim.geom.len() < 2 {
+            return 250.0;
+        }
+        let a = anim.geom[0];
+        let b = anim.geom[1];
+        crate::geo::haversine_distance_m(a[0], a[1], b[0], b[1]).max(15.0)
+    }
+
+    /// Seconds for a single tsunami wave to travel from Point #1 to Point #2.
+    pub fn wave_travel_sec(&self, sweep_len_m: f64) -> f64 {
+        let speed_mps = (self.wave_speed_kmh / 3.6).max(2.0);
+        (sweep_len_m.max(15.0) / speed_mps).clamp(3.0, 600.0)
+    }
+
+    /// Total finite cycle duration (excluding `delay_sec`).
+    pub fn finite_cycle_duration_sec(&self, sweep_len_m: f64) -> f64 {
+        let draw = if self.drawback_enabled {
+            self.drawback_sec
+        } else {
+            0.0
+        };
+        let travel = self.wave_travel_sec(sweep_len_m);
+        let waves_span = travel + (self.wave_count.saturating_sub(1) as f64) * self.wave_interval_sec;
+        let tail = match self.end_behavior {
+            TsunamiEndBehavior::HoldFlood => self.hold_sec,
+            TsunamiEndBehavior::BackwashRecede => self.hold_sec + self.recede_sec,
+        };
+        (draw + waves_span + tail).max(3.0)
+    }
+
+    /// Evaluates the 4-phase tsunami state at elapsed seconds `elapsed_sec` (after `delay_sec`).
+    pub fn evaluate_at(&self, elapsed_sec: f64, sweep_len_m: f64) -> TsunamiEval {
+        let cycle_dur = self.finite_cycle_duration_sec(sweep_len_m);
+        let t = if self.continuous {
+            elapsed_sec.max(0.0) % cycle_dur
+        } else {
+            elapsed_sec.max(0.0)
+        };
+        let draw = if self.drawback_enabled {
+            self.drawback_sec
+        } else {
+            0.0
+        };
+        let travel = self.wave_travel_sec(sweep_len_m);
+        let waves_total_span =
+            travel + (self.wave_count.saturating_sub(1) as f64) * self.wave_interval_sec;
+
+        let empty_wave = TsunamiWaveInstance {
+            front_u: 0.0,
+            height_mult: 0.0,
+            wave_index: 1,
+        };
+        let mut active_waves = [empty_wave; 4];
+
+        if draw > 0.05 && t < draw {
+            let u = (t / draw).clamp(0.0, 1.0) as f32;
+            let smooth = u * u * (3.0 - 2.0 * u);
+            return TsunamiEval {
+                phase_label: "Air Laut Surut (Drawback)",
+                drawback_factor: smooth,
+                flood_reach_u: 0.0,
+                flood_depth_mult: 0.0,
+                active_wave_count: 0,
+                active_waves,
+                current_wave_num: 1,
+                current_flow_sign: -0.35 * smooth,
+                impact_shake: 0.08 * smooth,
+                surge_time_sec: 0.0,
+            };
+        }
+
+        let surge_t = (t - draw).max(0.0);
+        let mut active_count = 0usize;
+        let mut max_reach_u = 0.0_f32;
+        let mut current_wave_num = 1u32;
+        let mut impact_shake = 0.0_f32;
+
+        for wi in 0..self.wave_count.clamp(1, 4) {
+            let w_start = (wi as f64) * self.wave_interval_sec;
+            if surge_t >= w_start {
+                current_wave_num = wi + 1;
+                let w_el = surge_t - w_start;
+                let u = (w_el / travel).clamp(0.0, 1.0) as f32;
+                max_reach_u = max_reach_u.max(u);
+                if w_el <= travel * 1.08 && active_count < 4 {
+                    // Wave grows slightly as it shoals then dissipates cleanly at max run-up
+                    let shoal_fade = if u < 0.08 {
+                        (u / 0.08).clamp(0.25, 1.0)
+                    } else if u > 0.85 {
+                        ((1.0 - u) / 0.15).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let wave_scale = if wi == 0 { 1.0 } else { (0.86_f32).powi(wi as i32) };
+                    active_waves[active_count] = TsunamiWaveInstance {
+                        front_u: u,
+                        height_mult: (shoal_fade * wave_scale).clamp(0.0, 1.0),
+                        wave_index: wi + 1,
+                    };
+                    active_count += 1;
+                    let wave_shake = (u * std::f32::consts::PI).sin().max(0.0) * wave_scale;
+                    impact_shake = impact_shake.max(wave_shake);
+                }
+            }
+        }
+
+        if surge_t <= waves_total_span {
+            let phase_label = if active_count > 0 {
+                "Gelombang Menerjang Daratan"
+            } else {
+                "Genangan Pasca-Gelombang"
+            };
+            TsunamiEval {
+                phase_label,
+                drawback_factor: 0.0,
+                flood_reach_u: max_reach_u,
+                flood_depth_mult: (max_reach_u / 0.12).clamp(0.0, 1.0),
+                active_wave_count: active_count,
+                active_waves,
+                current_wave_num,
+                current_flow_sign: if active_count > 0 { 1.0 } else { 0.35 },
+                impact_shake,
+                surge_time_sec: surge_t as f32,
+            }
+        } else {
+            let after_waves = surge_t - waves_total_span;
+            match self.end_behavior {
+                TsunamiEndBehavior::HoldFlood => TsunamiEval {
+                    phase_label: "Genangan Tsunami di Daratan",
+                    drawback_factor: 0.0,
+                    flood_reach_u: 1.0,
+                    flood_depth_mult: 1.0,
+                    active_wave_count: 0,
+                    active_waves,
+                    current_wave_num: self.wave_count,
+                    current_flow_sign: 0.15,
+                    impact_shake: 0.0,
+                    surge_time_sec: surge_t as f32,
+                },
+                TsunamiEndBehavior::BackwashRecede => {
+                    if after_waves < self.hold_sec {
+                        TsunamiEval {
+                            phase_label: "Genangan Puncak",
+                            drawback_factor: 0.0,
+                            flood_reach_u: 1.0,
+                            flood_depth_mult: 1.0,
+                            active_wave_count: 0,
+                            active_waves,
+                            current_wave_num: self.wave_count,
+                            current_flow_sign: 0.10,
+                            impact_shake: 0.0,
+                            surge_time_sec: surge_t as f32,
+                        }
+                    } else {
+                        let rec_u =
+                            ((after_waves - self.hold_sec) / self.recede_sec.max(0.5)).clamp(0.0, 1.0)
+                                as f32;
+                        let smooth = rec_u * rec_u * (3.0 - 2.0 * rec_u);
+                        let rem = (1.0 - smooth).clamp(0.0, 1.0);
+                        TsunamiEval {
+                            phase_label: if rem > 0.02 {
+                                "Arus Balik Surut (Backwash)"
+                            } else {
+                                "Air Surut Kembali"
+                            },
+                            drawback_factor: 0.0,
+                            flood_reach_u: rem,
+                            flood_depth_mult: rem,
+                            active_wave_count: 0,
+                            active_waves,
+                            current_wave_num: self.wave_count,
+                            current_flow_sign: if rem > 0.02 { -0.65 } else { 0.0 },
+                            impact_shake: 0.0,
+                            surge_time_sec: surge_t as f32,
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn parse_tsunami_anim_config(anim: &Anim) -> TsunamiAnimConfig {
+    anim.data
+        .get("tsunami_sim")
+        .and_then(|v| serde_json::from_value::<TsunamiAnimConfig>(v.clone()).ok())
+        .unwrap_or_default()
+        .sanitized()
+}
+
+pub fn write_tsunami_anim_config(anim: &mut Anim, cfg: &TsunamiAnimConfig) {
+    let clean = cfg.clone().sanitized();
+    if !anim.data.is_object() {
+        anim.data = serde_json::json!({});
+    }
+    if let Some(obj) = anim.data.as_object_mut() {
+        obj.insert(
+            "tsunami_sim".to_string(),
+            serde_json::to_value(&clean).unwrap_or_else(|_| serde_json::json!({})),
+        );
+    }
+    let sweep_len = TsunamiAnimConfig::sweep_length_m(anim);
+    anim.duration_sec = if clean.continuous {
+        0.0
+    } else {
+        clean.delay_sec + clean.finite_cycle_duration_sec(sweep_len)
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -618,6 +2873,8 @@ mod tests {
             autoplay: false,
             geom: vec![],
             data: serde_json::json!({}),
+            created_by: None,
+            allowed_user_ids: Vec::new(),
             created_at: now,
             updated_at: now,
         }
@@ -658,5 +2915,34 @@ mod tests {
         let parsed = parse_rain_anim_config(&anim);
         assert!(parsed.has_playable_setup(&anim));
         assert_eq!(anim.geom.len(), 1);
+    }
+
+    #[test]
+    fn volcano_config_roundtrip_and_phases() {
+        let mut anim = dummy_anim(ANIM_TYPE_VOLCANO_SIM);
+        let terrain_id = Uuid::new_v4();
+        let mut cfg = VolcanoAnimConfig::default_for(VolcanoPreset::Explosive);
+        cfg.terrain_marker_id = Some(terrain_id);
+        cfg.continuous = false;
+        cfg.pre_eruption_sec = 4.0;
+        cfg.peak_eruption_sec = 20.0;
+        cfg.fade_out_sec = 6.0;
+        write_volcano_anim_config(&mut anim, &cfg);
+
+        assert!(is_volcano_anim(&anim));
+        assert!(is_environment_anim(&anim));
+        assert_eq!(anim.marker_id, Some(terrain_id));
+        assert!((anim.duration_sec - 30.0).abs() < 1e-6);
+
+        let parsed = parse_volcano_anim_config(&anim);
+        assert_eq!(parsed.terrain_marker_id, Some(terrain_id));
+        let p_pre = parsed.evaluate_at(1.0);
+        assert!(p_pre.eruption_power < 0.55);
+        assert_eq!(p_pre.lava_progress, 0.0);
+        let p_peak = parsed.evaluate_at(10.0);
+        assert!(p_peak.eruption_power > 0.9);
+        assert!(p_peak.lava_progress > 0.0);
+        let p_fade = parsed.evaluate_at(29.5);
+        assert!(p_fade.eruption_power < 0.15);
     }
 }

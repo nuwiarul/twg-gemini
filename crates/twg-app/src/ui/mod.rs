@@ -49,6 +49,7 @@ use crate::{
         asset_preview::AssetPreviewStage,
         basic_mesh::{BasicMeshConfig, BasicMeshShape},
         benchmark::{PerformanceBenchmarkState, draw_benchmark_overlay},
+        earthquake_fx::EarthquakeFxPool,
         gizmo::{TransformGizmoState, draw_transform_gizmo},
         markers::{
             MarkerWorldBounds, execute_delete_entity, spawn_basic_mesh_marker,
@@ -64,7 +65,9 @@ use crate::{
         tactical_arrow::TacticalArrowVisualPool,
         terrain::{TerrainConfig, TerrainHeightCache},
         terrain_sculpt::TerrainSculptState,
+        tsunami_fx::TsunamiFxPool,
         video_recorder::VideoRecorderState,
+        wind_fx::WindFxPool,
     },
     state::{AppScreen, AppState, PlaybackState, PlotExit, ToolMode, UiPointerState},
 };
@@ -81,12 +84,24 @@ pub fn egui_root_system(
         ResMut<VideoRecorderState>,
         ResMut<PerformanceBenchmarkState>,
     ),
-    (overrides, marker_bounds, pointer_pool, tactical_arrow_pool, terrain_cache): (
+    (
+        overrides,
+        marker_bounds,
+        pointer_pool,
+        tactical_arrow_pool,
+        terrain_cache,
+        earthquake_pool,
+        wind_pool,
+        tsunami_pool,
+    ): (
         Res<PlaybackOverrides>,
         Res<MarkerWorldBounds>,
         Res<PointerArrowVisualPool>,
         Res<TacticalArrowVisualPool>,
         Res<TerrainHeightCache>,
+        Res<EarthquakeFxPool>,
+        Res<WindFxPool>,
+        Res<TsunamiFxPool>,
     ),
     gizmo_state: Res<TransformGizmoState>,
     (mut poly_edit, plot_line_edit, mut route_edit, mut terrain_sculpt): (
@@ -595,6 +610,23 @@ pub fn egui_root_system(
 
     overlays::draw_play_rts_overlay(ctx, center_rect, &state, &playback, &play_rts);
     overlays::draw_terrain_sculpt_hud(ctx, center_rect, &terrain_sculpt);
+    overlays::draw_earthquake_hud(ctx, center_rect, &earthquake_pool, time.elapsed_secs());
+    overlays::draw_wind_hud(
+        ctx,
+        center_rect,
+        &wind_pool,
+        !earthquake_pool.active_hud_alerts.is_empty(),
+        time.elapsed_secs(),
+    );
+    let prior_hud_slots = (!earthquake_pool.active_hud_alerts.is_empty() as usize)
+        + (!wind_pool.active_hud_alerts.is_empty() as usize);
+    overlays::draw_tsunami_hud(
+        ctx,
+        center_rect,
+        &tsunami_pool,
+        prior_hud_slots,
+        time.elapsed_secs(),
+    );
 
     if state.is_tactical_live() && playback.play_test_mode {
         overlays::draw_compass_and_telemetry_hud(
@@ -860,6 +892,12 @@ pub fn egui_root_system(
                 | ToolMode::DrawWaterPolygon
                 | ToolMode::DrawTacticalArrow
                 | ToolMode::PlaceRainZone
+                | ToolMode::PlaceEarthquake
+                | ToolMode::PlaceWindZone
+                | ToolMode::DrawTornadoPath
+                | ToolMode::DrawTsunamiSweep
+                | ToolMode::PickTsunamiObject
+                | ToolMode::PickVolcanoTerrain
         )
     {
         ctx.set_cursor_icon(egui::CursorIcon::Crosshair);

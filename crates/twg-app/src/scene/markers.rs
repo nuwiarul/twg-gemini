@@ -1848,11 +1848,16 @@ pub fn sync_markers_system(
             far_culled_count += 1;
         }
 
+        let (rot_x, rot_z) = if let Some(tilt) = overrides.marker_tilts.get(&marker.id) {
+            (tilt.rot_x, tilt.rot_z)
+        } else {
+            (marker.rot_x, marker.rot_z)
+        };
         let desired_rot = Quat::from_euler(
             EulerRot::YXZ,
             (rot_y as f32).to_radians(),
-            (marker.rot_x as f32).to_radians(),
-            (marker.rot_z as f32).to_radians(),
+            (rot_x as f32).to_radians(),
+            (rot_z as f32).to_radians(),
         );
         let desired_scale = Vec3::new(
             (marker.scale_x as f32).max(MIN_OBJECT_3D_SCALE as f32) * scale_mult,
@@ -4187,6 +4192,8 @@ pub fn selection_gizmo_system(
                 | ToolMode::PickCameraFollowMarker
                 | ToolMode::PickModelActionMarker
                 | ToolMode::PickDialogSpeaker
+                | ToolMode::PickVolcanoTerrain
+                | ToolMode::PickTsunamiObject
         );
 
     // Resolve active Animation whose bound marker(s) should be highlighted in Warm Amber/Gold
@@ -4221,6 +4228,14 @@ pub fn selection_gizmo_system(
         state
             .picking_dialog_speaker
             .and_then(|(aid, _)| state.anims.iter().find(|a| a.id == aid))
+    } else if !playback.play_test_mode && state.tool_mode == ToolMode::PickVolcanoTerrain {
+        state
+            .picking_volcano_terrain_for_anim_id
+            .and_then(|aid| state.anims.iter().find(|a| a.id == aid))
+    } else if !playback.play_test_mode && state.tool_mode == ToolMode::PickTsunamiObject {
+        state
+            .picking_tsunami_objects_for_anim_id
+            .and_then(|aid| state.anims.iter().find(|a| a.id == aid))
     } else if !playback.play_test_mode
         && let SelectedEntity::Anim(aid) = state.selected
     {
@@ -4798,6 +4813,7 @@ pub fn map_interaction_system(
                     | ToolMode::DrawGroundPolygon
                     | ToolMode::DrawWaterPolygon
                     | ToolMode::DrawTacticalArrow
+                    | ToolMode::DrawTornadoPath
                     | ToolMode::DrawRoute
                     | ToolMode::DrawTrafficLane
                     | ToolMode::DrawTrafficQueueLane
@@ -4866,6 +4882,45 @@ pub fn map_interaction_system(
                 state.picking_camera_follow_for_anim_id = None;
                 state.tool_mode = ToolMode::Select;
                 state.status_banner = Some("Pemilihan objek target Camera Follow dibatalkan.".into());
+                return;
+            }
+            if state.tool_mode == ToolMode::PickVolcanoTerrain {
+                state.picking_volcano_terrain_for_anim_id = None;
+                state.picking_volcano_create_immediately = false;
+                state.tool_mode = ToolMode::Select;
+                state.status_banner = Some("Pemilihan Terrain 3D Gunung Meletus dibatalkan.".into());
+                return;
+            }
+            if state.tool_mode == ToolMode::PlaceEarthquake {
+                state.relocating_earthquake_anim_id = None;
+                state.tool_mode = ToolMode::Select;
+                state.status_banner = Some("Penempatan titik pusat gempa dibatalkan.".into());
+                return;
+            }
+            if state.tool_mode == ToolMode::PlaceWindZone {
+                state.relocating_wind_anim_id = None;
+                state.tool_mode = ToolMode::Select;
+                state.status_banner = Some("Penempatan lokasi angin / puting beliung dibatalkan.".into());
+                return;
+            }
+            if state.tool_mode == ToolMode::DrawTornadoPath {
+                state.draft_points_lnglat.clear();
+                state.redrawing_tornado_path_anim_id = None;
+                state.tool_mode = ToolMode::Select;
+                state.status_banner = Some("Penggambaran jalur puting beliung dibatalkan.".into());
+                return;
+            }
+            if state.tool_mode == ToolMode::DrawTsunamiSweep {
+                state.draft_points_lnglat.clear();
+                state.redrawing_tsunami_anim_id = None;
+                state.tool_mode = ToolMode::Select;
+                state.status_banner = Some("Penggambaran arah Tsunami dibatalkan.".into());
+                return;
+            }
+            if state.tool_mode == ToolMode::PickTsunamiObject {
+                state.picking_tsunami_objects_for_anim_id = None;
+                state.tool_mode = ToolMode::Select;
+                state.status_banner = Some("Selesai memilih objek tersapu Tsunami.".into());
                 return;
             }
             if state.tool_mode == ToolMode::PickModelActionMarker {
@@ -5429,36 +5484,83 @@ pub fn map_interaction_system(
                     | ToolMode::PickCameraFollowMarker
                     | ToolMode::PickModelActionMarker
                     | ToolMode::PickDialogSpeaker
+                    | ToolMode::PickVolcanoTerrain
+                    | ToolMode::PickTsunamiObject
             ))
         && gizmo_state.hovered_handle.is_none()
     {
-        let picked = pick_scene_entity(
-            &state,
-            &playback,
-            &overrides,
-            &marker_bounds,
-            cursor_px,
-            hit_opt,
-            camera,
-            cam_gtf,
-            &pick,
-        );
-        if matches!(
-            state.tool_mode,
-            ToolMode::PickRouteMarker
-                | ToolMode::PickShootMarker
-                | ToolMode::PickPointerMarker
-                | ToolMode::PickSpawnHideMarker
-                | ToolMode::PickCameraFollowMarker
-                | ToolMode::PickModelActionMarker
-                | ToolMode::PickDialogSpeaker
-        ) {
-            match picked {
-                Some(SelectedEntity::Marker(mid)) => Some(SelectedEntity::Marker(mid)),
-                _ => None,
-            }
+        if state.tool_mode == ToolMode::PickVolcanoTerrain {
+            // Exact 3D heightfield raycast against all visible Terrain 3D meshes first,
+            // with fallback to marker bounds filtered strictly to Terrain 3D markers.
+            let terrain_hit = camera
+                .viewport_to_world(cam_gtf, cursor_px)
+                .ok()
+                .and_then(|ray| terrain_cache.raycast_any(ray))
+                .map(|(tid, _)| SelectedEntity::Marker(tid));
+            terrain_hit.or_else(|| {
+                match pick_scene_entity(
+                    &state,
+                    &playback,
+                    &overrides,
+                    &marker_bounds,
+                    cursor_px,
+                    hit_opt,
+                    camera,
+                    cam_gtf,
+                    &pick,
+                ) {
+                    Some(SelectedEntity::Marker(mid))
+                        if state
+                            .markers
+                            .iter()
+                            .any(|m| m.id == mid && is_terrain_marker(m)) =>
+                    {
+                        Some(SelectedEntity::Marker(mid))
+                    }
+                    _ => None,
+                }
+            })
         } else {
-            picked
+            let picked = pick_scene_entity(
+                &state,
+                &playback,
+                &overrides,
+                &marker_bounds,
+                cursor_px,
+                hit_opt,
+                camera,
+                cam_gtf,
+                &pick,
+            );
+            if matches!(
+                state.tool_mode,
+                ToolMode::PickRouteMarker
+                    | ToolMode::PickShootMarker
+                    | ToolMode::PickPointerMarker
+                    | ToolMode::PickSpawnHideMarker
+                    | ToolMode::PickCameraFollowMarker
+                    | ToolMode::PickModelActionMarker
+                    | ToolMode::PickDialogSpeaker
+                    | ToolMode::PickTsunamiObject
+            ) {
+                match picked {
+                    Some(SelectedEntity::Marker(mid)) => {
+                        if state.tool_mode == ToolMode::PickTsunamiObject
+                            && state
+                                .markers
+                                .iter()
+                                .any(|m| m.id == mid && is_terrain_marker(m))
+                        {
+                            None
+                        } else {
+                            Some(SelectedEntity::Marker(mid))
+                        }
+                    }
+                    _ => None,
+                }
+            } else {
+                picked
+            }
         }
     } else {
         None
@@ -6099,6 +6201,7 @@ pub fn map_interaction_system(
         | ToolMode::DrawGroundPolygon
         | ToolMode::DrawWaterPolygon
         | ToolMode::DrawTacticalArrow
+        | ToolMode::DrawTornadoPath
         | ToolMode::DrawRoute
         | ToolMode::DrawTrafficLane
         | ToolMode::DrawTrafficQueueLane
@@ -6334,6 +6437,178 @@ pub fn map_interaction_system(
                 crate::ui::environment_anim::create_rain_anim(&mut state, &api, Some([lng, lat]));
             }
             state.tool_mode = ToolMode::Select;
+            gizmo_state.suppress_camera_pan = true;
+        }
+        ToolMode::PlaceEarthquake => {
+            if playback.play_test_mode {
+                return;
+            }
+            let Some(hit) = hit_opt else {
+                return;
+            };
+            let (lng, lat, _) = state.geo_anchor.local_to_lng_lat_alt([hit.x, 0.0, hit.z]);
+            if let Some(anim_id) = state.relocating_earthquake_anim_id.take() {
+                if let Some(anim) = state.anims.iter_mut().find(|a| a.id == anim_id) {
+                    let mut cfg =
+                        twg_shared::environment_anim::parse_earthquake_anim_config(anim);
+                    cfg.lng = lng;
+                    cfg.lat = lat;
+                    twg_shared::environment_anim::write_earthquake_anim_config(anim, &cfg);
+                    let updated = anim.clone();
+                    state.selected = SelectedEntity::Anim(anim_id);
+                    state.anim_edit = Some(updated.clone());
+                    state.dirty_anim_ids.insert(anim_id);
+                    if !state.offline_preview
+                        && let Some(auth) = current_auth(&state)
+                    {
+                        api.send(ApiCommand::UpdateAnim {
+                            auth,
+                            id: anim_id,
+                            req: UpdateAnimRequest {
+                                marker_id: updated.marker_id,
+                                name: updated.name.clone(),
+                                anim_type: updated.anim_type,
+                                sort_order: updated.sort_order,
+                                speed: updated.speed,
+                                duration_sec: updated.duration_sec,
+                                replay: updated.replay,
+                                autoplay: updated.autoplay,
+                                geom: updated.geom,
+                                data: updated.data,
+                                allowed_user_ids: None,
+                            },
+                        });
+                    }
+                    state.status_banner = Some(format!(
+                        "Titik pusat gempa '{}' berhasil dipindahkan.",
+                        updated.name
+                    ));
+                }
+            } else {
+                crate::ui::environment_anim::create_earthquake_anim(&mut state, &api, [lng, lat]);
+            }
+            state.tool_mode = ToolMode::Select;
+            gizmo_state.suppress_camera_pan = true;
+        }
+        ToolMode::PlaceWindZone => {
+            if playback.play_test_mode {
+                return;
+            }
+            let Some(hit) = hit_opt else {
+                return;
+            };
+            let (lng, lat, _) = state.geo_anchor.local_to_lng_lat_alt([hit.x, 0.0, hit.z]);
+            if let Some(anim_id) = state.relocating_wind_anim_id.take() {
+                if let Some(anim) = state.anims.iter_mut().find(|a| a.id == anim_id) {
+                    let mut cfg = twg_shared::environment_anim::parse_wind_anim_config(anim);
+                    cfg.lng = lng;
+                    cfg.lat = lat;
+                    if cfg.mode == twg_shared::environment_anim::WindSimMode::StrongWind {
+                        cfg.coverage = twg_shared::environment_anim::WindCoverage::LocalArea;
+                    } else {
+                        cfg.tornado_motion =
+                            twg_shared::environment_anim::TornadoMotion::Stationary;
+                    }
+                    twg_shared::environment_anim::write_wind_anim_config(anim, &cfg);
+                    let updated = anim.clone();
+                    state.selected = SelectedEntity::Anim(anim_id);
+                    state.anim_edit = Some(updated.clone());
+                    state.dirty_anim_ids.insert(anim_id);
+                    if !state.offline_preview
+                        && let Some(auth) = current_auth(&state)
+                    {
+                        api.send(ApiCommand::UpdateAnim {
+                            auth,
+                            id: anim_id,
+                            req: UpdateAnimRequest {
+                                marker_id: updated.marker_id,
+                                name: updated.name.clone(),
+                                anim_type: updated.anim_type,
+                                sort_order: updated.sort_order,
+                                speed: updated.speed,
+                                duration_sec: updated.duration_sec,
+                                replay: updated.replay,
+                                autoplay: updated.autoplay,
+                                geom: updated.geom,
+                                data: updated.data,
+                                allowed_user_ids: None,
+                            },
+                        });
+                    }
+                    state.status_banner = Some(format!(
+                        "Lokasi '{}' berhasil dipindahkan.",
+                        updated.name
+                    ));
+                }
+            } else {
+                crate::ui::environment_anim::create_wind_anim(&mut state, &api, Some([lng, lat]), None);
+            }
+            state.tool_mode = ToolMode::Select;
+            gizmo_state.suppress_camera_pan = true;
+        }
+        ToolMode::DrawTsunamiSweep => {
+            if playback.play_test_mode {
+                return;
+            }
+            let Some(hit) = hit_opt else {
+                return;
+            };
+            let (lng, lat, _) = state.geo_anchor.local_to_lng_lat_alt([hit.x, 0.0, hit.z]);
+            if state.draft_points_lnglat.is_empty() {
+                state.draft_points_lnglat.push([lng, lat]);
+                state.status_banner = Some(
+                    "Titik #1 (Laut) ditetapkan — klik Titik #2 (Jangkauan Terjauh di Daratan) untuk menyelesaikan Tsunami (Esc batal)."
+                        .into(),
+                );
+            } else {
+                let p_sea = state.draft_points_lnglat[0];
+                let p_inland = [lng, lat];
+                state.draft_points_lnglat.clear();
+                if let Some(anim_id) = state.redrawing_tsunami_anim_id.take() {
+                    if let Some(anim) = state.anims.iter_mut().find(|a| a.id == anim_id) {
+                        anim.geom = vec![
+                            [p_sea[0], p_sea[1], 0.0],
+                            [p_inland[0], p_inland[1], 0.0],
+                        ];
+                        let cfg = twg_shared::environment_anim::parse_tsunami_anim_config(anim);
+                        twg_shared::environment_anim::write_tsunami_anim_config(anim, &cfg);
+                        let updated = anim.clone();
+                        state.selected = SelectedEntity::Anim(anim_id);
+                        state.anim_edit = Some(updated.clone());
+                        state.dirty_anim_ids.insert(anim_id);
+                        if !state.offline_preview
+                            && let Some(auth) = current_auth(&state)
+                        {
+                            api.send(ApiCommand::UpdateAnim {
+                                auth,
+                                id: anim_id,
+                                req: UpdateAnimRequest {
+                                    marker_id: updated.marker_id,
+                                    name: updated.name.clone(),
+                                    anim_type: updated.anim_type,
+                                    sort_order: updated.sort_order,
+                                    speed: updated.speed,
+                                    duration_sec: updated.duration_sec,
+                                    replay: updated.replay,
+                                    autoplay: updated.autoplay,
+                                    geom: updated.geom,
+                                    data: updated.data,
+                                    allowed_user_ids: None,
+                                },
+                            });
+                        }
+                        state.status_banner = Some(format!(
+                            "Arah sapuan Tsunami '{}' diperbarui.",
+                            updated.name
+                        ));
+                    }
+                } else {
+                    crate::ui::environment_anim::create_tsunami_anim(
+                        &mut state, &api, p_sea, p_inland,
+                    );
+                }
+                state.tool_mode = ToolMode::Select;
+            }
             gizmo_state.suppress_camera_pan = true;
         }
         ToolMode::PlaceText => {
@@ -6871,6 +7146,208 @@ pub fn map_interaction_system(
                 gizmo_state.suppress_camera_pan = true;
             }
         }
+        ToolMode::PickVolcanoTerrain => {
+            if playback.play_test_mode {
+                return;
+            }
+            let picked_terrain = match gizmo_state.hovered_entity {
+                Some(SelectedEntity::Marker(mid)) => state
+                    .markers
+                    .iter()
+                    .find(|m| m.id == mid && is_terrain_marker(m))
+                    .map(|m| (m.id, m.name.clone())),
+                _ => None,
+            };
+            if let Some((terrain_id, terrain_name)) = picked_terrain {
+                if let Some(anim_id) = state.picking_volcano_terrain_for_anim_id.take() {
+                    if let Some(anim) = state.anims.iter_mut().find(|a| a.id == anim_id) {
+                        let mut cfg =
+                            twg_shared::environment_anim::parse_volcano_anim_config(anim);
+                        cfg.terrain_marker_id = Some(terrain_id);
+                        twg_shared::environment_anim::write_volcano_anim_config(anim, &cfg);
+                        let updated = anim.clone();
+                        state.selected = SelectedEntity::Anim(anim_id);
+                        state.anim_edit = Some(updated.clone());
+                        state.marker_edit = None;
+                        state.building_edit = None;
+                        state.line_edit = None;
+                        state.text_edit = None;
+                        state.dirty_anim_ids.insert(anim_id);
+                        if !state.offline_preview
+                            && let Some(auth) = current_auth(&state)
+                        {
+                            api.send(ApiCommand::UpdateAnim {
+                                auth,
+                                id: anim_id,
+                                req: UpdateAnimRequest {
+                                    marker_id: updated.marker_id,
+                                    name: updated.name.clone(),
+                                    anim_type: updated.anim_type,
+                                    sort_order: updated.sort_order,
+                                    speed: updated.speed,
+                                    duration_sec: updated.duration_sec,
+                                    replay: updated.replay,
+                                    autoplay: updated.autoplay,
+                                    geom: updated.geom,
+                                    data: updated.data,
+                                    allowed_user_ids: None,
+                                },
+                            });
+                        }
+                        state.status_banner = Some(format!(
+                            "Gunung Meletus '{}' sekarang terhubung ke Terrain '{terrain_name}'.",
+                            updated.name
+                        ));
+                    }
+                } else if state.picking_volcano_create_immediately {
+                    state.new_volcano_terrain_id = Some(terrain_id);
+                    crate::ui::environment_anim::create_volcano_anim(
+                        &mut state,
+                        &api,
+                        terrain_id,
+                    );
+                } else {
+                    state.new_volcano_terrain_id = Some(terrain_id);
+                    state.status_banner = Some(format!(
+                        "Terrain 3D '{terrain_name}' dipilih — klik '+ Buat Animasi Gunung Meletus' di panel kiri!"
+                    ));
+                }
+                state.picking_volcano_create_immediately = false;
+                state.tool_mode = ToolMode::Select;
+                gizmo_state.suppress_camera_pan = true;
+            } else {
+                state.status_banner = Some(
+                    "Objek yang diklik bukan Terrain 3D — klik langsung pada objek Terrain 3D di peta (Esc batal)."
+                        .into(),
+                );
+            }
+        }
+        ToolMode::PickTsunamiObject => {
+            if playback.play_test_mode {
+                return;
+            }
+            let Some(anim_id) = state.picking_tsunami_objects_for_anim_id else {
+                state.tool_mode = ToolMode::Select;
+                return;
+            };
+            if let Some(SelectedEntity::Marker(marker_id)) = gizmo_state.hovered_entity
+                && let Some(marker) = state.markers.iter().find(|m| m.id == marker_id).cloned()
+            {
+                if is_terrain_marker(&marker) {
+                    state.status_banner = Some(
+                        "Terrain 3D tidak dapat dihanyutkan — pilih objek 3D lain di dalam koridor Tsunami."
+                            .into(),
+                    );
+                    return;
+                }
+                let Some(anim_snapshot) = state.anims.iter().find(|a| a.id == anim_id).cloned()
+                else {
+                    state.picking_tsunami_objects_for_anim_id = None;
+                    state.tool_mode = ToolMode::Select;
+                    return;
+                };
+                let mut cfg =
+                    twg_shared::environment_anim::parse_tsunami_anim_config(&anim_snapshot);
+                if let Some(pos) = cfg
+                    .swept_objects
+                    .iter()
+                    .position(|o| o.marker_id == marker_id)
+                {
+                    cfg.swept_objects.remove(pos);
+                    if state.tsunami_pose_preview == Some((anim_id, marker_id)) {
+                        state.tsunami_pose_preview = None;
+                    }
+                    if let Some(anim) = state.anims.iter_mut().find(|a| a.id == anim_id) {
+                        twg_shared::environment_anim::write_tsunami_anim_config(anim, &cfg);
+                        let updated = anim.clone();
+                        state.selected = SelectedEntity::Anim(anim_id);
+                        state.anim_edit = Some(updated.clone());
+                        state.dirty_anim_ids.insert(anim_id);
+                        if !state.offline_preview
+                            && let Some(auth) = current_auth(&state)
+                        {
+                            api.send(ApiCommand::UpdateAnim {
+                                auth,
+                                id: anim_id,
+                                req: UpdateAnimRequest {
+                                    marker_id: updated.marker_id,
+                                    name: updated.name.clone(),
+                                    anim_type: updated.anim_type,
+                                    sort_order: updated.sort_order,
+                                    speed: updated.speed,
+                                    duration_sec: updated.duration_sec,
+                                    replay: updated.replay,
+                                    autoplay: updated.autoplay,
+                                    geom: updated.geom,
+                                    data: updated.data,
+                                    allowed_user_ids: None,
+                                },
+                            });
+                        }
+                    }
+                    state.status_banner = Some(format!(
+                        "'{}' dihapus dari daftar objek tersapu Tsunami (klik objek lain atau Esc selesai).",
+                        marker.name
+                    ));
+                } else if !crate::scene::tsunami_fx::is_marker_inside_tsunami_corridor(
+                    &state,
+                    &anim_snapshot,
+                    &cfg,
+                    &marker,
+                ) {
+                    state.status_banner = Some(format!(
+                        "'{}' berada di LUAR koridor sapuan Tsunami — pilih objek di dalam area sapuan atau perlebar gelombang.",
+                        marker.name
+                    ));
+                } else {
+                    let pose = crate::scene::tsunami_fx::default_pose_for_marker(&marker);
+                    cfg.swept_objects
+                        .push(twg_shared::environment_anim::TsunamiSweptObject::new(
+                            marker_id, pose,
+                        ));
+                    if let Some(anim) = state.anims.iter_mut().find(|a| a.id == anim_id) {
+                        twg_shared::environment_anim::write_tsunami_anim_config(anim, &cfg);
+                        let updated = anim.clone();
+                        state.selected = SelectedEntity::Anim(anim_id);
+                        state.anim_edit = Some(updated.clone());
+                        state.dirty_anim_ids.insert(anim_id);
+                        if !state.offline_preview
+                            && let Some(auth) = current_auth(&state)
+                        {
+                            api.send(ApiCommand::UpdateAnim {
+                                auth,
+                                id: anim_id,
+                                req: UpdateAnimRequest {
+                                    marker_id: updated.marker_id,
+                                    name: updated.name.clone(),
+                                    anim_type: updated.anim_type,
+                                    sort_order: updated.sort_order,
+                                    speed: updated.speed,
+                                    duration_sec: updated.duration_sec,
+                                    replay: updated.replay,
+                                    autoplay: updated.autoplay,
+                                    geom: updated.geom,
+                                    data: updated.data,
+                                    allowed_user_ids: None,
+                                },
+                            });
+                        }
+                    }
+                    state.tsunami_pose_preview = Some((anim_id, marker_id));
+                    state.status_banner = Some(format!(
+                        "'{}' ditambahkan ({}) — preview gaya aktif! Klik objek lain atau Esc selesai.",
+                        marker.name,
+                        pose.label()
+                    ));
+                }
+                gizmo_state.suppress_camera_pan = true;
+            } else {
+                state.status_banner = Some(
+                    "Klik langsung pada objek 3D di dalam koridor sapuan Tsunami (Esc selesai)."
+                        .into(),
+                );
+            }
+        }
         ToolMode::PickModelActionMarker => {
             if playback.play_test_mode {
                 return;
@@ -7296,6 +7773,61 @@ pub fn finish_active_draft(state: &mut AppState, api: &ApiClientBridge) {
                         allowed_user_ids: Vec::new(),
                     },
                 });
+            }
+            state.tool_mode = ToolMode::Select;
+        }
+        ToolMode::DrawTornadoPath => {
+            if pts.len() < 2 {
+                state.status_banner =
+                    Some("Jalur puting beliung butuh minimal 2 titik di peta.".into());
+                return;
+            }
+            let geom: Vec<[f64; 3]> = pts.iter().map(|p| [p[0], p[1], 0.0]).collect();
+            if let Some(anim_id) = state.redrawing_tornado_path_anim_id.take() {
+                if let Some(anim) = state.anims.iter_mut().find(|a| a.id == anim_id) {
+                    let mut cfg = twg_shared::environment_anim::parse_wind_anim_config(anim);
+                    cfg.mode = twg_shared::environment_anim::WindSimMode::Tornado;
+                    cfg.tornado_motion =
+                        twg_shared::environment_anim::TornadoMotion::FollowPath;
+                    if let Some(first) = geom.first() {
+                        cfg.lng = first[0];
+                        cfg.lat = first[1];
+                    }
+                    anim.geom = geom;
+                    twg_shared::environment_anim::write_wind_anim_config(anim, &cfg);
+                    let updated = anim.clone();
+                    state.selected = SelectedEntity::Anim(anim_id);
+                    state.anim_edit = Some(updated.clone());
+                    state.dirty_anim_ids.insert(anim_id);
+                    if !state.offline_preview
+                        && let Some(auth) = current_auth(state)
+                    {
+                        api.send(ApiCommand::UpdateAnim {
+                            auth,
+                            id: anim_id,
+                            req: UpdateAnimRequest {
+                                marker_id: updated.marker_id,
+                                name: updated.name.clone(),
+                                anim_type: updated.anim_type,
+                                sort_order: updated.sort_order,
+                                speed: updated.speed,
+                                duration_sec: updated.duration_sec,
+                                replay: updated.replay,
+                                autoplay: updated.autoplay,
+                                geom: updated.geom,
+                                data: updated.data,
+                                allowed_user_ids: None,
+                            },
+                        });
+                    }
+                    state.status_banner = Some(format!(
+                        "Jalur puting beliung '{}' diperbarui ({} titik).",
+                        updated.name,
+                        pts.len()
+                    ));
+                }
+            } else {
+                crate::ui::environment_anim::create_wind_anim(state, api, None, Some(geom));
             }
             state.tool_mode = ToolMode::Select;
         }

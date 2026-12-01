@@ -37,6 +37,11 @@ pub struct TacticalCamera {
     /// True on any frame where local mouse/trackpad/keyboard input moved the camera.
     /// Used by `camera_anim_system` for automatic manual interruption.
     pub user_interrupted_this_frame: bool,
+
+    /// Transient non-destructive camera shake (camera-local right/up/fwd meters) & roll (rad).
+    /// Driven by active Earthquake simulations without modifying target/pitch/bearing.
+    pub shake_offset_local: Vec3,
+    pub shake_roll_rad: f32,
 }
 
 impl Default for TacticalCamera {
@@ -53,6 +58,8 @@ impl Default for TacticalCamera {
             smooth_pitch: 48.0,
             smooth_bearing: 0.0,
             user_interrupted_this_frame: false,
+            shake_offset_local: Vec3::ZERO,
+            shake_roll_rad: 0.0,
         }
     }
 }
@@ -96,6 +103,18 @@ impl TacticalCamera {
         let target3 = Vec3::new(self.smooth_target.x, self.smooth_alt_m, self.smooth_target.y);
         tf.translation = target3 + dir * self.smooth_distance;
         tf.look_at(target3, up);
+
+        if self.shake_offset_local.length_squared() > 1e-8 || self.shake_roll_rad.abs() > 1e-6 {
+            let right = tf.right().as_vec3();
+            let cam_up = tf.up().as_vec3();
+            let fwd = tf.forward().as_vec3();
+            tf.translation += right * self.shake_offset_local.x
+                + cam_up * self.shake_offset_local.y
+                + fwd * self.shake_offset_local.z;
+            if self.shake_roll_rad.abs() > 1e-6 {
+                tf.rotate_local_z(self.shake_roll_rad);
+            }
+        }
     }
 }
 

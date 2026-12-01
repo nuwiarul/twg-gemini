@@ -1219,6 +1219,81 @@ fn draw_tool_settings(ui: &mut egui::Ui, state: &mut AppState, api: &ApiClientBr
                 }
             });
         }
+        ToolMode::PickVolcanoTerrain => {
+            let rebinding_anim = state
+                .picking_volcano_terrain_for_anim_id
+                .and_then(|aid| state.anims.iter().find(|a| a.id == aid))
+                .cloned();
+            let title = if rebinding_anim.is_some() {
+                "Ganti Terrain 3D Gunung Meletus"
+            } else {
+                "Pilih Terrain 3D untuk Gunung Meletus"
+            };
+            inspector_card(ui, title, true, |ui| {
+                if let Some(ra) = rebinding_anim {
+                    ui.label(
+                        egui::RichText::new(format!("Animasi: {}", ra.name))
+                            .size(12.0)
+                            .strong()
+                            .color(egui::Color32::from_rgb(251, 146, 60)),
+                    );
+                } else {
+                    ui.label("Nama Animasi Gunung Meletus:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.new_volcano_name)
+                            .desired_width(f32::INFINITY),
+                    );
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Klik langsung pada objek Terrain 3D di peta untuk menautkan simulasi gunung meletus.",
+                    )
+                    .size(10.5)
+                    .color(egui::Color32::from_rgb(203, 213, 225)),
+                );
+                ui.add_space(6.0);
+                if ui.small_button("Batal (Esc)").clicked() {
+                    state.picking_volcano_terrain_for_anim_id = None;
+                    state.picking_volcano_create_immediately = false;
+                    state.tool_mode = ToolMode::Select;
+                }
+            });
+        }
+        ToolMode::PickTsunamiObject => {
+            let target_anim = state
+                .picking_tsunami_objects_for_anim_id
+                .and_then(|aid| state.anims.iter().find(|a| a.id == aid))
+                .cloned();
+            inspector_card(ui, "Pilih Objek 3D Tersapu Tsunami", true, |ui| {
+                if let Some(ta) = &target_anim {
+                    let cfg = twg_shared::environment_anim::parse_tsunami_anim_config(ta);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Animasi: {}  ({} objek dipilih)",
+                            ta.name,
+                            cfg.swept_objects.len()
+                        ))
+                        .size(11.5)
+                        .strong()
+                        .color(egui::Color32::from_rgb(34, 211, 238)),
+                    );
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Klik objek 3D di dalam koridor sapuan Tsunami untuk menambahkan / melepasnya. Objek di luar koridor otomatis ditolak.",
+                    )
+                    .size(10.5)
+                    .color(egui::Color32::from_rgb(203, 213, 225)),
+                );
+                ui.add_space(6.0);
+                if ui.small_button("Selesai Pilih (Esc)").clicked() {
+                    state.picking_tsunami_objects_for_anim_id = None;
+                    state.tool_mode = ToolMode::Select;
+                }
+            });
+        }
         ToolMode::PickPointerMarker => {
             let rebinding_anim = state
                 .picking_pointer_for_anim_id
@@ -3461,6 +3536,15 @@ fn draw_editor_preview_card(
         "Gambar area poligon air (minimal 3 titik) di peta terlebih dahulu".into()
     } else if twg_shared::environment_anim::is_rain_anim(a) {
         "Tentukan lokasi zona hujan lokal di peta terlebih dahulu".into()
+    } else if twg_shared::environment_anim::is_volcano_anim(a) {
+        "Pilih objek Terrain 3D target (via dropdown atau Pilih di Peta) terlebih dahulu".into()
+    } else if twg_shared::environment_anim::is_earthquake_anim(a) {
+        "Tentukan titik pusat gempa (episentrum) di peta terlebih dahulu".into()
+    } else if twg_shared::environment_anim::is_wind_anim(a) {
+        "Tentukan lokasi atau gambar jalur lintasan angin / puting beliung di peta terlebih dahulu"
+            .into()
+    } else if twg_shared::environment_anim::is_tsunami_anim(a) {
+        "Gambar 2 titik arah sapuan Tsunami (Laut -> Darat) di peta terlebih dahulu".into()
     } else if twg_shared::model_action_anim::is_model_action_anim(a) {
         "Pilih 1 Objek 3D (model Animasi) & klip aksi tambahan di Inspector terlebih dahulu".into()
     } else if twg_shared::dialog_anim::is_dialog_anim(a) {
@@ -4148,7 +4232,7 @@ fn draw_anim_inspector(
         super::camera_anim::draw_inspector(ui, state, tcam, &mut a, editable);
     } else if twg_shared::environment_anim::is_environment_anim(&a) {
         draw_editor_preview_card(ui, state, playback, route_edit, &a);
-        super::environment_anim::draw_inspector(ui, state, &mut a, editable);
+        super::environment_anim::draw_inspector(ui, state, tcam, &mut a, editable);
     } else if twg_shared::model_action_anim::is_model_action_anim(&a) {
         draw_editor_preview_card(ui, state, playback, route_edit, &a);
         super::model_action_anim::draw_inspector(ui, state, &mut a, editable);
@@ -5754,6 +5838,14 @@ fn draw_anim_inspector(
             "Gambar area poligon air (minimal 3 titik) di peta terlebih dahulu"
         } else if twg_shared::environment_anim::is_rain_anim(&a) {
             "Tentukan lokasi zona hujan lokal di peta terlebih dahulu"
+        } else if twg_shared::environment_anim::is_volcano_anim(&a) {
+            "Pilih objek Terrain 3D target (via dropdown atau Pilih di Peta) terlebih dahulu"
+        } else if twg_shared::environment_anim::is_earthquake_anim(&a) {
+            "Tentukan titik pusat gempa (episentrum) di peta terlebih dahulu"
+        } else if twg_shared::environment_anim::is_wind_anim(&a) {
+            "Tentukan lokasi atau gambar jalur lintasan angin / puting beliung di peta terlebih dahulu"
+        } else if twg_shared::environment_anim::is_tsunami_anim(&a) {
+            "Gambar 2 titik arah sapuan Tsunami (Laut -> Darat) di peta terlebih dahulu"
         } else if is_particle_anim(&a) {
             "Tentukan posisi partikel di peta terlebih dahulu"
         } else if is_traffic_flow_or_signal(&a) {
@@ -9516,6 +9608,22 @@ fn short_anim_badge_for_picker(a: &twg_shared::models::Anim) -> &'static str {
             .short_tag()
     } else if twg_shared::environment_anim::is_rain_anim(a) {
         twg_shared::environment_anim::parse_rain_anim_config(a)
+            .preset
+            .short_tag()
+    } else if twg_shared::environment_anim::is_volcano_anim(a) {
+        twg_shared::environment_anim::parse_volcano_anim_config(a)
+            .preset
+            .short_tag()
+    } else if twg_shared::environment_anim::is_earthquake_anim(a) {
+        twg_shared::environment_anim::parse_earthquake_anim_config(a)
+            .preset
+            .short_tag()
+    } else if twg_shared::environment_anim::is_wind_anim(a) {
+        twg_shared::environment_anim::parse_wind_anim_config(a)
+            .preset
+            .short_tag()
+    } else if twg_shared::environment_anim::is_tsunami_anim(a) {
+        twg_shared::environment_anim::parse_tsunami_anim_config(a)
             .preset
             .short_tag()
     } else if is_traffic_signal_anim(a) {

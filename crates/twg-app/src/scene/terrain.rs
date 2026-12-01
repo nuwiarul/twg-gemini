@@ -971,6 +971,38 @@ impl CachedTerrainEntry {
         Some(hx0 + (hx1 - hx0) * tz)
     }
 
+    /// Finds the highest summit vertex `(lx, ly, lz)` in terrain-local space.
+    /// Useful for auto-detecting a volcano crater position on any Terrain 3D preset or sculpted peak.
+    pub fn find_peak_local(&self) -> (f32, f32, f32) {
+        let side = self.res + 1;
+        if self.heights.len() != side * side || self.res == 0 {
+            return (0.0, 0.0, 0.0);
+        }
+        let half_w = self.width_m * 0.5;
+        let half_d = self.depth_m * 0.5;
+        let mut best_y = f32::NEG_INFINITY;
+        let mut best_x = 0.0_f32;
+        let mut best_z = 0.0_f32;
+        for iz in 0..side {
+            let v = iz as f32 / self.res as f32;
+            let lz = -half_d + v * self.depth_m;
+            for ix in 0..side {
+                let h = self.heights[iz * side + ix];
+                if h > best_y {
+                    best_y = h;
+                    let u = ix as f32 / self.res as f32;
+                    best_x = -half_w + u * self.width_m;
+                    best_z = lz;
+                }
+            }
+        }
+        if !best_y.is_finite() {
+            (0.0, 0.0, 0.0)
+        } else {
+            (best_x, best_y, best_z)
+        }
+    }
+
     /// Intersects a world-space ray with this terrain's exact bilinear heightfield.
     /// Returns `(t, hit_world_pos)` of the closest surface hit.
     pub fn raycast(&self, ray: Ray3d) -> Option<(f32, Vec3)> {

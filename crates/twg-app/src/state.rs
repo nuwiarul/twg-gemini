@@ -1140,6 +1140,12 @@ pub enum ToolMode {
     DrawWaterPolygon,
     DrawTacticalArrow,
     PlaceRainZone,
+    PlaceEarthquake,
+    PlaceWindZone,
+    DrawTornadoPath,
+    DrawTsunamiSweep,
+    PickTsunamiObject,
+    PickVolcanoTerrain,
     PickRouteMarker,
     PickShootMarker,
     PickPointerMarker,
@@ -1172,6 +1178,12 @@ impl ToolMode {
             Self::DrawWaterPolygon => "Gambar Area Air",
             Self::DrawTacticalArrow => "Gambar Panah Taktis",
             Self::PlaceRainZone => "Zona Hujan Lokal",
+            Self::PlaceEarthquake => "Titik Pusat Gempa",
+            Self::PlaceWindZone => "Lokasi Angin / Puting Beliung",
+            Self::DrawTornadoPath => "Gambar Jalur Puting Beliung",
+            Self::DrawTsunamiSweep => "Gambar Arah Tsunami (2 Titik)",
+            Self::PickTsunamiObject => "Pilih Objek Tersapu Tsunami",
+            Self::PickVolcanoTerrain => "Pilih Terrain Gunung",
             Self::PickRouteMarker => "Pilih Unit",
             Self::PickShootMarker => "Pilih Unit Shoot",
             Self::PickPointerMarker => "Pilih Target Panah",
@@ -1317,7 +1329,8 @@ impl AnimCategory {
         match anim_type {
             "play_sound" | "billboard" => Self::Audio,
             "camera_static" | "camera_follow" => Self::Camera,
-            "water_sim" | "rain_sim" => Self::Environment,
+            "water_sim" | "rain_sim" | "volcano_sim" | "earthquake_sim" | "wind_sim"
+            | "tsunami_sim" => Self::Environment,
             "model_action" | "dialog" | "tactical_arrow" | "hud_banner" => Self::Other,
             "route" | "single_route" | "route_multi" | "convoy_route" => Self::Route,
             s if s == "traffic_flow" || s.starts_with("traffic_") => Self::Route,
@@ -1744,6 +1757,17 @@ impl PlaybackState {
                 a.geom.len() >= 3
             } else if twg_shared::environment_anim::is_rain_anim(a) {
                 twg_shared::environment_anim::parse_rain_anim_config(a).has_playable_setup(a)
+            } else if twg_shared::environment_anim::is_volcano_anim(a) {
+                twg_shared::environment_anim::parse_volcano_anim_config(a)
+                    .terrain_marker_id
+                    .is_some()
+            } else if twg_shared::environment_anim::is_earthquake_anim(a) {
+                twg_shared::environment_anim::parse_earthquake_anim_config(a)
+                    .has_playable_setup(a)
+            } else if twg_shared::environment_anim::is_wind_anim(a) {
+                twg_shared::environment_anim::parse_wind_anim_config(a).has_playable_setup(a)
+            } else if twg_shared::environment_anim::is_tsunami_anim(a) {
+                twg_shared::environment_anim::parse_tsunami_anim_config(a).has_playable_setup(a)
             } else if twg_shared::particle_anim::is_particle_anim(a) {
                 !a.geom.is_empty()
             } else if twg_shared::traffic_anim::is_traffic_flow_or_signal(a) {
@@ -2067,6 +2091,26 @@ pub struct AppState {
     pub new_rain_coverage: twg_shared::environment_anim::RainCoverage,
     pub new_rain_name: String,
     pub relocating_rain_anim_id: Option<Uuid>,
+    pub new_volcano_preset: twg_shared::environment_anim::VolcanoPreset,
+    pub new_volcano_name: String,
+    pub new_volcano_terrain_id: Option<Uuid>,
+    pub picking_volcano_terrain_for_anim_id: Option<Uuid>,
+    pub picking_volcano_create_immediately: bool,
+    pub new_earthquake_preset: twg_shared::environment_anim::EarthquakePreset,
+    pub new_earthquake_name: String,
+    pub relocating_earthquake_anim_id: Option<Uuid>,
+    pub new_wind_preset: twg_shared::environment_anim::WindPreset,
+    pub new_wind_coverage: twg_shared::environment_anim::WindCoverage,
+    pub new_tornado_motion: twg_shared::environment_anim::TornadoMotion,
+    pub new_wind_name: String,
+    pub relocating_wind_anim_id: Option<Uuid>,
+    pub redrawing_tornado_path_anim_id: Option<Uuid>,
+    pub new_tsunami_preset: twg_shared::environment_anim::TsunamiPreset,
+    pub new_tsunami_name: String,
+    pub redrawing_tsunami_anim_id: Option<Uuid>,
+    pub picking_tsunami_objects_for_anim_id: Option<Uuid>,
+    /// Live Plot-Editor pose preview `(tsunami_anim_id, marker_id)` when adjusting rotation style.
+    pub tsunami_pose_preview: Option<(Uuid, Uuid)>,
     pub environment_status: HashMap<Uuid, String>,
     pub new_shoot_kind: twg_shared::shoot_anim::ShootAnimKind,
     pub new_shoot_name: String,
@@ -2344,6 +2388,25 @@ impl AppState {
             new_rain_coverage: twg_shared::environment_anim::RainCoverage::Global,
             new_rain_name: "Hujan Sedang 1".to_string(),
             relocating_rain_anim_id: None,
+            new_volcano_preset: twg_shared::environment_anim::VolcanoPreset::Explosive,
+            new_volcano_name: "Gunung Meletus 1".to_string(),
+            new_volcano_terrain_id: None,
+            picking_volcano_terrain_for_anim_id: None,
+            picking_volcano_create_immediately: false,
+            new_earthquake_preset: twg_shared::environment_anim::EarthquakePreset::Strong,
+            new_earthquake_name: "Gempa Kuat 1".to_string(),
+            relocating_earthquake_anim_id: None,
+            new_wind_preset: twg_shared::environment_anim::WindPreset::Whirlwind,
+            new_wind_coverage: twg_shared::environment_anim::WindCoverage::Global,
+            new_tornado_motion: twg_shared::environment_anim::TornadoMotion::Stationary,
+            new_wind_name: "Puting Beliung 1".to_string(),
+            relocating_wind_anim_id: None,
+            redrawing_tornado_path_anim_id: None,
+            new_tsunami_preset: twg_shared::environment_anim::TsunamiPreset::Major,
+            new_tsunami_name: "Tsunami Besar 1".to_string(),
+            redrawing_tsunami_anim_id: None,
+            picking_tsunami_objects_for_anim_id: None,
+            tsunami_pose_preview: None,
             environment_status: HashMap::new(),
             drawing_traffic_queue_target: None,
             drawing_traffic_queue_is_gridlock: false,

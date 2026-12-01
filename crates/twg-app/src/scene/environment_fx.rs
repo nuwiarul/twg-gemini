@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::{
     map::camera::TacticalCamera,
-    scene::skybox::PrimarySunLight,
+    scene::{skybox::PrimarySunLight, volcano_fx::VolcanoFxPool, wind_fx::WindFxPool},
     state::{AnimRunStatus, AppState, PlaybackState, SelectedEntity, SkyboxPreset},
 };
 
@@ -726,6 +726,7 @@ pub fn environment_fx_visual_system(
     mut state: ResMut<AppState>,
     playback: Res<PlaybackState>,
     mut pool: ResMut<EnvironmentFxPool>,
+    (volcano_pool, wind_pool): (Res<VolcanoFxPool>, Res<WindFxPool>),
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     cam_q: Query<(&TacticalCamera, &GlobalTransform)>,
@@ -1200,10 +1201,14 @@ pub fn environment_fx_visual_system(
         }
     }
 
-    // Apply atmospheric overcast dimming & lightning flash cleanly onto PrimarySunLight
+    // Apply atmospheric overcast/volcanic/storm dimming & lightning flash cleanly onto PrimarySunLight
     if let (Some(base_lux), Ok(mut sun)) = (pool.base_sun_lux, sun_q.single_mut()) {
-        let dim_mult = (1.0 - max_overcast * 0.56).clamp(0.32, 1.0);
-        let flash_boost = max_lightning_flash * base_lux * 1.35;
+        let combined_dim = max_overcast.max(volcano_pool.max_dim).max(wind_pool.max_dim);
+        let combined_flash = max_lightning_flash
+            .max(volcano_pool.max_flash)
+            .max(wind_pool.max_flash);
+        let dim_mult = (1.0 - combined_dim * 0.56).clamp(0.28, 1.0);
+        let flash_boost = combined_flash * base_lux * 1.35;
         let target_lux = base_lux * dim_mult + flash_boost;
         sun.illuminance += (target_lux - sun.illuminance) * (time.delta_secs() * 14.0).clamp(0.0, 1.0);
     }

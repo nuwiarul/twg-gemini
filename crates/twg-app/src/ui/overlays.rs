@@ -427,6 +427,40 @@ pub fn draw_projected_labels(
                 "Mode Zona Hujan Lokal ({}): Klik lokasi pusat hujan di peta — Esc batal",
                 state.new_rain_name
             ),
+            ToolMode::PlaceEarthquake => format!(
+                "Mode Pusat Gempa ({}): Klik lokasi episentrum di peta — Esc batal",
+                state.new_earthquake_name
+            ),
+            ToolMode::PlaceWindZone => format!(
+                "Mode Angin / Puting Beliung ({}): Klik lokasi pusat di peta — Esc batal",
+                state.new_wind_name
+            ),
+            ToolMode::DrawTornadoPath => format!(
+                "Mode Jalur Puting Beliung ({}): Klik minimal 2 titik ({} titik) — Enter selesai, Backspace undo, Esc batal",
+                state.new_wind_name,
+                state.draft_points_lnglat.len()
+            ),
+            ToolMode::DrawTsunamiSweep => {
+                if state.draft_points_lnglat.is_empty() {
+                    format!(
+                        "Mode Tsunami ({}): Klik Titik #1 (Posisi Laut) di peta — Esc batal",
+                        state.new_tsunami_name
+                    )
+                } else {
+                    format!(
+                        "Mode Tsunami ({}): Klik Titik #2 (Jangkauan Terjauh Daratan) di peta — Esc batal",
+                        state.new_tsunami_name
+                    )
+                }
+            }
+            ToolMode::PickVolcanoTerrain => {
+                "Mode Pilih Terrain 3D (Gunung Meletus): Klik langsung objek Terrain 3D di peta - Esc batal"
+                    .to_string()
+            }
+            ToolMode::PickTsunamiObject => {
+                "Mode Pilih Objek Tersapu Tsunami: Klik objek 3D di dalam koridor sapuan untuk tambah/lepas - Esc selesai"
+                    .to_string()
+            }
             ToolMode::DrawTrafficQueueLane => format!(
                 "Gambar {} ({} titik) — Min 2 titik, Enter selesai, Backspace undo, Esc batal",
                 match state.drawing_traffic_queue_target {
@@ -1686,4 +1720,307 @@ pub fn draw_hud_banners(
             }
         }
     }
+}
+
+/// Renders a sleek BMKG-style live seismic alert HUD badge at top-center of the map viewport
+/// whenever an Earthquake animation with `hud_alert_enabled` is playing.
+pub fn draw_earthquake_hud(
+    ctx: &egui::Context,
+    center_rect: egui::Rect,
+    earthquake_pool: &crate::scene::earthquake_fx::EarthquakeFxPool,
+    wall_t: f32,
+) {
+    if earthquake_pool.active_hud_alerts.is_empty() {
+        return;
+    }
+    let pulse = 0.5 + 0.5 * (wall_t * 7.0).sin();
+    let area_y = center_rect.top() + 14.0;
+
+    egui::Area::new(egui::Id::new("earthquake_seismic_hud"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(center_rect.center().x - 190.0, area_y))
+        .interactable(false)
+        .show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                for alert in &earthquake_pool.active_hud_alerts {
+                    let border_col = if alert.is_aftershock {
+                        egui::Color32::from_rgb(245, 158, 11)
+                    } else {
+                        let r = (210.0 + 45.0 * pulse) as u8;
+                        let g = (42.0 + 36.0 * pulse) as u8;
+                        egui::Color32::from_rgb(r, g, 42)
+                    };
+                    let badge_txt = if alert.is_aftershock {
+                        "GEMPA SUSULAN"
+                    } else {
+                        "PERINGATAN GEMPA BUMI"
+                    };
+                    egui::Frame::new()
+                        .fill(egui::Color32::from_rgba_unmultiplied(36, 12, 16, 232))
+                        .stroke(egui::Stroke::new(1.6, border_col))
+                        .corner_radius(8.0)
+                        .inner_margin(egui::Margin::symmetric(14, 7))
+                        .show(ui, |ui| {
+                            ui.set_min_width(340.0);
+                            ui.horizontal(|ui| {
+                                egui::Frame::new()
+                                    .fill(border_col)
+                                    .corner_radius(4.0)
+                                    .inner_margin(egui::Margin::symmetric(6, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!("M {:.1}", alert.magnitude))
+                                                .size(13.0)
+                                                .strong()
+                                                .color(egui::Color32::WHITE),
+                                        );
+                                    });
+                                ui.add_space(4.0);
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!("{badge_txt}  •  {}", alert.name))
+                                            .size(11.0)
+                                            .strong()
+                                            .color(egui::Color32::from_rgb(254, 226, 226)),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "Kedalaman {:.1} km  •  Radius {}  •  {}",
+                                            alert.depth_km, alert.radius_label, alert.phase_label
+                                        ))
+                                        .size(10.0)
+                                        .color(egui::Color32::from_rgb(252, 165, 165)),
+                                    );
+                                    // Live seismic tremor envelope meter bar
+                                    let bar_w = 240.0_f32;
+                                    let (bar_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(bar_w, 4.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    let p = ui.painter();
+                                    p.rect_filled(
+                                        bar_rect,
+                                        2.0,
+                                        egui::Color32::from_rgba_unmultiplied(90, 24, 30, 180),
+                                    );
+                                    let fill_w =
+                                        (bar_w * alert.shake_intensity.clamp(0.0, 1.0)).max(2.0);
+                                    p.rect_filled(
+                                        egui::Rect::from_min_size(
+                                            bar_rect.min,
+                                            egui::vec2(fill_w, 4.0),
+                                        ),
+                                        2.0,
+                                        border_col,
+                                    );
+                                });
+                            });
+                        });
+                    ui.add_space(4.0);
+                }
+            });
+        });
+}
+
+
+/// Renders a sleek severe-weather HUD alert badge during Play / Preview for Strong Wind & Tornado animations.
+pub fn draw_wind_hud(
+    ctx: &egui::Context,
+    center_rect: egui::Rect,
+    wind_pool: &crate::scene::wind_fx::WindFxPool,
+    has_quake_hud_above: bool,
+    wall_t: f32,
+) {
+    if wind_pool.active_hud_alerts.is_empty() {
+        return;
+    }
+    let pulse = 0.5 + 0.5 * (wall_t * 6.0).sin();
+    let area_y = center_rect.top() + if has_quake_hud_above { 82.0 } else { 14.0 };
+
+    egui::Area::new(egui::Id::new("wind_weather_hud"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(center_rect.center().x - 190.0, area_y))
+        .interactable(false)
+        .show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                for alert in &wind_pool.active_hud_alerts {
+                    let border_col = if alert.is_tornado {
+                        let r = (210.0 + 40.0 * pulse) as u8;
+                        let g = (110.0 + 35.0 * pulse) as u8;
+                        egui::Color32::from_rgb(r, g, 24)
+                    } else {
+                        egui::Color32::from_rgb(20, 184, 166)
+                    };
+                    let fill_col = if alert.is_tornado {
+                        egui::Color32::from_rgba_unmultiplied(36, 20, 14, 232)
+                    } else {
+                        egui::Color32::from_rgba_unmultiplied(12, 30, 38, 232)
+                    };
+                    egui::Frame::new()
+                        .fill(fill_col)
+                        .stroke(egui::Stroke::new(1.5, border_col))
+                        .corner_radius(8.0)
+                        .inner_margin(egui::Margin::symmetric(14, 7))
+                        .show(ui, |ui| {
+                            ui.set_min_width(340.0);
+                            ui.horizontal(|ui| {
+                                egui::Frame::new()
+                                    .fill(border_col)
+                                    .corner_radius(4.0)
+                                    .inner_margin(egui::Margin::symmetric(6, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{:.0} km/j",
+                                                alert.speed_kmh
+                                            ))
+                                            .size(12.0)
+                                            .strong()
+                                            .color(egui::Color32::WHITE),
+                                        );
+                                    });
+                                ui.add_space(4.0);
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{}  •  {}",
+                                            alert.mode_tag, alert.name
+                                        ))
+                                        .size(11.0)
+                                        .strong()
+                                        .color(egui::Color32::from_rgb(226, 246, 250)),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(&alert.detail_line)
+                                            .size(10.0)
+                                            .color(egui::Color32::from_rgb(165, 220, 230)),
+                                    );
+                                    let bar_w = 240.0_f32;
+                                    let (bar_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(bar_w, 4.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    let p = ui.painter();
+                                    p.rect_filled(
+                                        bar_rect,
+                                        2.0,
+                                        egui::Color32::from_rgba_unmultiplied(24, 52, 62, 180),
+                                    );
+                                    let fill_w =
+                                        (bar_w * alert.gust_level.clamp(0.0, 1.0)).max(2.0);
+                                    p.rect_filled(
+                                        egui::Rect::from_min_size(
+                                            bar_rect.min,
+                                            egui::vec2(fill_w, 4.0),
+                                        ),
+                                        2.0,
+                                        border_col,
+                                    );
+                                });
+                            });
+                        });
+                    ui.add_space(4.0);
+                }
+            });
+        });
+}
+
+/// Renders a sleek Tsunami Early Warning HUD badge during Play / Preview.
+pub fn draw_tsunami_hud(
+    ctx: &egui::Context,
+    center_rect: egui::Rect,
+    tsunami_pool: &crate::scene::tsunami_fx::TsunamiFxPool,
+    prior_hud_slots: usize,
+    wall_t: f32,
+) {
+    if tsunami_pool.active_hud_alerts.is_empty() {
+        return;
+    }
+    let pulse = 0.5 + 0.5 * (wall_t * 6.5).sin();
+    let area_y = center_rect.top() + 14.0 + (prior_hud_slots as f32) * 70.0;
+
+    egui::Area::new(egui::Id::new("tsunami_warning_hud"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(center_rect.center().x - 195.0, area_y))
+        .interactable(false)
+        .show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                for alert in &tsunami_pool.active_hud_alerts {
+                    let g = (165.0 + 48.0 * pulse) as u8;
+                    let border_col = egui::Color32::from_rgb(14, g, 238);
+                    egui::Frame::new()
+                        .fill(egui::Color32::from_rgba_unmultiplied(8, 26, 44, 234))
+                        .stroke(egui::Stroke::new(1.6, border_col))
+                        .corner_radius(8.0)
+                        .inner_margin(egui::Margin::symmetric(14, 7))
+                        .show(ui, |ui| {
+                            ui.set_min_width(350.0);
+                            ui.horizontal(|ui| {
+                                egui::Frame::new()
+                                    .fill(border_col)
+                                    .corner_radius(4.0)
+                                    .inner_margin(egui::Margin::symmetric(6, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{:.0} m",
+                                                alert.wave_height_m
+                                            ))
+                                            .size(13.0)
+                                            .strong()
+                                            .color(egui::Color32::WHITE),
+                                        );
+                                    });
+                                ui.add_space(4.0);
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "PERINGATAN TSUNAMI  •  {} (Gel. {}/{})",
+                                            alert.name, alert.wave_num, alert.wave_total
+                                        ))
+                                        .size(11.0)
+                                        .strong()
+                                        .color(egui::Color32::from_rgb(207, 250, 254)),
+                                    );
+                                    let swept_str = if alert.swept_count > 0 {
+                                        format!("  •  {} objek hanyut", alert.swept_count)
+                                    } else {
+                                        String::new()
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{:.0} km/jam  •  {}{swept_str}",
+                                            alert.speed_kmh, alert.phase_label
+                                        ))
+                                        .size(10.0)
+                                        .color(egui::Color32::from_rgb(125, 211, 252)),
+                                    );
+                                    let bar_w = 246.0_f32;
+                                    let (bar_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(bar_w, 4.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    let p = ui.painter();
+                                    p.rect_filled(
+                                        bar_rect,
+                                        2.0,
+                                        egui::Color32::from_rgba_unmultiplied(14, 48, 72, 185),
+                                    );
+                                    let fill_w =
+                                        (bar_w * alert.surge_intensity.clamp(0.0, 1.0)).max(2.0);
+                                    p.rect_filled(
+                                        egui::Rect::from_min_size(
+                                            bar_rect.min,
+                                            egui::vec2(fill_w, 4.0),
+                                        ),
+                                        2.0,
+                                        border_col,
+                                    );
+                                });
+                            });
+                        });
+                    ui.add_space(4.0);
+                }
+            });
+        });
 }

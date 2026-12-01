@@ -2952,6 +2952,66 @@ fn draw_layers_tab(
                                 ("[BANJIR]", egui::Color32::from_rgb(251, 191, 36))
                             }
                         }
+                    } else if twg_shared::environment_anim::is_volcano_anim(a) {
+                        match twg_shared::environment_anim::parse_volcano_anim_config(a).preset {
+                            twg_shared::environment_anim::VolcanoPreset::Waspada => {
+                                ("[WASPADA]", egui::Color32::from_rgb(251, 191, 36))
+                            }
+                            twg_shared::environment_anim::VolcanoPreset::Explosive => {
+                                ("[ERUPSI]", egui::Color32::from_rgb(251, 146, 60))
+                            }
+                            twg_shared::environment_anim::VolcanoPreset::Effusive => {
+                                ("[LAVA]", egui::Color32::from_rgb(249, 115, 22))
+                            }
+                            twg_shared::environment_anim::VolcanoPreset::Catastrophic => {
+                                ("[KATASTROFIK]", egui::Color32::from_rgb(248, 113, 113))
+                            }
+                        }
+                    } else if twg_shared::environment_anim::is_earthquake_anim(a) {
+                        match twg_shared::environment_anim::parse_earthquake_anim_config(a).preset {
+                            twg_shared::environment_anim::EarthquakePreset::Light => {
+                                ("[GEMPA]", egui::Color32::from_rgb(250, 204, 21))
+                            }
+                            twg_shared::environment_anim::EarthquakePreset::Moderate => {
+                                ("[GEMPA]", egui::Color32::from_rgb(251, 146, 60))
+                            }
+                            twg_shared::environment_anim::EarthquakePreset::Strong => {
+                                ("[GEMPA KUAT]", egui::Color32::from_rgb(248, 113, 113))
+                            }
+                            twg_shared::environment_anim::EarthquakePreset::Megathrust => {
+                                ("[MEGATHRUST]", egui::Color32::from_rgb(239, 68, 68))
+                            }
+                        }
+                    } else if twg_shared::environment_anim::is_wind_anim(a) {
+                        match twg_shared::environment_anim::parse_wind_anim_config(a).preset {
+                            twg_shared::environment_anim::WindPreset::Gale => {
+                                ("[ANGIN]", egui::Color32::from_rgb(103, 232, 249))
+                            }
+                            twg_shared::environment_anim::WindPreset::Cyclone => {
+                                ("[SIKLON]", egui::Color32::from_rgb(56, 189, 248))
+                            }
+                            twg_shared::environment_anim::WindPreset::Whirlwind => {
+                                ("[PUTING BELIUNG]", egui::Color32::from_rgb(45, 212, 191))
+                            }
+                            twg_shared::environment_anim::WindPreset::MajorTornado => {
+                                ("[TORNADO]", egui::Color32::from_rgb(251, 146, 60))
+                            }
+                        }
+                    } else if twg_shared::environment_anim::is_tsunami_anim(a) {
+                        match twg_shared::environment_anim::parse_tsunami_anim_config(a).preset {
+                            twg_shared::environment_anim::TsunamiPreset::Advisory => {
+                                ("[TSUNAMI 3M]", egui::Color32::from_rgb(56, 189, 248))
+                            }
+                            twg_shared::environment_anim::TsunamiPreset::Moderate => {
+                                ("[TSUNAMI]", egui::Color32::from_rgb(34, 211, 238))
+                            }
+                            twg_shared::environment_anim::TsunamiPreset::Major => {
+                                ("[TSUNAMI BESAR]", egui::Color32::from_rgb(14, 165, 233))
+                            }
+                            twg_shared::environment_anim::TsunamiPreset::Megatsunami => {
+                                ("[MEGATSUNAMI]", egui::Color32::from_rgb(59, 130, 246))
+                            }
+                        }
                     } else {
                         match twg_shared::environment_anim::parse_rain_anim_config(a).preset {
                             twg_shared::environment_anim::RainPreset::Storm => {
@@ -5874,6 +5934,70 @@ fn draw_ordered_animation_list(
                                 }
                                 twg_shared::environment_anim::WaterSimKind::Flood => {
                                     ("BANJIR", egui::Color32::from_rgb(180, 83, 9))
+                                }
+                            }
+                        } else if twg_shared::environment_anim::is_volcano_anim(a) {
+                            match twg_shared::environment_anim::parse_volcano_anim_config(a).preset
+                            {
+                                twg_shared::environment_anim::VolcanoPreset::Waspada => {
+                                    ("WASPADA", egui::Color32::from_rgb(202, 138, 4))
+                                }
+                                twg_shared::environment_anim::VolcanoPreset::Explosive => {
+                                    ("ERUPSI", egui::Color32::from_rgb(234, 88, 12))
+                                }
+                                twg_shared::environment_anim::VolcanoPreset::Effusive => {
+                                    ("LAVA", egui::Color32::from_rgb(194, 65, 12))
+                                }
+                                twg_shared::environment_anim::VolcanoPreset::Catastrophic => {
+                                    ("KATASTROFIK", egui::Color32::from_rgb(185, 28, 28))
+                                }
+                            }
+                        } else if twg_shared::environment_anim::is_earthquake_anim(a) {
+                            match twg_shared::environment_anim::parse_earthquake_anim_config(a)
+                                .preset
+                            {
+                                twg_shared::environment_anim::EarthquakePreset::Light => {
+                                    ("GEMPA", egui::Color32::from_rgb(202, 138, 4))
+                                }
+                                twg_shared::environment_anim::EarthquakePreset::Moderate => {
+                                    ("GEMPA", egui::Color32::from_rgb(234, 88, 12))
+                                }
+                                twg_shared::environment_anim::EarthquakePreset::Strong => {
+                                    ("GEMPA KUAT", egui::Color32::from_rgb(220, 38, 38))
+                                }
+                                twg_shared::environment_anim::EarthquakePreset::Megathrust => {
+                                    ("MEGATHRUST", egui::Color32::from_rgb(185, 28, 28))
+                                }
+                            }
+                        } else if twg_shared::environment_anim::is_wind_anim(a) {
+                            match twg_shared::environment_anim::parse_wind_anim_config(a).preset {
+                                twg_shared::environment_anim::WindPreset::Gale => {
+                                    ("ANGIN", egui::Color32::from_rgb(8, 145, 178))
+                                }
+                                twg_shared::environment_anim::WindPreset::Cyclone => {
+                                    ("SIKLON", egui::Color32::from_rgb(2, 132, 199))
+                                }
+                                twg_shared::environment_anim::WindPreset::Whirlwind => {
+                                    ("PUTING BELIUNG", egui::Color32::from_rgb(13, 148, 136))
+                                }
+                                twg_shared::environment_anim::WindPreset::MajorTornado => {
+                                    ("TORNADO", egui::Color32::from_rgb(234, 88, 12))
+                                }
+                            }
+                        } else if twg_shared::environment_anim::is_tsunami_anim(a) {
+                            match twg_shared::environment_anim::parse_tsunami_anim_config(a).preset
+                            {
+                                twg_shared::environment_anim::TsunamiPreset::Advisory => {
+                                    ("TSUNAMI 3M", egui::Color32::from_rgb(2, 132, 199))
+                                }
+                                twg_shared::environment_anim::TsunamiPreset::Moderate => {
+                                    ("TSUNAMI", egui::Color32::from_rgb(8, 145, 178))
+                                }
+                                twg_shared::environment_anim::TsunamiPreset::Major => {
+                                    ("TSUNAMI BESAR", egui::Color32::from_rgb(3, 105, 161))
+                                }
+                                twg_shared::environment_anim::TsunamiPreset::Megatsunami => {
+                                    ("MEGATSUNAMI", egui::Color32::from_rgb(29, 78, 216))
                                 }
                             }
                         } else {

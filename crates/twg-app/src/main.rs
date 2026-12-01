@@ -59,6 +59,7 @@ use crate::{
         route_edit::RouteEditState,
         billboard::{BillboardRuntimePool, billboard_visual_system},
         camera_anim::{CameraAnimRuntime, camera_anim_system},
+        earthquake_fx::{EarthquakeFxPool, earthquake_fx_visual_system},
         environment_fx::{EnvironmentFxPool, environment_fx_visual_system},
         scenario_audio::{ScenarioAudio, scenario_audio_system},
         shoot_fx::{ShootFxVisualPool, shoot_fx_visual_system},
@@ -68,9 +69,12 @@ use crate::{
         terrain::TerrainHeightCache,
         terrain_sculpt::{TerrainSculptState, terrain_sculpt_system},
         traffic::{TrafficVisualPool, traffic_visual_system},
+        tsunami_fx::{TsunamiFxPool, tsunami_fx_visual_system},
         video_recorder::{VideoRecorderState, video_recorder_system},
         viewport_shading::{setup_viewport_shading_system, sync_viewport_shading_system},
+        volcano_fx::{VolcanoFxPool, volcano_fx_visual_system},
         water_cannon::{WaterCannonVisualPool, water_cannon_visual_system},
+        wind_fx::{WindFxPool, wind_fx_visual_system},
     },
     state::{
         AppScreen, AppState, AssetFormMode, MediaFormMode, OperasiModalMode, PlaySessionMode,
@@ -351,6 +355,10 @@ fn main() {
         .init_resource::<BillboardRuntimePool>()
         .init_resource::<CameraAnimRuntime>()
         .init_resource::<EnvironmentFxPool>()
+        .init_resource::<VolcanoFxPool>()
+        .init_resource::<EarthquakeFxPool>()
+        .init_resource::<WindFxPool>()
+        .init_resource::<TsunamiFxPool>()
         .insert_resource(ApiClientBridge::start())
         .insert_resource(WsClientBridge::start())
         .insert_resource(sync_bridge)
@@ -421,12 +429,19 @@ fn main() {
                     tactical_arrow_visual_system,
                     traffic_visual_system,
                     billboard_visual_system,
+                )
+                    .chain(),
+                (
+                    volcano_fx_visual_system,
+                    wind_fx_visual_system,
+                    tsunami_fx_visual_system,
+                    earthquake_fx_visual_system,
                     environment_fx_visual_system,
                     video_recorder_system,
                     performance_benchmark_system,
+                    sync_viewport_shading_system,
                 )
                     .chain(),
-                sync_viewport_shading_system,
             )
                 .chain(),
         )

@@ -836,10 +836,13 @@ pub fn draw_lines_and_routes_system(
             | ToolMode::DrawTrafficDiversionLane
             | ToolMode::DrawWaterPolygon
             | ToolMode::DrawTacticalArrow
+            | ToolMode::DrawTornadoPath
     ) && !state.draft_points_lnglat.is_empty()
     {
         let color = if state.tool_mode == ToolMode::DrawWaterPolygon {
             Color::srgb(0.12, 0.78, 0.98)
+        } else if state.tool_mode == ToolMode::DrawTornadoPath {
+            Color::srgb(0.18, 0.88, 0.78)
         } else if state.tool_mode == ToolMode::DrawTacticalArrow {
             let (hex, _) = state.new_tactical_arrow_preset.default_colors();
             parse_hex_color(hex, 1.0)
@@ -982,6 +985,97 @@ pub fn draw_lines_and_routes_system(
         let col = Color::srgb(0.49, 0.55, 0.98);
         gizmos.circle(Isometry3d::new(p, flat_rot), rad, col);
         gizmos.circle(Isometry3d::new(p, flat_rot), (rad * 0.12).clamp(2.0, 12.0), col);
+    }
+
+    // Active PlaceEarthquake cursor epicenter + impact radius preview on the 3D map
+    if state.tool_mode == ToolMode::PlaceEarthquake
+        && let Some([clng, clat]) = state.cursor_lnglat
+    {
+        let p = Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(clng, clat, 0.35));
+        let flat_rot = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        let rad = state
+            .relocating_earthquake_anim_id
+            .and_then(|aid| state.anims.iter().find(|a| a.id == aid))
+            .map(|a| twg_shared::environment_anim::parse_earthquake_anim_config(a).impact_radius_m as f32)
+            .unwrap_or_else(|| {
+                twg_shared::environment_anim::EarthquakeAnimConfig::default_for(
+                    state.new_earthquake_preset,
+                )
+                .impact_radius_m as f32
+            });
+        let col = Color::srgb(0.98, 0.28, 0.24);
+        gizmos.circle(Isometry3d::new(p, flat_rot), rad, col);
+        gizmos.circle(Isometry3d::new(p, flat_rot), rad * 0.5, Color::srgb(0.98, 0.55, 0.18));
+        gizmos.circle(Isometry3d::new(p, flat_rot), (rad * 0.08).clamp(3.0, 40.0), Color::srgb(1.0, 0.85, 0.2));
+    }
+
+    // Active PlaceWindZone cursor radius preview on the 3D map
+    if state.tool_mode == ToolMode::PlaceWindZone
+        && let Some([clng, clat]) = state.cursor_lnglat
+    {
+        let p = Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(clng, clat, 0.35));
+        let flat_rot = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        let rad = state
+            .relocating_wind_anim_id
+            .and_then(|aid| state.anims.iter().find(|a| a.id == aid))
+            .map(|a| twg_shared::environment_anim::parse_wind_anim_config(a).area_radius_m as f32)
+            .unwrap_or_else(|| {
+                twg_shared::environment_anim::WindAnimConfig::default_for(state.new_wind_preset)
+                    .area_radius_m as f32
+            });
+        let col = Color::srgb(0.18, 0.86, 0.78);
+        gizmos.circle(Isometry3d::new(p, flat_rot), rad, col);
+        gizmos.circle(Isometry3d::new(p, flat_rot), (rad * 0.22).clamp(3.0, 24.0), Color::srgb(0.98, 0.56, 0.16));
+    }
+
+    // Active DrawTsunamiSweep live 2-point corridor + wavefront preview on the 3D map
+    if state.tool_mode == ToolMode::DrawTsunamiSweep
+        && let Some([clng, clat]) = state.cursor_lnglat
+    {
+        let p_cur_arr = state.geo_anchor.lng_lat_alt_to_local(clng, clat, 0.55);
+        let p_cur = Vec2::new(p_cur_arr[0], p_cur_arr[2]);
+        let half_w = state
+            .redrawing_tsunami_anim_id
+            .and_then(|aid| state.anims.iter().find(|a| a.id == aid))
+            .map(|a| twg_shared::environment_anim::parse_tsunami_anim_config(a).wavefront_width_m as f32 * 0.5)
+            .unwrap_or_else(|| {
+                twg_shared::environment_anim::TsunamiAnimConfig::default_for(
+                    state.new_tsunami_preset,
+                )
+                .wavefront_width_m as f32
+                    * 0.5
+            });
+        let col_sea = Color::srgb(0.14, 0.84, 0.98);
+        let col_inland = Color::srgb(0.98, 0.52, 0.16);
+        if let Some(p0_ll) = state.draft_points_lnglat.first() {
+            let p0_arr = state.geo_anchor.lng_lat_alt_to_local(p0_ll[0], p0_ll[1], 0.55);
+            let p0 = Vec2::new(p0_arr[0], p0_arr[2]);
+            let v = p_cur - p0;
+            let len = v.length().max(1.0);
+            let fwd = v / len;
+            let right = Vec2::new(-fwd.y, fwd.x);
+            let y = 0.65_f32;
+            let c0l = Vec3::new(p0.x - right.x * half_w, y, p0.y - right.y * half_w);
+            let c0r = Vec3::new(p0.x + right.x * half_w, y, p0.y + right.y * half_w);
+            let c1l = Vec3::new(p_cur.x - right.x * half_w, y, p_cur.y - right.y * half_w);
+            let c1r = Vec3::new(p_cur.x + right.x * half_w, y, p_cur.y + right.y * half_w);
+            gizmos.line(c0l, c0r, col_sea);
+            gizmos.line(c1l, c1r, col_inland);
+            gizmos.line(c0l, c1l, col_sea);
+            gizmos.line(c0r, c1r, col_sea);
+            // Center sweep arrow
+            let a = Vec3::new(p0.x, y, p0.y);
+            let b = Vec3::new(p_cur.x, y, p_cur.y);
+            gizmos.line(a, b, col_inland);
+            let hl = (len * 0.14).clamp(6.0, 45.0);
+            let h1 = p_cur - fwd * hl + right * (hl * 0.55);
+            let h2 = p_cur - fwd * hl - right * (hl * 0.55);
+            gizmos.line(b, Vec3::new(h1.x, y, h1.y), col_inland);
+            gizmos.line(b, Vec3::new(h2.x, y, h2.y), col_inland);
+        } else {
+            let flat_rot = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+            gizmos.circle(Isometry3d::new(Vec3::from_array(p_cur_arr), flat_rot), 12.0, col_sea);
+        }
     }
 
     // Active Measure tool segments

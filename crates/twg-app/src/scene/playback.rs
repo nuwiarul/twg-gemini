@@ -52,9 +52,17 @@ pub struct SpawnHideFxRing {
     pub progress: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MarkerTiltOverride {
+    pub rot_x: f64,
+    pub rot_z: f64,
+}
+
 #[derive(Resource, Default)]
 pub struct PlaybackOverrides {
     pub markers: HashMap<Uuid, MarkerPlaybackPose>,
+    /// Optional runtime pitch/roll tilts (e.g. 3D objects tumbled & swept by tsunami currents).
+    pub marker_tilts: HashMap<Uuid, MarkerTiltOverride>,
     /// Runtime visibility & transition scale/altitude overrides driven by `Spawn & Hide` animations.
     pub visibility: HashMap<Uuid, MarkerVisibilityOverride>,
     /// Active expanding ground-ring pulses for `Spawn & Hide` transitions (Play mode & Editor preview).
@@ -106,6 +114,7 @@ pub fn playback_system(
     terrain_cache: Res<TerrainHeightCache>,
 ) {
     overrides.markers.clear();
+    overrides.marker_tilts.clear();
     overrides.visibility.clear();
     overrides.spawn_hide_fx_rings.clear();
     if !state.is_3d_map_screen() {
@@ -141,6 +150,12 @@ pub fn playback_system(
                 | ToolMode::PlaceParticle
                 | ToolMode::DrawWaterPolygon
                 | ToolMode::PlaceRainZone
+                | ToolMode::PlaceEarthquake
+                | ToolMode::PlaceWindZone
+                | ToolMode::DrawTornadoPath
+                | ToolMode::DrawTsunamiSweep
+                | ToolMode::PickTsunamiObject
+                | ToolMode::PickVolcanoTerrain
         );
         if !still_selected || !still_exists || editing_tool {
             playback.stop_editor_preview();
@@ -189,10 +204,26 @@ pub fn playback_system(
                 state.spawn_hide_preview = None;
             }
         }
+        // Live Plot-Editor Pose Preview for a chosen 3D object inside a Tsunami animation
+        if let Some((preview_aid, _)) = state.tsunami_pose_preview {
+            if state.selected == SelectedEntity::Anim(preview_aid) {
+                crate::scene::tsunami_fx::apply_tsunami_object_sweeps(
+                    &state,
+                    &playback,
+                    None,
+                    &terrain_cache,
+                    time.elapsed_secs(),
+                    &mut overrides,
+                );
+            } else {
+                state.tsunami_pose_preview = None;
+            }
+        }
         return;
     }
 
     state.spawn_hide_preview = None;
+    state.tsunami_pose_preview = None;
 
     // Remove stale tracks for deleted animations
     playback
@@ -246,6 +277,99 @@ pub fn playback_system(
         if twg_shared::environment_anim::is_rain_anim(anim) {
             let cfg = twg_shared::environment_anim::parse_rain_anim_config(anim);
             let dur_sec = cfg.delay_sec + cfg.duration_sec;
+            let track = playback.tracks.entry(anim.id).or_default();
+            track.total_length_m = if cfg.continuous { 0.0 } else { dur_sec };
+            if track.status == AnimRunStatus::Playing {
+                if !cfg.has_playable_setup(anim) {
+                    track.status = AnimRunStatus::Stopped;
+                } else {
+                    track.distance_m += step_dt;
+                    if !cfg.continuous && track.distance_m >= dur_sec {
+                        track.completed_cycles = track.completed_cycles.saturating_add(1);
+                        if anim.replay {
+                            track.distance_m %= dur_sec.max(0.1);
+                        } else {
+                            track.distance_m = dur_sec;
+                            track.status = AnimRunStatus::Finished;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if twg_shared::environment_anim::is_volcano_anim(anim) {
+            let cfg = twg_shared::environment_anim::parse_volcano_anim_config(anim);
+            let dur_sec = cfg.delay_sec + cfg.finite_active_duration_sec();
+            let track = playback.tracks.entry(anim.id).or_default();
+            track.total_length_m = if cfg.continuous { 0.0 } else { dur_sec };
+            if track.status == AnimRunStatus::Playing {
+                if !cfg.has_playable_setup(&state.markers) {
+                    track.status = AnimRunStatus::Stopped;
+                } else {
+                    track.distance_m += step_dt;
+                    if !cfg.continuous && track.distance_m >= dur_sec {
+                        track.completed_cycles = track.completed_cycles.saturating_add(1);
+                        if anim.replay {
+                            track.distance_m %= dur_sec.max(0.1);
+                        } else {
+                            track.distance_m = dur_sec;
+                            track.status = AnimRunStatus::Finished;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if twg_shared::environment_anim::is_earthquake_anim(anim) {
+            let cfg = twg_shared::environment_anim::parse_earthquake_anim_config(anim);
+            let dur_sec = cfg.delay_sec + cfg.finite_active_duration_sec();
+            let track = playback.tracks.entry(anim.id).or_default();
+            track.total_length_m = if cfg.continuous { 0.0 } else { dur_sec };
+            if track.status == AnimRunStatus::Playing {
+                if !cfg.has_playable_setup(anim) {
+                    track.status = AnimRunStatus::Stopped;
+                } else {
+                    track.distance_m += step_dt;
+                    if !cfg.continuous && track.distance_m >= dur_sec {
+                        track.completed_cycles = track.completed_cycles.saturating_add(1);
+                        if anim.replay {
+                            track.distance_m %= dur_sec.max(0.1);
+                        } else {
+                            track.distance_m = dur_sec;
+                            track.status = AnimRunStatus::Finished;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if twg_shared::environment_anim::is_wind_anim(anim) {
+            let cfg = twg_shared::environment_anim::parse_wind_anim_config(anim);
+            let dur_sec = cfg.delay_sec + cfg.duration_sec;
+            let track = playback.tracks.entry(anim.id).or_default();
+            track.total_length_m = if cfg.continuous { 0.0 } else { dur_sec };
+            if track.status == AnimRunStatus::Playing {
+                if !cfg.has_playable_setup(anim) {
+                    track.status = AnimRunStatus::Stopped;
+                } else {
+                    track.distance_m += step_dt;
+                    if !cfg.continuous && track.distance_m >= dur_sec {
+                        track.completed_cycles = track.completed_cycles.saturating_add(1);
+                        if anim.replay {
+                            track.distance_m %= dur_sec.max(0.1);
+                        } else {
+                            track.distance_m = dur_sec;
+                            track.status = AnimRunStatus::Finished;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if twg_shared::environment_anim::is_tsunami_anim(anim) {
+            let cfg = twg_shared::environment_anim::parse_tsunami_anim_config(anim);
+            let sweep_len = twg_shared::environment_anim::TsunamiAnimConfig::sweep_length_m(anim);
+            let dur_sec = cfg.delay_sec + cfg.finite_cycle_duration_sec(sweep_len);
             let track = playback.tracks.entry(anim.id).or_default();
             track.total_length_m = if cfg.continuous { 0.0 } else { dur_sec };
             if track.status == AnimRunStatus::Playing {
@@ -665,6 +789,15 @@ pub fn playback_system(
         preview_scope.as_ref(),
         &mut overrides_mut.visibility,
         &mut overrides_mut.spawn_hide_fx_rings,
+    );
+
+    crate::scene::tsunami_fx::apply_tsunami_object_sweeps(
+        &state,
+        &playback,
+        preview_scope.as_ref(),
+        &terrain_cache,
+        time.elapsed_secs(),
+        overrides_mut,
     );
 
     playback.playing = playback
