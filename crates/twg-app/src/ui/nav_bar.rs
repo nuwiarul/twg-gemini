@@ -553,6 +553,7 @@ pub fn draw_screen_nav_tabs(
 pub enum AccountMenuAction {
     None,
     OpenProfile,
+    OpenAbout,
     Logout,
 }
 
@@ -560,6 +561,7 @@ pub fn perform_logout(state: &mut AppState, playback: &mut PlaybackState, ws: &W
     playback.stop_play_test();
     ws.send(WsOutCommand::Disconnect);
     state.screen = AppScreen::Login;
+    state.show_about_modal = false;
     state.offline_preview = false;
     state.auth_token = None;
     state.refresh_token = None;
@@ -896,6 +898,60 @@ pub fn draw_account_menu_button(
 
                         {
                             let w = ui.available_width();
+                            let (arect, aresp) =
+                                ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
+                            let afill = if state.show_about_modal {
+                                egui::Color32::from_rgb(14, 116, 144)
+                            } else if aresp.hovered() {
+                                egui::Color32::from_rgb(38, 52, 74)
+                            } else {
+                                egui::Color32::from_rgb(26, 36, 54)
+                            };
+                            ui.painter().rect_filled(arect, 5.0, afill);
+                            paint_info_icon(
+                                ui.painter(),
+                                egui::pos2(arect.left() + 14.0, arect.center().y),
+                                6.8,
+                                egui::Color32::from_rgb(125, 211, 252),
+                            );
+                            let agalley = ui.painter().layout_no_wrap(
+                                "Tentang Aplikasi".into(),
+                                egui::FontId::proportional(11.5),
+                                egui::Color32::WHITE,
+                            );
+                            ui.painter().galley(
+                                egui::pos2(
+                                    arect.left() + 28.0,
+                                    arect.center().y - agalley.size().y * 0.5,
+                                ),
+                                agalley,
+                                egui::Color32::WHITE,
+                            );
+                            let vtag = ui.painter().layout_no_wrap(
+                                format!("v{}", crate::branding::app_version()),
+                                egui::FontId::proportional(9.5),
+                                egui::Color32::from_rgb(148, 163, 184),
+                            );
+                            ui.painter().galley(
+                                egui::pos2(
+                                    arect.right() - vtag.size().x - 8.0,
+                                    arect.center().y - vtag.size().y * 0.5,
+                                ),
+                                vtag,
+                                egui::Color32::from_rgb(148, 163, 184),
+                            );
+                            if aresp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                action = AccountMenuAction::OpenAbout;
+                                is_open = false;
+                            }
+                            ui.add_space(4.0);
+                        }
+
+                        {
+                            let w = ui.available_width();
                             let (lrect, lresp) =
                                 ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
                             let lfill = if lresp.hovered() {
@@ -959,7 +1015,7 @@ pub fn draw_global_top_bar(
     ws: &WsClientBridge,
     sync_bridge: &AssetSyncBridge,
 ) -> f32 {
-    egui::Panel::top("global_top_bar")
+    let h = egui::Panel::top("global_top_bar")
         .frame(
             egui::Frame::new()
                 .fill(egui::Color32::from_rgb(15, 23, 42))
@@ -1031,6 +1087,9 @@ pub fn draw_global_top_bar(
                                 open_profile_screen(state, playback, ws);
                             }
                         }
+                        AccountMenuAction::OpenAbout => {
+                            state.show_about_modal = true;
+                        }
                         AccountMenuAction::Logout => {
                             perform_logout(state, playback, ws);
                         }
@@ -1041,7 +1100,10 @@ pub fn draw_global_top_bar(
         })
         .response
         .rect
-        .height()
+        .height();
+
+    draw_about_version_modal(viewport_ui.ctx(), state);
+    h
 }
 
 pub fn draw_modal_backdrop(ctx: &egui::Context, id_salt: &str) {
@@ -1057,4 +1119,161 @@ pub fn draw_modal_backdrop(ctx: &egui::Context, id_salt: &str) {
                 egui::Color32::from_rgba_unmultiplied(4, 8, 16, 175),
             );
         });
+}
+
+fn paint_info_icon(painter: &egui::Painter, center: egui::Pos2, r: f32, col: egui::Color32) {
+    painter.circle_stroke(center, r, egui::Stroke::new(1.3, col));
+    painter.circle_filled(center + egui::vec2(0.0, -r * 0.36), 1.15, col);
+    painter.line_segment(
+        [
+            center + egui::vec2(0.0, -r * 0.06),
+            center + egui::vec2(0.0, r * 0.48),
+        ],
+        egui::Stroke::new(1.5, col),
+    );
+}
+
+/// Centered About / Version dialog showing the packaged `APP_VERSION` from `brand.env`.
+pub fn draw_about_version_modal(ctx: &egui::Context, state: &mut AppState) {
+    if !state.show_about_modal {
+        return;
+    }
+
+    draw_modal_backdrop(ctx, "about_version_modal_backdrop");
+
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        state.show_about_modal = false;
+        return;
+    }
+
+    let mut close_clicked = false;
+    egui::Window::new("Tentang Aplikasi")
+        .id(egui::Id::new("twg_about_version_modal"))
+        .order(egui::Order::Foreground)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .fixed_size(egui::vec2(380.0, 0.0))
+        .frame(
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgb(13, 19, 31))
+                .stroke(egui::Stroke::new(1.2, egui::Color32::from_rgb(56, 189, 248)))
+                .corner_radius(10.0)
+                .inner_margin(egui::Margin::same(18))
+                .shadow(egui::Shadow {
+                    offset: [0, 8],
+                    blur: 24,
+                    spread: 0,
+                    color: egui::Color32::from_black_alpha(150),
+                }),
+        )
+        .show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                if crate::branding::has_logos() {
+                    let _ = crate::branding::draw_brand_logos_centered(ui, 44.0, 12.0);
+                    ui.add_space(10.0);
+                } else {
+                    draw_app_brand_icon(ui, 42.0);
+                    ui.add_space(8.0);
+                }
+
+                ui.label(
+                    egui::RichText::new(crate::branding::app_title())
+                        .size(17.0)
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                );
+
+                if let Some(org) = crate::branding::org_name() {
+                    ui.add_space(2.0);
+                    ui.label(
+                        egui::RichText::new(org)
+                            .size(12.5)
+                            .strong()
+                            .color(egui::Color32::from_rgb(253, 224, 71)),
+                    );
+                }
+                if let Some(sub) = crate::branding::org_subtitle() {
+                    ui.label(
+                        egui::RichText::new(sub)
+                            .size(11.0)
+                            .color(egui::Color32::from_rgb(148, 163, 184)),
+                    );
+                }
+
+                ui.add_space(12.0);
+
+                // Prominent Version Pill from brand.env APP_VERSION
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgb(14, 42, 68))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(56, 189, 248)))
+                    .corner_radius(14.0)
+                    .inner_margin(egui::Margin::symmetric(14, 5))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("Versi {}", crate::branding::app_version()))
+                                .size(13.5)
+                                .strong()
+                                .monospace()
+                                .color(egui::Color32::from_rgb(186, 230, 253)),
+                        );
+                    });
+
+                ui.add_space(12.0);
+            });
+
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgb(17, 25, 40))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 49, 72)))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    egui::Grid::new("about_version_details_grid")
+                        .num_columns(2)
+                        .spacing([14.0, 5.0])
+                        .show(ui, |ui| {
+                            let row = |ui: &mut egui::Ui, k: &str, v: &str| {
+                                ui.label(
+                                    egui::RichText::new(k)
+                                        .size(11.0)
+                                        .color(egui::Color32::from_rgb(148, 163, 184)),
+                                );
+                                ui.label(
+                                    egui::RichText::new(v)
+                                        .size(11.0)
+                                        .monospace()
+                                        .color(egui::Color32::from_rgb(226, 232, 240)),
+                                );
+                                ui.end_row();
+                            };
+                            row(ui, "Aplikasi", "twg-app (Desktop 3D Client)");
+                            row(ui, "Versi Build", crate::branding::app_version());
+                            row(ui, "Profil Brand", crate::branding::brand_slug());
+                            row(
+                                ui,
+                                "Platform",
+                                &format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH),
+                            );
+                        });
+                });
+
+            ui.add_space(14.0);
+            ui.vertical_centered(|ui| {
+                let close_btn = egui::Button::new(
+                    egui::RichText::new("Tutup")
+                        .size(12.0)
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                )
+                .fill(egui::Color32::from_rgb(14, 116, 144))
+                .min_size(egui::vec2(110.0, 28.0));
+                if ui.add(close_btn).clicked() {
+                    close_clicked = true;
+                }
+            });
+        });
+
+    if close_clicked {
+        state.show_about_modal = false;
+    }
 }

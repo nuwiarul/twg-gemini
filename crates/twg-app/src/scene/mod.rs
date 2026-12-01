@@ -22,6 +22,7 @@ pub mod skybox;
 pub mod tactical_arrow;
 pub mod traffic;
 pub mod video_recorder;
+pub mod viewport_shading;
 pub mod water_cannon;
 
 pub fn parse_hex_color(hex: &str, alpha: f32) -> bevy::prelude::Color {

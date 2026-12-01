@@ -9,6 +9,7 @@ use twg_shared::models::{ModelAssetDto, ModelAssetType};
 use crate::{
     map::camera::TacticalCamera,
     net::asset_sync::{AssetSyncBridge, AssetSyncCommand},
+    scene::viewport_shading::IgnoreViewportShading,
     state::{AppState, AssetPreviewLod, AssetPreviewVariant, UiPointerState},
 };
 
@@ -136,6 +137,7 @@ pub fn setup_asset_preview_stage(
         MeshMaterial3d(mat),
         Transform::from_xyz(0.0, -0.035, 0.0),
         Visibility::Hidden,
+        IgnoreViewportShading,
         PreviewStageFloor,
     ));
 }

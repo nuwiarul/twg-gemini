@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use bevy::{
     camera::{CameraOutputMode, visibility::RenderLayers},
     light::Skybox,
+    pbr::wireframe::WireframePlugin,
     prelude::*,
     render::render_resource::BlendState,
 };
@@ -66,6 +67,7 @@ use crate::{
         tactical_arrow::{TacticalArrowVisualPool, tactical_arrow_visual_system},
         traffic::{TrafficVisualPool, traffic_visual_system},
         video_recorder::{VideoRecorderState, video_recorder_system},
+        viewport_shading::{setup_viewport_shading_system, sync_viewport_shading_system},
         water_cannon::{WaterCannonVisualPool, water_cannon_visual_system},
     },
     state::{
@@ -366,7 +368,7 @@ fn main() {
                     ..default()
                 }),
         )
-        .add_plugins(EguiPlugin::default())
+        .add_plugins((EguiPlugin::default(), WireframePlugin::default()))
         .add_systems(
             Startup,
             (
@@ -374,6 +376,7 @@ fn main() {
                 setup_indoor_ground,
                 setup_asset_preview_stage,
                 setup_selection_highlight_system,
+                setup_viewport_shading_system,
             ),
         )
         .add_systems(
@@ -418,6 +421,7 @@ fn main() {
                     performance_benchmark_system,
                 )
                     .chain(),
+                sync_viewport_shading_system,
             )
                 .chain(),
         )

@@ -18,6 +18,7 @@ use twg_shared::{
 
 use crate::{
     map::camera::TacticalCamera,
+    scene::viewport_shading::IgnoreViewportShading,
     state::AppState,
 };
 
@@ -301,6 +302,7 @@ pub fn tile_streaming_system(
                 MeshMaterial3d(mat_handle),
                 Transform::from_xyz(center[0], -0.02, center[2]).with_scale(Vec3::new(w_m, 1.0, h_m)),
                 Visibility::Visible,
+                IgnoreViewportShading,
                 MapTileEntity {
                     key: loaded.key,
                     last_used_frame: frame,

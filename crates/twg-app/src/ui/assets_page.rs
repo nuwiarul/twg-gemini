@@ -150,7 +150,7 @@ fn draw_assets_top_bar(
     ws: &WsClientBridge,
     sync_bridge: &AssetSyncBridge,
 ) -> f32 {
-    egui::Panel::top("assets_top_bar")
+    let h = egui::Panel::top("assets_top_bar")
         .frame(
             egui::Frame::new()
                 .fill(egui::Color32::from_rgb(15, 23, 42))
@@ -235,6 +235,9 @@ fn draw_assets_top_bar(
                         crate::ui::nav_bar::AccountMenuAction::OpenProfile => {
                             open_profile_screen(state, playback, ws);
                         }
+                        crate::ui::nav_bar::AccountMenuAction::OpenAbout => {
+                            state.show_about_modal = true;
+                        }
                         crate::ui::nav_bar::AccountMenuAction::Logout => {
                             crate::ui::nav_bar::perform_logout(state, playback, ws);
                         }
@@ -245,7 +248,10 @@ fn draw_assets_top_bar(
         })
         .response
         .rect
-        .height()
+        .height();
+
+    crate::ui::nav_bar::draw_about_version_modal(viewport_ui.ctx(), state);
+    h
 }
 
 fn draw_assets_left_panel(

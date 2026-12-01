@@ -14,6 +14,7 @@ use crate::{
     scene::markers::{finish_active_draft, save_all_scenario_changes},
     state::{
         AppScreen, AppState, PlaySessionMode, PlaybackState, PlotExit, SkyboxPreset, ToolMode,
+        ViewportShadingMode,
     },
     ui::{
         app_icon::draw_app_brand_icon,
@@ -337,6 +338,9 @@ pub fn draw_top_bar(
                         crate::ui::nav_bar::AccountMenuAction::OpenProfile => {
                             state.pending_plot_exit = Some(PlotExit::Page(AppScreen::Profile));
                         }
+                        crate::ui::nav_bar::AccountMenuAction::OpenAbout => {
+                            state.show_about_modal = true;
+                        }
                         crate::ui::nav_bar::AccountMenuAction::Logout => {
                             state.pending_plot_exit = Some(PlotExit::Page(AppScreen::Login));
                         }
@@ -562,6 +566,11 @@ pub fn draw_top_bar(
 
                 ui.separator();
 
+                // Blender-style Viewport Shading icon radio group: Wireframe | Solid | Material/Texture (default)
+                draw_viewport_shading_radio_group(ui, &mut state.viewport_shading, !is_play_mode);
+
+                ui.separator();
+
                 ui.checkbox(&mut state.show_unit_labels, "Labels");
                 ui.checkbox(&mut state.show_text_markers, "Text");
                 ui.checkbox(&mut state.show_gizmos, "Gizmos");
@@ -733,6 +742,209 @@ pub fn broadcast_playback_cmd(
         playback.play_all_anims,
         playback.speed_multiplier,
     );
+}
+
+/// Blender-style segmented icon radio selector for 3D Viewport Shading:
+/// Wireframe | Solid | Material / Texture (default).
+fn draw_viewport_shading_radio_group(
+    ui: &mut egui::Ui,
+    current: &mut ViewportShadingMode,
+    enabled: bool,
+) {
+    egui::Frame::new()
+        .fill(egui::Color32::from_rgb(10, 15, 25))
+        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(45, 62, 88)))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::symmetric(3, 2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (mode, tooltip) in [
+                    (
+                        ViewportShadingMode::Wireframe,
+                        "Wireframe — Tampilkan semua objek 3D di peta sebagai garis/wireframe",
+                    ),
+                    (
+                        ViewportShadingMode::Solid,
+                        "Solid — Tampilkan semua objek 3D polos tanpa material atau texture",
+                    ),
+                    (
+                        ViewportShadingMode::MaterialTexture,
+                        "Material / Texture (Default) — Tampilkan semua objek 3D dengan material & texture penuh",
+                    ),
+                ] {
+                    let selected = *current == mode;
+                    if draw_shading_radio_icon_btn(ui, mode, selected, enabled, tooltip) {
+                        *current = mode;
+                    }
+                }
+            });
+        });
+}
+
+fn draw_shading_radio_icon_btn(
+    ui: &mut egui::Ui,
+    mode: ViewportShadingMode,
+    selected: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> bool {
+    let desired = egui::vec2(26.0, 22.0);
+    let (rect, resp) = ui.allocate_exact_size(
+        desired,
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, enabled, selected, tooltip)
+    });
+
+    let hovered = enabled && resp.hovered();
+    let fill = if !enabled {
+        egui::Color32::from_rgb(16, 22, 34)
+    } else if selected {
+        egui::Color32::from_rgb(14, 116, 144)
+    } else if hovered {
+        egui::Color32::from_rgb(30, 44, 66)
+    } else {
+        egui::Color32::from_rgb(18, 26, 40)
+    };
+    let stroke_col = if selected {
+        egui::Color32::from_rgb(56, 189, 248)
+    } else if hovered {
+        egui::Color32::from_rgb(71, 85, 105)
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+
+    let painter = ui.painter();
+    painter.rect_filled(rect, 4.5, fill);
+    if stroke_col != egui::Color32::TRANSPARENT {
+        painter.rect_stroke(
+            rect,
+            4.5,
+            egui::Stroke::new(1.0, stroke_col),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    let c = rect.center();
+    let r = 7.0_f32;
+    let fg = if !enabled {
+        egui::Color32::from_rgb(82, 96, 118)
+    } else if selected {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::from_rgb(203, 213, 225)
+    };
+
+    match mode {
+        ViewportShadingMode::Wireframe => {
+            // Blender-style wireframe globe icon (outer circle + meridian & latitude arcs)
+            let line_col = if selected {
+                egui::Color32::WHITE
+            } else {
+                egui::Color32::from_rgb(125, 211, 252)
+            };
+            painter.circle_stroke(c, r, egui::Stroke::new(1.25, line_col));
+
+            // Vertical meridian ellipse
+            let mut meridian = Vec::with_capacity(17);
+            for i in 0..=16 {
+                let a = (i as f32 / 16.0) * std::f32::consts::TAU;
+                meridian.push(c + egui::vec2(a.cos() * (r * 0.44), a.sin() * r));
+            }
+            painter.add(egui::Shape::line(
+                meridian,
+                egui::Stroke::new(1.0, line_col),
+            ));
+
+            // Horizontal equator line + upper/lower chords
+            painter.line_segment(
+                [c + egui::vec2(-r, 0.0), c + egui::vec2(r, 0.0)],
+                egui::Stroke::new(1.0, line_col),
+            );
+            let y_off = r * 0.52;
+            let x_span = (r * r - y_off * y_off).sqrt();
+            painter.line_segment(
+                [c + egui::vec2(-x_span, -y_off), c + egui::vec2(x_span, -y_off)],
+                egui::Stroke::new(0.85, line_col),
+            );
+            painter.line_segment(
+                [c + egui::vec2(-x_span, y_off), c + egui::vec2(x_span, y_off)],
+                egui::Stroke::new(0.85, line_col),
+            );
+        }
+        ViewportShadingMode::Solid => {
+            // Blender-style matte solid clay sphere icon (no texture/grid)
+            let base_col = if selected {
+                egui::Color32::from_rgb(226, 232, 240)
+            } else {
+                egui::Color32::from_rgb(168, 179, 196)
+            };
+            let hi_col = egui::Color32::from_rgba_unmultiplied(255, 255, 255, 195);
+            let rim_col = if selected {
+                egui::Color32::WHITE
+            } else {
+                egui::Color32::from_rgb(100, 116, 139)
+            };
+            painter.circle_filled(c, r, base_col);
+            // Subtle upper-left clay shading highlight
+            painter.circle_filled(c + egui::vec2(-2.1, -2.1), r * 0.42, hi_col);
+            painter.circle_stroke(c, r, egui::Stroke::new(1.1, rim_col));
+        }
+        ViewportShadingMode::MaterialTexture => {
+            // Blender-style Material Preview / Texture checkered sphere icon
+            let dark_col = if selected {
+                egui::Color32::from_rgb(30, 58, 95)
+            } else {
+                egui::Color32::from_rgb(48, 66, 94)
+            };
+            let light_col = if selected {
+                egui::Color32::from_rgb(253, 224, 71)
+            } else {
+                egui::Color32::from_rgb(56, 189, 248)
+            };
+
+            painter.circle_filled(c, r, dark_col);
+
+            // Top-left & bottom-right checkered spherical wedges
+            let wedge = |start_rad: f32, end_rad: f32| {
+                let mut pts = Vec::with_capacity(10);
+                pts.push(c);
+                for i in 0..=8 {
+                    let a = start_rad + (end_rad - start_rad) * (i as f32 / 8.0);
+                    pts.push(c + egui::vec2(a.cos() * r, a.sin() * r));
+                }
+                pts
+            };
+            painter.add(egui::Shape::convex_polygon(
+                wedge(std::f32::consts::PI, std::f32::consts::PI * 1.5),
+                light_col,
+                egui::Stroke::NONE,
+            ));
+            painter.add(egui::Shape::convex_polygon(
+                wedge(0.0, std::f32::consts::FRAC_PI_2),
+                light_col,
+                egui::Stroke::NONE,
+            ));
+
+            // Gloss highlight dot + crisp outer ring
+            painter.circle_filled(
+                c + egui::vec2(-2.3, -2.3),
+                1.6,
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 210),
+            );
+            painter.circle_stroke(c, r, egui::Stroke::new(1.15, fg));
+        }
+    }
+
+    let clicked = enabled && resp.clicked();
+    let _ = resp.on_hover_text(tooltip);
+    clicked
 }
 
 fn draw_toolbar_tool_btn(

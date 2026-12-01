@@ -33,6 +33,7 @@ mod tactical_page;
 mod topbar;
 mod update_page;
 mod user_page;
+mod view_gizmo;
 
 use bevy::{camera::Viewport, prelude::*, window::PrimaryWindow};
 use bevy_egui::{EguiContext, EguiContexts, egui};
@@ -285,10 +286,12 @@ pub fn egui_root_system(
             .pointer_latest_pos()
             .is_some_and(|p| center_rect.contains(p));
         ui_state.wants_pointer = state.preset_manager.open
+            || state.show_about_modal
             || !pointer_in_center
             || ctx.egui_wants_pointer_input()
             || ctx.is_pointer_over_egui();
-        ui_state.wants_keyboard = state.preset_manager.open || ctx.egui_wants_keyboard_input();
+        ui_state.wants_keyboard =
+            state.preset_manager.open || state.show_about_modal || ctx.egui_wants_keyboard_input();
         return Ok(());
     }
 
@@ -317,10 +320,11 @@ pub fn egui_root_system(
         let pointer_in_center = ctx
             .pointer_latest_pos()
             .is_some_and(|p| center_rect.contains(p));
-        ui_state.wants_pointer = !pointer_in_center
+        ui_state.wants_pointer = state.show_about_modal
+            || !pointer_in_center
             || ctx.egui_wants_pointer_input()
             || ctx.is_pointer_over_egui();
-        ui_state.wants_keyboard = ctx.egui_wants_keyboard_input();
+        ui_state.wants_keyboard = state.show_about_modal || ctx.egui_wants_keyboard_input();
         return Ok(());
     }
 
@@ -351,10 +355,12 @@ pub fn egui_root_system(
             .pointer_latest_pos()
             .is_some_and(|p| center_rect.contains(p));
         ui_state.wants_pointer = state.preset_manager.open
+            || state.show_about_modal
             || !pointer_in_center
             || ctx.egui_wants_pointer_input()
             || ctx.is_pointer_over_egui();
-        ui_state.wants_keyboard = state.preset_manager.open || ctx.egui_wants_keyboard_input();
+        ui_state.wants_keyboard =
+            state.preset_manager.open || state.show_about_modal || ctx.egui_wants_keyboard_input();
         return Ok(());
     }
 
@@ -525,13 +531,15 @@ pub fn egui_root_system(
                 state.import_panel.close_preview();
             }
             draw_plot_exit_confirm_modal(ctx, &mut commands, &mut state, &mut playback, &api, &ws);
+            nav_bar::draw_about_version_modal(ctx, &mut state);
             ui_state.wants_pointer = true;
-            ui_state.wants_keyboard = ctx.egui_wants_keyboard_input();
+            ui_state.wants_keyboard = state.show_about_modal || ctx.egui_wants_keyboard_input();
             return Ok(());
         } else {
             import_panel::draw_import_3d_center_hud(ctx, center_rect, &mut state);
             draw_plot_exit_confirm_modal(ctx, &mut commands, &mut state, &mut playback, &api, &ws);
-            let has_modal = state.pending_plot_exit.is_some();
+            nav_bar::draw_about_version_modal(ctx, &mut state);
+            let has_modal = state.pending_plot_exit.is_some() || state.show_about_modal;
             let pointer_in_center = ctx
                 .pointer_latest_pos()
                 .is_some_and(|p| center_rect.contains(p));
@@ -589,6 +597,8 @@ pub fn egui_root_system(
             &camera,
             true,
         );
+    } else if !playback.play_test_mode && !state.is_big_screen() {
+        view_gizmo::draw_viewport_nav_gizmo(ctx, center_rect, &mut tcam, cam_gtf);
     }
 
     draw_polygon_vertex_editor(
@@ -778,8 +788,11 @@ pub fn egui_root_system(
     // Modal confirmation dialog before deleting any map object
     draw_delete_entity_confirm_modal(ctx, &mut state, &mut poly_edit, &mut route_edit, &api);
     draw_plot_exit_confirm_modal(ctx, &mut commands, &mut state, &mut playback, &api, &ws);
+    nav_bar::draw_about_version_modal(ctx, &mut state);
 
-    let has_modal = state.pending_delete_entity.is_some() || state.pending_plot_exit.is_some();
+    let has_modal = state.pending_delete_entity.is_some()
+        || state.pending_plot_exit.is_some()
+        || state.show_about_modal;
     let pointer_in_center = ctx
         .pointer_latest_pos()
         .is_some_and(|p| center_rect.contains(p));

@@ -28,6 +28,14 @@ pub struct PendingDeleteEntity {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ViewportShadingMode {
+    Wireframe,
+    Solid,
+    #[default]
+    MaterialTexture,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AppScreen {
     AppUpdate,
     #[default]
@@ -1931,6 +1939,8 @@ pub struct AppState {
     pub show_unit_labels: bool,
     pub show_text_markers: bool,
     pub show_gizmos: bool,
+    pub viewport_shading: ViewportShadingMode,
+    pub show_about_modal: bool,
     /// Trackpad-friendly navigation (2-finger scroll pans map, pinch/Cmd+scroll zooms, Alt+drag orbits).
     /// Defaults to `true` on macOS and `false` on Windows/Linux; toggleable anytime in Topbar / Play Panel.
     pub trackpad_mode: bool,
@@ -2250,6 +2260,8 @@ impl AppState {
             show_unit_labels: false,
             show_text_markers: true,
             show_gizmos: true,
+            viewport_shading: ViewportShadingMode::MaterialTexture,
+            show_about_modal: false,
             trackpad_mode: cfg!(target_os = "macos"),
             active_base_layer: BaseLayer::Osm,
             active_map_mode: MapMode::Outdoor,

@@ -76,16 +76,25 @@ impl TacticalCamera {
     }
 
     /// Computes the Bevy world camera Transform from the current `smooth_*` pose.
+    /// Supports full `0°..=180°` pitch (Top `+Z`, horizontal Side `±X/±Y`, Bottom `-Z`)
+    /// without gimbal singularity by using the exact spherical tangent up vector.
     pub fn apply_transform(&self, tf: &mut Transform) {
-        let tilt = self.smooth_pitch.to_radians();
+        let tilt = self.smooth_pitch.clamp(0.0, 180.0).to_radians();
         let bearing = self.smooth_bearing.to_radians();
-        let horiz = self.smooth_distance * tilt.sin();
-        let height = (self.smooth_distance * tilt.cos()).max(0.35);
+        let dir = Vec3::new(
+            -bearing.sin() * tilt.sin(),
+            tilt.cos(),
+            bearing.cos() * tilt.sin(),
+        );
+        let up = Vec3::new(
+            bearing.sin() * tilt.cos(),
+            tilt.sin(),
+            -bearing.cos() * tilt.cos(),
+        );
 
-        let offset = Vec3::new(-bearing.sin() * horiz, height, bearing.cos() * horiz);
         let target3 = Vec3::new(self.smooth_target.x, self.smooth_alt_m, self.smooth_target.y);
-        tf.translation = target3 + offset;
-        tf.look_at(target3, Vec3::Y);
+        tf.translation = target3 + dir * self.smooth_distance;
+        tf.look_at(target3, up);
     }
 }
 
@@ -316,6 +325,13 @@ pub fn camera_control_system(
 
     let dt = time.delta_secs().min(0.1);
     let mut camera_changed_by_user = false;
+    // Manual 3D view orbiting stays above ground (0°..=85°); pitch 180° (-Z bottom view)
+    // is only entered when explicitly clicking `-Z` on the 3D View Gizmo.
+    let (pitch_min, pitch_max) = if in_plot && !in_play_mode {
+        (0.0_f32, 85.0_f32)
+    } else {
+        (5.0_f32, 82.0_f32)
+    };
 
     // Layar Besar is 100% locked against all local pointer & keyboard camera manipulation.
     if !in_big_screen && !ui_state.wants_pointer {
@@ -334,6 +350,11 @@ pub fn camera_control_system(
         let b = tcam.bearing_deg.to_radians();
         let right = Vec2::new(b.cos(), b.sin());
         let forward = Vec2::new(b.sin(), -b.cos());
+        let forward_pan = if tcam.pitch_deg > 90.0 {
+            -forward
+        } else {
+            forward
+        };
         let meters_per_px = (tcam.distance_m * 0.95) / viewport_h;
 
         // Native macOS trackpad pinch-to-zoom & two-finger rotation gestures (always active)
@@ -356,11 +377,12 @@ pub fn camera_control_system(
             } else if alt_held && scroll_px_delta.length_squared() > 1e-4 {
                 tcam.bearing_deg =
                     (tcam.bearing_deg - scroll_px_delta.x * 0.28).rem_euclid(360.0);
-                tcam.pitch_deg = (tcam.pitch_deg - scroll_px_delta.y * 0.22).clamp(5.0, 82.0);
+                tcam.pitch_deg =
+                    (tcam.pitch_deg - scroll_px_delta.y * 0.22).clamp(pitch_min, pitch_max);
                 camera_changed_by_user = true;
             } else if scroll_px_delta.length_squared() > 1e-4 {
                 tcam.target_local -= right * (scroll_px_delta.x * meters_per_px * 1.15);
-                tcam.target_local -= forward * (scroll_px_delta.y * meters_per_px * 1.15);
+                tcam.target_local -= forward_pan * (scroll_px_delta.y * meters_per_px * 1.15);
                 camera_changed_by_user = true;
             }
         } else if zoom_steps.abs() > 1e-4 {
@@ -388,7 +410,7 @@ pub fn camera_control_system(
             && total_motion.length_squared() > 0.0
         {
             tcam.target_local -= right * (total_motion.x * meters_per_px);
-            tcam.target_local -= forward * (total_motion.y * meters_per_px);
+            tcam.target_local -= forward_pan * (total_motion.y * meters_per_px);
             camera_changed_by_user = true;
         }
 
@@ -400,7 +422,8 @@ pub fn camera_control_system(
 
         if (right_drag_orbit || alt_left_orbit) && total_motion.length_squared() > 0.0 {
             tcam.bearing_deg = (tcam.bearing_deg - total_motion.x * 0.32).rem_euclid(360.0);
-            tcam.pitch_deg = (tcam.pitch_deg - total_motion.y * 0.25).clamp(5.0, 82.0);
+            tcam.pitch_deg =
+                (tcam.pitch_deg - total_motion.y * 0.25).clamp(pitch_min, pitch_max);
             camera_changed_by_user = true;
         }
     }

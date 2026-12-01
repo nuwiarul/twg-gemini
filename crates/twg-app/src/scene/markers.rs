@@ -99,6 +99,7 @@ use crate::{
             hit_test_traffic_light, resolve_active_traffic_light_gizmo_pose,
             resolve_active_traffic_scale_gizmo_pose,
         },
+        viewport_shading::IgnoreViewportShading,
     },
     state::{AppScreen, AppState, PlaybackState, SelectedEntity, ToolMode, UiPointerState},
 };
@@ -309,16 +310,19 @@ pub fn setup_selection_highlight_system(
                 Mesh3d(fill_disc.clone()),
                 MeshMaterial3d(sel_fill_mat),
                 Transform::from_rotation(flat_rot),
+                IgnoreViewportShading,
             ));
             parent.spawn((
                 Mesh3d(outer_ring.clone()),
                 MeshMaterial3d(sel_outer_mat),
                 Transform::from_xyz(0.0, 0.015, 0.0).with_rotation(flat_rot),
+                IgnoreViewportShading,
             ));
             parent.spawn((
                 Mesh3d(inner_ring.clone()),
                 MeshMaterial3d(sel_inner_mat),
                 Transform::from_xyz(0.0, 0.012, 0.0).with_rotation(flat_rot),
+                IgnoreViewportShading,
             ));
         });
 
@@ -350,11 +354,13 @@ pub fn setup_selection_highlight_system(
                 Mesh3d(fill_disc.clone()),
                 MeshMaterial3d(hov_fill_mat),
                 Transform::from_rotation(flat_rot),
+                IgnoreViewportShading,
             ));
             parent.spawn((
                 Mesh3d(outer_ring.clone()),
                 MeshMaterial3d(hov_ring_mat),
                 Transform::from_xyz(0.0, 0.012, 0.0).with_rotation(flat_rot),
+                IgnoreViewportShading,
             ));
         });
 
@@ -394,16 +400,19 @@ pub fn setup_selection_highlight_system(
                 Mesh3d(fill_disc.clone()),
                 MeshMaterial3d(bound_fill_mat),
                 Transform::from_rotation(flat_rot),
+                IgnoreViewportShading,
             ));
             parent.spawn((
                 Mesh3d(outer_ring.clone()),
                 MeshMaterial3d(bound_outer_mat),
                 Transform::from_xyz(0.0, 0.018, 0.0).with_rotation(flat_rot),
+                IgnoreViewportShading,
             ));
             parent.spawn((
                 Mesh3d(inner_ring.clone()),
                 MeshMaterial3d(bound_inner_mat),
                 Transform::from_xyz(0.0, 0.015, 0.0).with_rotation(flat_rot),
+                IgnoreViewportShading,
             ));
         });
 
@@ -443,16 +452,19 @@ pub fn setup_selection_highlight_system(
                 Mesh3d(fill_disc),
                 MeshMaterial3d(pick_fill_mat),
                 Transform::from_rotation(flat_rot),
+                IgnoreViewportShading,
             ));
             parent.spawn((
                 Mesh3d(outer_ring),
                 MeshMaterial3d(pick_outer_mat),
                 Transform::from_xyz(0.0, 0.020, 0.0).with_rotation(flat_rot),
+                IgnoreViewportShading,
             ));
             parent.spawn((
                 Mesh3d(inner_ring),
                 MeshMaterial3d(pick_inner_mat),
                 Transform::from_xyz(0.0, 0.017, 0.0).with_rotation(flat_rot),
+                IgnoreViewportShading,
             ));
         });
 }

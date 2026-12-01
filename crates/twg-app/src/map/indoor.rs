@@ -10,7 +10,7 @@ use bevy::{
 use crossbeam_channel::{Receiver, bounded};
 use twg_shared::models::{BaseLayer, MapMode};
 
-use crate::state::AppState;
+use crate::{scene::viewport_shading::IgnoreViewportShading, state::AppState};
 
 #[derive(Component)]
 pub struct IndoorGroundPlane;
@@ -164,6 +164,7 @@ pub fn setup_indoor_ground(
         MeshMaterial3d(mat),
         Transform::from_xyz(0.0, -0.1, 0.0),
         Visibility::Hidden,
+        IgnoreViewportShading,
         IndoorGroundPlane,
     ));
 
@@ -182,6 +183,7 @@ pub fn setup_indoor_ground(
         MeshMaterial3d(fp_mat),
         Transform::from_xyz(0.0, 0.01, 0.0),
         Visibility::Hidden,
+        IgnoreViewportShading,
         IndoorFloorPlanPlane,
     ));
 }
