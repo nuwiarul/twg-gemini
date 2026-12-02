@@ -132,7 +132,7 @@ tar -C "$DIST_DIR" -czf "$TAR_PATH" "twg-app-linux-${ARCH}"
 # Optional .deb via cargo-deb
 if command -v cargo-deb >/dev/null 2>&1; then
   echo "==> Building Debian package (.deb) via cargo-deb..."
-  cargo deb -p twg-app --no-build --no-strip -o "$DIST_DIR/twg-app-${BRAND_SLUG}_${VERSION}_${ARCH}.deb"
+  cargo deb -p twg-app --no-build --no-strip --deb-version "$VERSION" -o "$DIST_DIR/twg-app-${BRAND_SLUG}_${VERSION}_${ARCH}.deb"
 else
   echo "==> cargo-deb not installed — skipped .deb (install with: cargo install cargo-deb)"
 fi

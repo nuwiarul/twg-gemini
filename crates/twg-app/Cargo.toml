@@ -3,6 +3,7 @@ name = "twg-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Tactical Wall Game 3D — 3D Tactical Simulation & Layar Besar Client"
 
 [dependencies]
 twg-shared = { path = "../twg-shared" }
@@ -39,11 +40,11 @@ priority = "optional"
 depends = "$auto, libvulkan1, libasound2 | libasound2t64, xdg-desktop-portal, ffmpeg"
 assets = [
     ["target/release/twg-app", "usr/bin/twg-app", "755"],
-    ["packaging/linux/twg-app.desktop", "usr/share/applications/twg-app.desktop", "644"],
-    ["packaging/icons/twg-app-256.png", "usr/share/pixmaps/twg-app.png", "644"],
-    ["packaging/icons/twg-app-48.png", "usr/share/icons/hicolor/48x48/apps/twg-app.png", "644"],
-    ["packaging/icons/twg-app-64.png", "usr/share/icons/hicolor/64x64/apps/twg-app.png", "644"],
-    ["packaging/icons/twg-app-128.png", "usr/share/icons/hicolor/128x128/apps/twg-app.png", "644"],
-    ["packaging/icons/twg-app-256.png", "usr/share/icons/hicolor/256x256/apps/twg-app.png", "644"],
-    ["packaging/icons/twg-app-512.png", "usr/share/icons/hicolor/512x512/apps/twg-app.png", "644"],
+    ["../../packaging/linux/twg-app.desktop", "usr/share/applications/twg-app.desktop", "644"],
+    ["../../packaging/icons/twg-app-256.png", "usr/share/pixmaps/twg-app.png", "644"],
+    ["../../packaging/icons/twg-app-48.png", "usr/share/icons/hicolor/48x48/apps/twg-app.png", "644"],
+    ["../../packaging/icons/twg-app-64.png", "usr/share/icons/hicolor/64x64/apps/twg-app.png", "644"],
+    ["../../packaging/icons/twg-app-128.png", "usr/share/icons/hicolor/128x128/apps/twg-app.png", "644"],
+    ["../../packaging/icons/twg-app-256.png", "usr/share/icons/hicolor/256x256/apps/twg-app.png", "644"],
+    ["../../packaging/icons/twg-app-512.png", "usr/share/icons/hicolor/512x512/apps/twg-app.png", "644"],
 ]
