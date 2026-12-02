@@ -209,12 +209,32 @@ Persyaratan:
     Write-Host "==> Creating portable archive: $ZipPath" -ForegroundColor Cyan
     Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -Force
 
-    # Build Inno Setup installer if ISCC.exe is installed
-    $IsccCandidates = @(
-        "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-        "C:\Program Files\Inno Setup 6\ISCC.exe"
-    )
-    $Iscc = $IsccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    # Build Inno Setup installer if ISCC.exe is installed (supports Inno Setup 7 / 6, Program Files, per-user LocalAppData, & PATH)
+    $Iscc = $null
+    if ($env:INNO_SETUP_ISCC -and (Test-Path $env:INNO_SETUP_ISCC)) {
+        $Iscc = $env:INNO_SETUP_ISCC
+    }
+    if (-not $Iscc) {
+        $IsccCmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+        if ($IsccCmd) { $Iscc = $IsccCmd.Source }
+    }
+    if (-not $Iscc) {
+        $IsccCandidates = New-Object System.Collections.Generic.List[string]
+        foreach ($baseDir in @(
+            "C:\Program Files (x86)",
+            "C:\Program Files",
+            (Join-Path $env:LOCALAPPDATA "Programs")
+        )) {
+            if (-not $baseDir -or -not (Test-Path $baseDir)) { continue }
+            $innoDirs = Get-ChildItem -Path $baseDir -Filter "Inno Setup*" -Directory -ErrorAction SilentlyContinue |
+                Sort-Object Name -Descending
+            foreach ($dir in $innoDirs) {
+                $cand = Join-Path $dir.FullName "ISCC.exe"
+                if (Test-Path $cand) { $IsccCandidates.Add($cand) }
+            }
+        }
+        $Iscc = $IsccCandidates | Select-Object -First 1
+    }
     if ($Iscc) {
         Write-Host "==> Inno Setup detected ($Iscc) — building Windows Setup .exe..." -ForegroundColor Cyan
         & $Iscc "/DMyAppVersion=$Version" "/DMyBrandSlug=$BrandSlug" (Join-Path $PSScriptRoot "twg-app.iss")
