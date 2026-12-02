@@ -1254,22 +1254,67 @@ pub fn draw_about_version_modal(ctx: &egui::Context, state: &mut AppState) {
                                 "Platform",
                                 &format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH),
                             );
+                            row(
+                                ui,
+                                "Folder Log",
+                                &crate::logging::logs_dir().display().to_string(),
+                            );
                         });
                 });
 
+            if let Some(crash_path) = crate::logging::latest_crash_file() {
+                let fname = crash_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "crash.log".to_string());
+                ui.add_space(6.0);
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgb(48, 28, 12))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(217, 119, 6)))
+                    .corner_radius(5.0)
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("Crash log terakhir: {fname}"))
+                                .size(10.5)
+                                .color(egui::Color32::from_rgb(253, 230, 138)),
+                        );
+                    });
+            }
+
             ui.add_space(14.0);
-            ui.vertical_centered(|ui| {
-                let close_btn = egui::Button::new(
-                    egui::RichText::new("Tutup")
-                        .size(12.0)
+            ui.horizontal(|ui| {
+                let open_logs_btn = egui::Button::new(
+                    egui::RichText::new("Buka Folder Log")
+                        .size(11.5)
                         .strong()
-                        .color(egui::Color32::WHITE),
+                        .color(egui::Color32::from_rgb(226, 232, 240)),
                 )
-                .fill(egui::Color32::from_rgb(14, 116, 144))
-                .min_size(egui::vec2(110.0, 28.0));
-                if ui.add(close_btn).clicked() {
-                    close_clicked = true;
+                .fill(egui::Color32::from_rgb(30, 41, 59))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(71, 85, 105)))
+                .min_size(egui::vec2(130.0, 28.0));
+                if ui
+                    .add(open_logs_btn)
+                    .on_hover_text("Buka folder log sesi & crash report di File Manager")
+                    .clicked()
+                    && let Err(err) = crate::logging::open_logs_folder()
+                {
+                    state.status_banner = Some(err);
                 }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let close_btn = egui::Button::new(
+                        egui::RichText::new("Tutup")
+                            .size(12.0)
+                            .strong()
+                            .color(egui::Color32::WHITE),
+                    )
+                    .fill(egui::Color32::from_rgb(14, 116, 144))
+                    .min_size(egui::vec2(100.0, 28.0));
+                    if ui.add(close_btn).clicked() {
+                        close_clicked = true;
+                    }
+                });
             });
         });
 

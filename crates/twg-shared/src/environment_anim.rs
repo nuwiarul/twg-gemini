@@ -222,6 +222,14 @@ pub struct WaterTrackedObject {
     /// Fraction of estimated object height submerged below water surface in `HalfSubmerged` mode (`0.15..=0.85`).
     #[serde(default = "default_water_submerge_ratio")]
     pub submerge_ratio: f64,
+    /// Optional custom animation clip slug played continuously while `HalfSubmerged` in water
+    /// (e.g. uploaded `extra_animations` slug like `"berenang"` / `"swim"`, or `"embedded:<clip>"`).
+    /// Empty string = default behavior (`Idle` when stationary, or Route move clip when moving).
+    #[serde(default)]
+    pub half_submerged_anim_slug: String,
+    /// Playback speed multiplier for `half_submerged_anim_slug` (`0.25..=3.0`, default `1.0`).
+    #[serde(default = "default_water_anim_speed")]
+    pub half_submerged_anim_speed: f64,
     /// Duration in seconds to sink completely under water before auto-hiding (`1.0..=60.0`).
     #[serde(default = "default_water_sink_duration")]
     pub sink_duration_sec: f64,
@@ -242,6 +250,9 @@ fn default_water_drift_factor() -> f64 {
 fn default_water_submerge_ratio() -> f64 {
     0.50
 }
+fn default_water_anim_speed() -> f64 {
+    1.0
+}
 fn default_water_sink_duration() -> f64 {
     6.0
 }
@@ -258,6 +269,8 @@ impl WaterTrackedObject {
             drift_enabled: false,
             drift_factor: default_water_drift_factor(),
             submerge_ratio: default_water_submerge_ratio(),
+            half_submerged_anim_slug: String::new(),
+            half_submerged_anim_speed: default_water_anim_speed(),
             sink_duration_sec: default_water_sink_duration(),
             sink_tilt_deg: default_water_sink_tilt(),
             sink_trigger: WaterSinkTrigger::Manual,
@@ -271,6 +284,8 @@ impl WaterTrackedObject {
         };
         self.drift_factor = clamp_f(self.drift_factor, 0.0, 2.0, 0.35);
         self.submerge_ratio = clamp_f(self.submerge_ratio, 0.15, 0.85, 0.50);
+        self.half_submerged_anim_slug = self.half_submerged_anim_slug.trim().to_string();
+        self.half_submerged_anim_speed = clamp_f(self.half_submerged_anim_speed, 0.25, 3.0, 1.0);
         self.sink_duration_sec = clamp_f(self.sink_duration_sec, 1.0, 60.0, 6.0);
         self.sink_tilt_deg = clamp_f(self.sink_tilt_deg, 0.0, 85.0, 24.0);
         self.sink_delay_sec = clamp_f(self.sink_delay_sec, 0.0, 300.0, 0.0);

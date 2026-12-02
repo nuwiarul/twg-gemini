@@ -354,6 +354,31 @@ fn draw_hidden_server_settings_section(
                     .size(10.0)
                     .color(egui::Color32::from_rgb(71, 85, 105)),
             );
+            ui.label(
+                egui::RichText::new("•")
+                    .size(10.0)
+                    .color(egui::Color32::from_rgb(51, 65, 85)),
+            );
+            let log_resp = ui.add(
+                egui::Label::new(
+                    egui::RichText::new("Buka log")
+                        .size(10.0)
+                        .color(egui::Color32::from_rgb(100, 116, 139)),
+                )
+                .sense(egui::Sense::click()),
+            );
+            let log_tip = format!(
+                "Buka folder log & laporan crash:\n{}",
+                crate::logging::logs_dir().display()
+            );
+            if log_resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(log_tip)
+                .clicked()
+                && let Err(err) = crate::logging::open_logs_folder()
+            {
+                state.status_banner = Some(err);
+            }
         });
     });
 

@@ -1626,6 +1626,7 @@ pub fn sync_markers_system(
                 || comp.active_action_key.is_some()
                 || comp.compare_idle_active
                 || route_uses_action_clip
+                || overrides.water_clip_overrides.contains_key(&marker.id)
                 || moving_within_anim_range;
             let desired_tier = if force_lod0 {
                 MarkerLodTier::Lod0
@@ -2657,6 +2658,15 @@ fn collect_scenario_action_asset_paths(state: &AppState) -> Vec<String> {
                     push_unique(&act.model_path);
                 }
             }
+        } else if twg_shared::environment_anim::is_water_anim(anim) {
+            let wcfg = twg_shared::environment_anim::parse_water_anim_config(anim);
+            for obj in &wcfg.water_objects {
+                if obj.behavior == twg_shared::environment_anim::WaterObjectBehavior::HalfSubmerged
+                    && let Some(rel) = resolve_slug(obj.marker_id, &obj.half_submerged_anim_slug)
+                {
+                    push_unique(&rel);
+                }
+            }
         }
     }
 
@@ -2669,13 +2679,17 @@ fn collect_scenario_action_asset_paths(state: &AppState) -> Vec<String> {
 ///   and `Idle|Walk`) switch cleanly to their Walk clip while moving along any route and Idle at rest.
 /// - Custom `model_action` clips (`extra_animations` uploaded on Animated models, or embedded GLB clips)
 ///   override Idle while active, with automatic Route Priority handoff (auto-stop when moving -> Walk).
+/// - `HalfSubmerged` Water objects with a custom clip loop that clip while inside the water polygon.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_markers_system(
     mut commands: Commands,
     time: Res<Time>,
     mut state: ResMut<AppState>,
     mut playback: ResMut<PlaybackState>,
-    bench: Res<crate::scene::benchmark::PerformanceBenchmarkState>,
+    (bench, overrides): (
+        Res<crate::scene::benchmark::PerformanceBenchmarkState>,
+        Res<PlaybackOverrides>,
+    ),
     asset_server: Res<AssetServer>,
     (gltfs, anim_clips, mut anim_graphs): (
         Res<Assets<Gltf>>,
@@ -2890,14 +2904,16 @@ pub fn animate_markers_system(
 
     for (root_entity, mut comp, root_tf) in &mut marker_q {
         let marker_id = comp.id;
+        let water_clip_opt = overrides.water_clip_overrides.get(&marker_id);
         let wants_route_action = playback_active
             && comp.is_walking_now
             && comp.route_move_anim.mode != twg_shared::route_formation::RouteMoveAnimMode::Walk;
         // Far LOD2 units render static `*_idle_lod2.glb` with 0 GPU skinning — skip animation loop in O(1)
-        // ONLY when no special action, route Run/Action clip, or active action slot needs driving!
+        // ONLY when no special action, route Run/Action clip, water clip, or active action slot needs driving!
         if comp.lod_tier == MarkerLodTier::Lod2
             && !has_special_actions
             && !wants_route_action
+            && water_clip_opt.is_none()
             && comp.active_action_key.is_none()
             && comp.action_slots.is_empty()
         {
@@ -2905,6 +2921,7 @@ pub fn animate_markers_system(
         }
         // Fast-path O(1) skip for confirmed static models (Basic Mesh or non-animated GLB) when no action overrides exist
         if !has_special_actions
+            && water_clip_opt.is_none()
             && comp.idle_has_no_anims
             && (comp.walk_child.is_none() || comp.walk_has_no_anims)
             && comp.active_action_key.is_none()
@@ -3313,6 +3330,217 @@ pub fn animate_markers_system(
                             if found_player && calibrated {
                                 comp.active_action_key = Some(slug);
                                 action_applied = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Water HalfSubmerged Clip Override (e.g. swimming / treading water / waving in Ocean/River):
+        // Loops the configured custom clip continuously while the unit is inside an active Water
+        // polygon in `HalfSubmerged` mode — both when stationary (replacing Idle) and when moving
+        // with default Walk (replacing underwater walking). Missing/empty clip falls back to Idle/Walk.
+        if !action_applied
+            && let Some(wclip) = water_clip_opt
+        {
+            let slug = wclip.action_slug.trim().to_string();
+            let clip_speed = if wclip.paused {
+                0.0
+            } else {
+                speed * (wclip.speed as f32).clamp(0.25, 3.0)
+            };
+            if let Some(clip_name) = slug.strip_prefix("embedded:") {
+                if let Some(idle_gltf_h) = comp.gltf_handle.clone()
+                    && let Some(gltf) = gltfs.get(&idle_gltf_h)
+                {
+                    let clip_handle = gltf
+                        .named_animations
+                        .get(clip_name)
+                        .cloned()
+                        .or_else(|| {
+                            clip_name
+                                .strip_prefix('#')
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .and_then(|idx| gltf.animations.get(idx).cloned())
+                        })
+                        .or_else(|| gltf.animations.first().cloned());
+
+                    if let Some(clip_h) = clip_handle {
+                        let (graph_h, node_idx) = comp
+                            .embedded_action_graphs
+                            .entry(slug.clone())
+                            .or_insert_with(|| {
+                                let (graph, node) = AnimationGraph::from_clip(clip_h.clone());
+                                (anim_graphs.add(graph), node)
+                            })
+                            .clone();
+
+                        let idle_root = comp.idle_child.unwrap_or(root_entity);
+                        let mut stack = vec![idle_root];
+                        let mut found_player = false;
+                        while let Some(e) = stack.pop() {
+                            if let Ok((_, mut player, existing_graph_h)) = anim_player_q.get_mut(e)
+                            {
+                                found_player = true;
+                                let needs_graph = existing_graph_h
+                                    .is_none_or(|gh| gh.0.id() != graph_h.id());
+                                if needs_graph {
+                                    commands
+                                        .entity(e)
+                                        .insert(AnimationGraphHandle(graph_h.clone()));
+                                }
+                                let needs_start = !player.is_playing_animation(node_idx)
+                                    || player.playing_animations().count() != 1;
+                                if needs_graph || needs_start {
+                                    player.stop_all();
+                                    player.play(node_idx).repeat().set_speed(clip_speed);
+                                } else if let Some(active) = player.animation_mut(node_idx) {
+                                    active.set_speed(clip_speed);
+                                    if wclip.paused {
+                                        if !active.is_paused() {
+                                            active.pause();
+                                        }
+                                    } else if active.is_paused() {
+                                        active.resume();
+                                    }
+                                }
+                            }
+                            if let Ok(children) = children_q.get(e) {
+                                for child in children.iter() {
+                                    stack.push(child);
+                                }
+                            }
+                        }
+                        if found_player {
+                            comp.active_action_key = Some(slug);
+                            action_applied = true;
+                        }
+                    }
+                }
+            } else if !slug.is_empty() {
+                let rel_path_opt = state
+                    .catalog
+                    .iter()
+                    .find(|c| c.model_path == comp.model_path)
+                    .and_then(|c| {
+                        c.extra_animations
+                            .iter()
+                            .find(|a| a.slug == slug)
+                            .map(|a| a.model_path.clone())
+                    });
+
+                if let Some(rel_path) = rel_path_opt {
+                    let file_ready = state.available_model_paths.contains(&rel_path)
+                        || state.assets_root.join(&rel_path).exists();
+                    if file_ready {
+                        let needs_spawn = comp
+                            .action_slots
+                            .get(&slug)
+                            .is_none_or(|s| s.rel_path != rel_path);
+                        if needs_spawn {
+                            if let Some(old) = comp.action_slots.remove(&slug) {
+                                commands.entity(old.child_entity).despawn();
+                            }
+                            let (gltf_h, scene_h) = preloaded_actions
+                                .assets
+                                .entry(rel_path.clone())
+                                .or_insert_with(|| {
+                                    (
+                                        asset_server.load(rel_path.clone()),
+                                        asset_server.load(
+                                            GltfAssetLabel::Scene(0).from_asset(rel_path.clone()),
+                                        ),
+                                    )
+                                })
+                                .clone();
+                            let child_e = commands
+                                .spawn((
+                                    WorldAssetRoot(scene_h),
+                                    Transform::IDENTITY,
+                                    Visibility::Hidden,
+                                ))
+                                .id();
+                            commands.entity(root_entity).add_child(child_e);
+                            comp.action_slots.insert(
+                                slug.clone(),
+                                ActionSubtreeSlot {
+                                    rel_path,
+                                    child_entity: child_e,
+                                    gltf_handle: gltf_h,
+                                    anim_graph: None,
+                                    base_auto_scale: None,
+                                    applied_scale: 1.0,
+                                    idle_secs: 0.0,
+                                },
+                            );
+                        }
+
+                        let idle_child_opt = comp.idle_child.or(comp.lod2_child);
+                        if let Some(slot) = comp.action_slots.get_mut(&slug) {
+                            let child_e = slot.child_entity;
+                            let calibrated = calibrate_and_apply_action_slot_scale(
+                                &mut commands,
+                                slot,
+                                idle_child_opt,
+                                1.0,
+                                &children_q,
+                                &mesh_aabb_q,
+                            );
+
+                            if let Some(gltf) = gltfs.get(&slot.gltf_handle)
+                                && let Some(clip_h) = gltf.animations.first().cloned()
+                            {
+                                let (graph_h, node_idx) = slot
+                                    .anim_graph
+                                    .get_or_insert_with(|| {
+                                        let (graph, node) = AnimationGraph::from_clip(clip_h.clone());
+                                        (anim_graphs.add(graph), node)
+                                    })
+                                    .clone();
+
+                                let mut stack = vec![child_e];
+                                let mut found_player = false;
+                                while let Some(e) = stack.pop() {
+                                    if let Ok((_, mut player, existing_graph_h)) =
+                                        anim_player_q.get_mut(e)
+                                    {
+                                        found_player = true;
+                                        let needs_graph = existing_graph_h
+                                            .is_none_or(|gh| gh.0.id() != graph_h.id());
+                                        if needs_graph {
+                                            commands
+                                                .entity(e)
+                                                .insert(AnimationGraphHandle(graph_h.clone()));
+                                        }
+                                        let needs_start = !player.is_playing_animation(node_idx)
+                                            || player.playing_animations().count() != 1;
+                                        if needs_graph || needs_start {
+                                            player.stop_all();
+                                            player.play(node_idx).repeat().set_speed(clip_speed);
+                                        } else if let Some(active) = player.animation_mut(node_idx)
+                                        {
+                                            active.set_speed(clip_speed);
+                                            if wclip.paused {
+                                                if !active.is_paused() {
+                                                    active.pause();
+                                                }
+                                            } else if active.is_paused() {
+                                                active.resume();
+                                            }
+                                        }
+                                    }
+                                    if let Ok(children) = children_q.get(e) {
+                                        for child in children.iter() {
+                                            stack.push(child);
+                                        }
+                                    }
+                                }
+
+                                if found_player && calibrated {
+                                    comp.active_action_key = Some(slug);
+                                    action_applied = true;
+                                }
                             }
                         }
                     }

@@ -2957,13 +2957,113 @@ fn draw_water_inspector(
                                             item.submerge_ratio = (pct / 100.0).clamp(0.15, 0.85);
                                         }
                                     });
+
+                                    // Optional custom clip selector (e.g. swimming / treading water / waving)
+                                    let clip_options: Vec<(String, String)> = marker_opt
+                                        .map(|m| {
+                                            crate::ui::model_action_anim::available_actions_for_model(
+                                                state,
+                                                &m.model_path,
+                                            )
+                                        })
+                                        .unwrap_or_default();
+                                    let selected_clip_label =
+                                        if item.half_submerged_anim_slug.trim().is_empty() {
+                                            "Default (Idle)".to_string()
+                                        } else if let Some((_, lbl)) = clip_options
+                                            .iter()
+                                            .find(|(s, _)| s == item.half_submerged_anim_slug.trim())
+                                        {
+                                            lbl.clone()
+                                        } else if let Some(emb) = item
+                                            .half_submerged_anim_slug
+                                            .trim()
+                                            .strip_prefix("embedded:")
+                                        {
+                                            format!("Clip: {emb}")
+                                        } else {
+                                            format!("{} (tidak ada — Idle)", item.half_submerged_anim_slug)
+                                        };
+
+                                    ui.add_space(3.0);
                                     ui.label(
-                                        egui::RichText::new(
-                                            "Cocok digabung dengan Aksi 3D (berenang / melambaikan tangan) dan Rute.",
-                                        )
-                                        .size(9.5)
-                                        .color(egui::Color32::from_rgb(148, 163, 184)),
+                                        egui::RichText::new("Klip Animasi di Air:")
+                                            .size(10.0)
+                                            .color(egui::Color32::from_rgb(253, 230, 138)),
                                     );
+                                    egui::ComboBox::from_id_salt((
+                                        "wat_half_clip",
+                                        anim.id,
+                                        item.marker_id,
+                                    ))
+                                    .width(ui.available_width())
+                                    .truncate()
+                                    .selected_text(&selected_clip_label)
+                                    .show_ui(ui, |ui| {
+                                        if ui
+                                            .selectable_label(
+                                                item.half_submerged_anim_slug.trim().is_empty(),
+                                                "Default (Idle)",
+                                            )
+                                            .clicked()
+                                        {
+                                            item.half_submerged_anim_slug.clear();
+                                        }
+                                        for (slug, lbl) in &clip_options {
+                                            let is_sel =
+                                                item.half_submerged_anim_slug.trim() == slug;
+                                            if ui.selectable_label(is_sel, lbl).clicked() {
+                                                item.half_submerged_anim_slug = slug.clone();
+                                            }
+                                        }
+                                    });
+
+                                    if !item.half_submerged_anim_slug.trim().is_empty() {
+                                        ui.add_space(2.0);
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                egui::RichText::new("Kecepatan Klip:").size(10.0),
+                                            );
+                                            numeric_spinner_w(
+                                                ui,
+                                                ("wat_half_spd", anim.id, item.marker_id),
+                                                &mut item.half_submerged_anim_speed,
+                                                72.0,
+                                                SpinnerConfig {
+                                                    min: 0.25,
+                                                    max: 3.0,
+                                                    step: 0.1,
+                                                    drag_speed: 0.02,
+                                                    decimals: 2,
+                                                    suffix: "x",
+                                                    wrap_around: false,
+                                                },
+                                            );
+                                        });
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Klip aktif otomatis saat objek berada di air (baik diam maupun bergerak rute default).",
+                                            )
+                                            .size(9.5)
+                                            .color(egui::Color32::from_rgb(167, 243, 208)),
+                                        );
+                                    } else if clip_options.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Belum ada klip tambahan pada model ini — memakai Idle. Upload klip (mis. 'Berenang') di Assets -> 3D Models.",
+                                            )
+                                            .size(9.5)
+                                            .color(egui::Color32::from_rgb(148, 163, 184)),
+                                        );
+                                    } else {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Pilih klip seperti 'Berenang' agar aktif otomatis di air, atau biarkan Default (Idle).",
+                                            )
+                                            .size(9.5)
+                                            .color(egui::Color32::from_rgb(148, 163, 184)),
+                                        );
+                                    }
                                 }
                                 WaterObjectBehavior::Sink => {
                                     ui.label(

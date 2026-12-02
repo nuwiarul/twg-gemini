@@ -1393,6 +1393,20 @@ pub fn apply_water_object_interactions(
                             rot_z: marker.rot_z + wave_roll_deg * 0.65,
                         },
                     );
+                    let clip_slug = item.half_submerged_anim_slug.trim();
+                    if !clip_slug.is_empty() && inside_water {
+                        let water_paused = track_opt
+                            .as_ref()
+                            .is_some_and(|t| t.status == AnimRunStatus::Paused);
+                        overrides.water_clip_overrides.insert(
+                            marker.id,
+                            crate::scene::playback::WaterClipOverride {
+                                action_slug: clip_slug.to_string(),
+                                speed: item.half_submerged_anim_speed,
+                                paused: water_paused,
+                            },
+                        );
+                    }
                 }
                 WaterObjectBehavior::Sink => {
                     // Case 1: Live Plot Editor preview for this sinking object
@@ -2739,6 +2753,81 @@ mod tests {
         assert_eq!(
             playback.water_sink_runs.get(&(water_id, sinker.id)).map(|r| r.state),
             Some(WaterSinkRunState::Sunk)
+        );
+    }
+
+    #[test]
+    fn water_half_submerged_custom_clip_and_idle_fallback_work() {
+        let mut state = AppState::new(std::path::PathBuf::new());
+        state.geo_anchor = GeoAnchor::new(115.20, -8.65);
+
+        let swimmer = make_test_marker(&state.geo_anchor, 0.0, 0.0, "Berenang");
+        let idle_wader = make_test_marker(&state.geo_anchor, 5.0, 0.0, "Diam di Air");
+        let on_land = make_test_marker(&state.geo_anchor, 80.0, 0.0, "Di Darat");
+
+        let mut swimmer_obj = twg_shared::environment_anim::WaterTrackedObject::new(
+            swimmer.id,
+            WaterObjectBehavior::HalfSubmerged,
+        );
+        swimmer_obj.half_submerged_anim_slug = "berenang".into();
+        swimmer_obj.half_submerged_anim_speed = 1.35;
+
+        let idle_obj = twg_shared::environment_anim::WaterTrackedObject::new(
+            idle_wader.id,
+            WaterObjectBehavior::HalfSubmerged,
+        );
+
+        let mut land_obj = twg_shared::environment_anim::WaterTrackedObject::new(
+            on_land.id,
+            WaterObjectBehavior::HalfSubmerged,
+        );
+        land_obj.half_submerged_anim_slug = "berenang".into();
+
+        let mut wcfg = WaterAnimConfig::default_for(WaterSimKind::Ocean);
+        wcfg.start_level_m = 0.0;
+        wcfg.wave_height_m = 0.25;
+        wcfg.water_objects = vec![swimmer_obj, idle_obj, land_obj];
+
+        let water_anim = make_water_anim(
+            &state.geo_anchor,
+            &[[-40.0, -40.0], [40.0, -40.0], [40.0, 40.0], [-40.0, 40.0]],
+            &wcfg,
+        );
+        let water_id = water_anim.id;
+        state.anims.push(water_anim);
+        state.markers.extend([swimmer.clone(), idle_wader.clone(), on_land.clone()]);
+
+        let bounds = MarkerWorldBounds::default();
+        let mut playback = PlaybackState::default();
+        playback.enter_play_mode();
+        playback.play_anim(water_id);
+
+        let mut overrides = PlaybackOverrides::default();
+        apply_water_object_interactions(
+            &state,
+            &mut playback,
+            None,
+            &bounds,
+            1.0,
+            1.0,
+            &mut overrides,
+        );
+
+        let clip = overrides
+            .water_clip_overrides
+            .get(&swimmer.id)
+            .expect("HalfSubmerged object with custom clip inside water must emit clip override");
+        assert_eq!(clip.action_slug, "berenang");
+        assert!((clip.speed - 1.35).abs() < 1e-6);
+        assert!(!clip.paused);
+
+        assert!(
+            overrides.water_clip_overrides.get(&idle_wader.id).is_none(),
+            "HalfSubmerged object with empty clip must fall back to Default Idle"
+        );
+        assert!(
+            overrides.water_clip_overrides.get(&on_land.id).is_none(),
+            "HalfSubmerged object outside water polygon must not emit water clip override"
         );
     }
 }

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod branding;
+mod logging;
 mod map;
 mod net;
 mod scene;
@@ -293,6 +294,7 @@ fn clean_absolute_path(path: &std::path::Path) -> PathBuf {
 
 fn main() {
     bootstrap_runtime_environment();
+    logging::init_logging_and_crash_handler(resolve_user_data_dir().join("logs"));
     cleanup_stale_update_backups();
     let assets_dir = resolve_client_assets_dir();
     let asset_path_str = assets_dir.to_string_lossy().into_owned();
@@ -369,6 +371,10 @@ fn main() {
         .insert_resource(updater_bridge)
         .add_plugins(
             DefaultPlugins
+                .set(bevy::log::LogPlugin {
+                    custom_layer: logging::bevy_file_log_layer,
+                    ..default()
+                })
                 .set(WindowPlugin {
                     close_when_requested: false,
                     primary_window: Some(Window {
@@ -456,9 +462,11 @@ fn main() {
             PostUpdate,
             normalize_skinned_mesh_weights_system.before(bevy::asset::AssetEventSystems),
         )
-        .add_systems(Update, ui::handle_close_requests)
+        .add_systems(Update, (ui::handle_close_requests, logging::sync_crash_context_system))
         .add_systems(EguiPrimaryContextPass, egui_root_system)
         .run();
+
+    logging::mark_clean_shutdown();
 }
 
 fn setup_scene_system(

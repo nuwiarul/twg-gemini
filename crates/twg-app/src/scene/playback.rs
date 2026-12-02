@@ -67,6 +67,13 @@ pub struct WaterSinkFxRipple {
     pub radius_m: f32,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaterClipOverride {
+    pub action_slug: String,
+    pub speed: f64,
+    pub paused: bool,
+}
+
 #[derive(Resource, Default)]
 pub struct PlaybackOverrides {
     pub markers: HashMap<Uuid, MarkerPlaybackPose>,
@@ -78,6 +85,9 @@ pub struct PlaybackOverrides {
     pub spawn_hide_fx_rings: Vec<SpawnHideFxRing>,
     /// Active surface ripple/bubble rings around sinking 3D objects in Water animations.
     pub water_sink_ripples: Vec<WaterSinkFxRipple>,
+    /// Continuous custom animation clip overrides for `HalfSubmerged` 3D objects inside active Water
+    /// animations (e.g. swimming / treading water / waving). Cleared each frame in `playback_system`.
+    pub water_clip_overrides: HashMap<Uuid, WaterClipOverride>,
 }
 
 impl PlaybackOverrides {
@@ -129,6 +139,7 @@ pub fn playback_system(
     overrides.visibility.clear();
     overrides.spawn_hide_fx_rings.clear();
     overrides.water_sink_ripples.clear();
+    overrides.water_clip_overrides.clear();
     if !state.is_3d_map_screen() {
         playback.playing = false;
         playback.stop_editor_preview();
