@@ -474,9 +474,109 @@
       font-size: 0.76rem;
     }
 
+    /* ================= LINK VERSI LAMA (old.html) ================= */
+    .hero-legacy-link {
+      position: absolute;
+      top: 16px;
+      right: 16px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(245, 158, 11, 0.36);
+      color: #fde68a;
+      text-decoration: none;
+      font-size: 0.78rem;
+      font-weight: 600;
+      transition: background 0.18s ease, border-color 0.18s ease, transform 0.15s ease;
+    }
+
+    .hero-legacy-link:hover {
+      background: rgba(245, 158, 11, 0.16);
+      border-color: rgba(251, 191, 36, 0.72);
+      color: #ffffff;
+      transform: translateY(-1px);
+    }
+
+    .hero-legacy-link[hidden],
+    .legacy-banner[hidden] {
+      display: none !important;
+    }
+
+    .legacy-banner {
+      margin-top: 24px;
+      padding: 16px 20px;
+      background: linear-gradient(90deg, rgba(30, 41, 59, 0.85), rgba(17, 29, 51, 0.92));
+      border: 1px solid rgba(245, 158, 11, 0.32);
+      border-radius: var(--radius-lg);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .legacy-banner-info {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 240px;
+      flex: 1;
+    }
+
+    .legacy-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: #fbbf24;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .legacy-title {
+      font-size: 0.94rem;
+      font-weight: 700;
+      color: #fef3c7;
+      margin-bottom: 2px;
+    }
+
+    .legacy-desc {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    .btn-legacy {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 9px 16px;
+      border-radius: var(--radius-sm);
+      background: rgba(245, 158, 11, 0.16);
+      border: 1px solid rgba(251, 191, 36, 0.55);
+      color: #fde68a;
+      text-decoration: none;
+      font-size: 0.84rem;
+      font-weight: 700;
+      white-space: nowrap;
+      transition: background 0.16s ease, color 0.16s ease, transform 0.15s ease;
+    }
+
+    .btn-legacy:hover {
+      background: rgba(245, 158, 11, 0.28);
+      color: #ffffff;
+      transform: translateY(-1px);
+    }
+
     /* ================= INFO & PANDUAN SINGKAT ================= */
     .info-section {
-      margin-top: 28px;
+      margin-top: 22px;
       background: var(--bg-surface);
       border: 1px solid var(--border);
       border-radius: var(--radius-lg);
@@ -504,6 +604,16 @@
       font-size: 0.8rem;
       padding-top: 18px;
       border-top: 1px solid var(--border);
+    }
+
+    @media (max-width: 700px) {
+      .hero-legacy-link {
+        position: static;
+        margin-bottom: 14px;
+      }
+      .btn-legacy {
+        width: 100%;
+      }
     }
 
     @media (max-width: 600px) {
@@ -538,6 +648,13 @@
          - Jika lebih dari 3 logo dimasukkan, logo ke-4 dst otomatis disembunyikan.
          ========================================================================= -->
     <header class="hero">
+      <!-- LINK CEPAT VERSI LAMA (pojok kanan atas) — tambahkan atribut hidden atau hapus jika tidak dipakai -->
+      <a class="hero-legacy-link" href="old.html" title="Buka Tactical Wall Game versi lama">
+        <span>&#8634;</span>
+        <span>Versi Lama</span>
+        <span>&rarr;</span>
+      </a>
+
       <div class="brand-logos" aria-label="Logo Instansi">
         <!-- LOGO 1 (Kiri) -->
         <div class="logo-slot">
@@ -564,7 +681,7 @@
       </p>
 
       <div class="release-meta">
-        <span class="meta-chip version">Versi Terbaru: <strong>v1.2.0</strong></span>
+        <span class="meta-chip version">Versi Terbaru: <strong>v1.3.0</strong></span>
         <span class="meta-chip">Engine: <strong>Native 3D (64-bit)</strong></span>
         <span class="meta-chip">Mode: <strong>Plot Editor &bull; Play Tactical &bull; Layar Besar</strong></span>
       </div>
@@ -628,8 +745,8 @@
               </div>
             </div>
             <div class="download-item-bottom">
-              <span class="item-meta">TWG-3D-polda-bali-Setup-x64-v1.2.0.exe</span>
-              <a class="btn-download" href="releases/TWG-3D-polda-bali-Setup-x64-v1.2.0.exe" download>
+              <span class="item-meta">TWG-3D-polda-bali-Setup-x64-v1.3.0.exe</span>
+              <a class="btn-download" href="releases/TWG-3D-polda-bali-Setup-x64-v1.3.0.exe" download>
                 &#8681; Unduh Installer
               </a>
             </div>
@@ -648,8 +765,8 @@
               </div>
             </div>
             <div class="download-item-bottom">
-              <span class="item-meta">twg-app-polda-bali-windows-x64-v1.2.0.zip</span>
-              <a class="btn-download secondary" href="releases/twg-app-polda-bali-windows-x64-v1.2.0.zip" download>
+              <span class="item-meta">twg-app-polda-bali-windows-x64-v1.3.0.zip</span>
+              <a class="btn-download secondary" href="releases/twg-app-polda-bali-windows-x64-v1.3.0.zip" download>
                 &#8681; Unduh Portable
               </a>
             </div>
@@ -668,8 +785,8 @@
               </div>
             </div>
             <div class="download-item-bottom">
-              <span class="item-meta">twg-app-polda-bali-windows-arm64-v1.2.0.zip</span>
-              <a class="btn-download secondary" href="releases/twg-app-polda-bali-windows-arm64-v1.2.0.zip" download>
+              <span class="item-meta">twg-app-polda-bali-windows-arm64-v1.3.0.zip</span>
+              <a class="btn-download secondary" href="releases/twg-app-polda-bali-windows-arm64-v1.3.0.zip" download>
                 &#8681; Unduh ARM64
               </a>
             </div>
@@ -723,8 +840,8 @@
               </div>
             </div>
             <div class="download-item-bottom">
-              <span class="item-meta">TWG-3D-polda-bali-x86_64-v1.2.0.AppImage</span>
-              <a class="btn-download" href="releases/TWG-3D-polda-bali-x86_64-v1.2.0.AppImage" download>
+              <span class="item-meta">TWG-3D-polda-bali-x86_64-v1.3.0.AppImage</span>
+              <a class="btn-download" href="releases/TWG-3D-polda-bali-x86_64-v1.3.0.AppImage" download>
                 &#8681; Unduh AppImage
               </a>
             </div>
@@ -743,8 +860,8 @@
               </div>
             </div>
             <div class="download-item-bottom">
-              <span class="item-meta">twg-app-polda-bali_1.2.0_x86_64.deb</span>
-              <a class="btn-download secondary" href="releases/twg-app-polda-bali_1.2.0_x86_64.deb" download>
+              <span class="item-meta">twg-app-polda-bali_1.3.0_x86_64.deb</span>
+              <a class="btn-download secondary" href="releases/twg-app-polda-bali_1.3.0_x86_64.deb" download>
                 &#8681; Unduh .DEB
               </a>
             </div>
@@ -763,8 +880,8 @@
               </div>
             </div>
             <div class="download-item-bottom">
-              <span class="item-meta">twg-app-polda-bali-linux-x86_64-v1.2.0.tar.gz</span>
-              <a class="btn-download secondary" href="releases/twg-app-polda-bali-linux-x86_64-v1.2.0.tar.gz" download>
+              <span class="item-meta">twg-app-polda-bali-linux-x86_64-v1.3.0.tar.gz</span>
+              <a class="btn-download secondary" href="releases/twg-app-polda-bali-linux-x86_64-v1.3.0.tar.gz" download>
                 &#8681; Unduh .TAR.GZ
               </a>
             </div>
@@ -783,8 +900,8 @@
               </div>
             </div>
             <div class="download-item-bottom">
-              <span class="item-meta">twg-app-polda-bali-1.2.0-1.x86_64.rpm</span>
-              <a class="btn-download secondary" href="releases/twg-app-polda-bali-1.2.0-1.x86_64.rpm" download>
+              <span class="item-meta">twg-app-polda-bali-1.3.0-1.x86_64.rpm</span>
+              <a class="btn-download secondary" href="releases/twg-app-polda-bali-1.3.0-1.x86_64.rpm" download>
                 &#8681; Unduh .RPM
               </a>
             </div>
@@ -802,8 +919,8 @@
               </div>
             </div>
             <div class="download-item-bottom">
-              <span class="item-meta">TWG-3D-polda-bali-aarch64-v1.2.0.AppImage</span>
-              <a class="btn-download secondary" href="releases/TWG-3D-polda-bali-aarch64-v1.2.0.AppImage" download>
+              <span class="item-meta">TWG-3D-polda-bali-aarch64-v1.3.0.AppImage</span>
+              <a class="btn-download secondary" href="releases/TWG-3D-polda-bali-aarch64-v1.3.0.AppImage" download>
                 &#8681; Unduh ARM64
               </a>
             </div>
@@ -855,8 +972,8 @@
               </div>
             </div>
             <div class="download-item-bottom">
-              <span class="item-meta">TWG-3D-polda-bali-macOS-arm64-v1.2.0.dmg</span>
-              <a class="btn-download" href="releases/TWG-3D-polda-bali-macOS-arm64-v1.2.0.dmg" download>
+              <span class="item-meta">TWG-3D-polda-bali-macOS-arm64-v1.3.0.dmg</span>
+              <a class="btn-download" href="releases/TWG-3D-polda-bali-macOS-arm64-v1.3.0.dmg" download>
                 &#8681; Unduh Apple Silicon
               </a>
             </div>
@@ -875,8 +992,8 @@
               </div>
             </div>
             <div class="download-item-bottom">
-              <span class="item-meta">TWG-3D-polda-bali-macOS-x86_64-v1.2.0.dmg</span>
-              <a class="btn-download secondary" href="releases/TWG-3D-polda-bali-macOS-x86_64-v1.2.0.dmg" download>
+              <span class="item-meta">TWG-3D-polda-bali-macOS-x64-v1.3.0.dmg</span>
+              <a class="btn-download secondary" href="releases/TWG-3D-polda-bali-macOS-x64-v1.3.0.dmg" download>
                 &#8681; Unduh Intel
               </a>
             </div>
@@ -895,8 +1012,8 @@
               </div>
             </div>
             <div class="download-item-bottom">
-              <span class="item-meta">TWG-3D-polda-bali-macOS-universal-v1.2.0.dmg</span>
-              <a class="btn-download secondary" href="releases/TWG-3D-polda-bali-macOS-universal-v1.2.0.dmg" download>
+              <span class="item-meta">TWG-3D-polda-bali-macOS-universal-v1.3.0.dmg</span>
+              <a class="btn-download secondary" href="releases/TWG-3D-polda-bali-macOS-universal-v1.3.0.dmg" download>
                 &#8681; Unduh Universal
               </a>
             </div>
@@ -915,8 +1032,8 @@
               </div>
             </div>
             <div class="download-item-bottom">
-              <span class="item-meta">TWG-3D-polda-bali-macos-arm64-v1.2.0.tar.gz</span>
-              <a class="btn-download secondary" href="releases/TWG-3D-polda-bali-macos-arm64-v1.2.0.tar.gz" download>
+              <span class="item-meta">TWG-3D-polda-bali-macos-arm64-v1.3.0.tar.gz</span>
+              <a class="btn-download secondary" href="releases/TWG-3D-polda-bali-macos-arm64-v1.3.0.tar.gz" download>
                 &#8681; Unduh Portable
               </a>
             </div>
@@ -981,6 +1098,32 @@
       </article>
       -->
 
+    </section>
+
+    <!-- =========================================================================
+         BANNER LINK TACTICAL WALL GAME VERSI LAMA (old.html)
+         Hapus blok <section> ini atau tambahkan atribut hidden jika tidak dipakai.
+         ========================================================================= -->
+    <section class="legacy-banner" aria-label="Tactical Wall Game Versi Lama">
+      <div class="legacy-banner-info">
+        <div class="legacy-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+            <path d="M3 3v5h5"></path>
+            <path d="M12 7v5l3 2"></path>
+          </svg>
+        </div>
+        <div>
+          <div class="legacy-title">Mencari Tactical Wall Game Versi Lama?</div>
+          <div class="legacy-desc">
+            Akses halaman Tactical Wall Game versi sebelumnya untuk skenario lama atau perangkat non-3D.
+          </div>
+        </div>
+      </div>
+      <a class="btn-legacy" href="old.html">
+        <span>Buka Versi Lama</span>
+        <span>&rarr;</span>
+      </a>
     </section>
 
     <!-- Informasi Minimum Sistem & Panduan Singkat -->
