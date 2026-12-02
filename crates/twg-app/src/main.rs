@@ -2326,6 +2326,38 @@ fn process_net_events_system(
                             playback.push_diversion_toggle(aid, is_div, trig);
                         }
                     }
+                    "water_sink_play" => {
+                        let aid = msg
+                            .payload
+                            .get("anim_id")
+                            .and_then(|v| v.as_str())
+                            .and_then(|s| uuid::Uuid::parse_str(s).ok());
+                        let mid = msg
+                            .payload
+                            .get("marker_id")
+                            .and_then(|v| v.as_str())
+                            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                            .or(msg.marker_id);
+                        if let (Some(aid), Some(mid)) = (aid, mid) {
+                            playback.trigger_water_sink(aid, mid);
+                        }
+                    }
+                    "water_sink_reset" => {
+                        let aid = msg
+                            .payload
+                            .get("anim_id")
+                            .and_then(|v| v.as_str())
+                            .and_then(|s| uuid::Uuid::parse_str(s).ok());
+                        let mid = msg
+                            .payload
+                            .get("marker_id")
+                            .and_then(|v| v.as_str())
+                            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                            .or(msg.marker_id);
+                        if let (Some(aid), Some(mid)) = (aid, mid) {
+                            playback.reset_water_sink(aid, mid);
+                        }
+                    }
                     "set_speed" => {
                         if let Some(spd) = msg
                             .payload

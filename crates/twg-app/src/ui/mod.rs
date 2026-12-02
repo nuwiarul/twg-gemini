@@ -412,6 +412,37 @@ pub fn egui_root_system(
             &playback,
             time.elapsed_secs_f64(),
         );
+        // Disaster warning HUDs (Earthquake, Wind/Tornado, Tsunami, Landslide) below Layar Besar topbar
+        let big_disaster_rect = egui::Rect::from_min_max(
+            egui::pos2(center_rect.min.x, center_rect.min.y + 46.0),
+            center_rect.max,
+        );
+        overlays::draw_earthquake_hud(ctx, big_disaster_rect, &earthquake_pool, time.elapsed_secs());
+        overlays::draw_wind_hud(
+            ctx,
+            big_disaster_rect,
+            &wind_pool,
+            !earthquake_pool.active_hud_alerts.is_empty(),
+            time.elapsed_secs(),
+        );
+        let big_prior_hud_slots = (!earthquake_pool.active_hud_alerts.is_empty() as usize)
+            + (!wind_pool.active_hud_alerts.is_empty() as usize);
+        overlays::draw_tsunami_hud(
+            ctx,
+            big_disaster_rect,
+            &tsunami_pool,
+            big_prior_hud_slots,
+            time.elapsed_secs(),
+        );
+        let big_prior_ls_slots =
+            big_prior_hud_slots + (!tsunami_pool.active_hud_alerts.is_empty() as usize);
+        overlays::draw_landslide_hud(
+            ctx,
+            big_disaster_rect,
+            &landslide_pool,
+            big_prior_ls_slots,
+            time.elapsed_secs(),
+        );
         crate::branding::draw_layar_besar_brand_hud(ctx, center_rect);
         overlays::draw_compass_and_telemetry_hud(
             ctx,
@@ -612,6 +643,14 @@ pub fn egui_root_system(
     );
 
     overlays::draw_play_rts_overlay(ctx, center_rect, &state, &playback, &play_rts);
+    overlays::draw_play_rts_control_panel(
+        ctx,
+        center_rect,
+        &state,
+        &playback,
+        &mut play_rts,
+        &ws,
+    );
     overlays::draw_terrain_sculpt_hud(ctx, center_rect, &terrain_sculpt);
     overlays::draw_earthquake_hud(ctx, center_rect, &earthquake_pool, time.elapsed_secs());
     overlays::draw_wind_hud(

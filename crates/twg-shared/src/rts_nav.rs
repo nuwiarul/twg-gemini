@@ -325,6 +325,143 @@ pub fn nudge_point_to_free_space(
     p
 }
 
+/// Tactical formation geometry for Play Skenario & Play Tactical RTS group movement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RtsFormationKind {
+    /// Balanced rectangular grid (default).
+    #[default]
+    Grid,
+    /// Single-file convoy / column trailing behind the heading.
+    Column,
+    /// Side-by-side skirmish / barricade line perpendicular to heading.
+    Line,
+    /// V-shaped wedge with point leader at the tip.
+    Wedge,
+    /// 360-degree ring surrounding the target point (facing inward).
+    Circle,
+    /// Preserves each unit's original relative offset from the group centroid.
+    KeepRelative,
+}
+
+impl RtsFormationKind {
+    pub const ALL: &'static [Self] = &[
+        Self::Grid,
+        Self::Column,
+        Self::Line,
+        Self::Wedge,
+        Self::Circle,
+        Self::KeepRelative,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Grid => "Kotak",
+            Self::Column => "Konvoi",
+            Self::Line => "Berjajar",
+            Self::Wedge => "Panah V",
+            Self::Circle => "Melingkar",
+            Self::KeepRelative => "Bentuk Asli",
+        }
+    }
+}
+
+/// Spacing density multiplier for RTS formations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RtsFormationSpacing {
+    Tight,
+    #[default]
+    Normal,
+    Wide,
+}
+
+impl RtsFormationSpacing {
+    pub const ALL: &'static [Self] = &[Self::Tight, Self::Normal, Self::Wide];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Tight => "Rapat",
+            Self::Normal => "Normal",
+            Self::Wide => "Lebar",
+        }
+    }
+
+    pub fn multiplier(self) -> f64 {
+        match self {
+            Self::Tight => 0.55,
+            Self::Normal => 1.0,
+            Self::Wide => 2.25,
+        }
+    }
+}
+
+/// Computes `(unit_id, formation_target_xz, facing_deg, local_lat_lon_offset)` so the
+/// RTS movement controller can assemble and maintain the chosen formation *while marching*
+/// along the path (even around turns/obstacles), not only at the final destination.
+///
+/// `local_lat_lon_offset = [lat, lon]` is expressed in the formation's heading frame relative to
+/// the formation centroid (`lat` = right, `lon` = forward). When `goal_xz` coincides with the
+/// group centroid (in-place re-formation), `fallback_heading_xz` preserves the group's facing.
+pub fn compute_formation_marching_slots(
+    units: &[(Uuid, [f64; 2], f64)],
+    goal_xz: [f64; 2],
+    fallback_heading_xz: Option<[f64; 2]>,
+    obstacles: &[ObstacleShape],
+    kind: RtsFormationKind,
+    spacing_preset: RtsFormationSpacing,
+) -> Vec<(Uuid, [f64; 2], f64, [f64; 2])> {
+    let targets = compute_formation_targets_inner(
+        units,
+        goal_xz,
+        fallback_heading_xz,
+        obstacles,
+        kind,
+        spacing_preset,
+    );
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    let inv = 1.0 / targets.len() as f64;
+    let avg_x = targets.iter().map(|t| t.1[0]).sum::<f64>() * inv;
+    let avg_z = targets.iter().map(|t| t.1[1]).sum::<f64>() * inv;
+
+    // Heading frame used to project each slot's offset into heading-local (lat, lon)
+    let mut cx = 0.0_f64;
+    let mut cz = 0.0_f64;
+    for &(_, p, _) in units {
+        cx += p[0];
+        cz += p[1];
+    }
+    cx *= inv;
+    cz *= inv;
+    let (fx, fz) = resolve_formation_heading([goal_xz[0] - cx, goal_xz[1] - cz], fallback_heading_xz);
+    let (rx, rz) = (-fz, fx);
+
+    targets
+        .into_iter()
+        .map(|(id, slot, face)| {
+            let ox = slot[0] - avg_x;
+            let oz = slot[1] - avg_z;
+            let lat = ox * rx + oz * rz;
+            let lon = ox * fx + oz * fz;
+            (id, slot, face, [lat, lon])
+        })
+        .collect()
+}
+
+fn resolve_formation_heading(delta_xz: [f64; 2], fallback_heading_xz: Option<[f64; 2]>) -> (f64, f64) {
+    let dlen = delta_xz[0].hypot(delta_xz[1]);
+    if dlen > 1e-4 {
+        return (delta_xz[0] / dlen, delta_xz[1] / dlen);
+    }
+    if let Some([hx, hz]) = fallback_heading_xz {
+        let hlen = hx.hypot(hz);
+        if hlen > 1e-4 {
+            return (hx / hlen, hz / hlen);
+        }
+    }
+    (0.0, 1.0)
+}
+
 /// Computes non-overlapping grid formation target positions around `goal_xz` for 1 or many
 /// selected units, aligned to the travel heading from group centroid -> `goal_xz`, and assigns
 /// each unit to the nearest slot (with 2-opt uncrossing) so units never collide or cross paths.
@@ -335,6 +472,35 @@ pub fn compute_formation_targets(
     units: &[(Uuid, [f64; 2], f64)],
     goal_xz: [f64; 2],
     obstacles: &[ObstacleShape],
+) -> Vec<(Uuid, [f64; 2], f64)> {
+    compute_formation_targets_ex(
+        units,
+        goal_xz,
+        obstacles,
+        RtsFormationKind::Grid,
+        RtsFormationSpacing::Normal,
+    )
+}
+
+/// Computes tactical formation target positions around `goal_xz` using the chosen
+/// `RtsFormationKind` and `RtsFormationSpacing`.
+pub fn compute_formation_targets_ex(
+    units: &[(Uuid, [f64; 2], f64)],
+    goal_xz: [f64; 2],
+    obstacles: &[ObstacleShape],
+    kind: RtsFormationKind,
+    spacing_preset: RtsFormationSpacing,
+) -> Vec<(Uuid, [f64; 2], f64)> {
+    compute_formation_targets_inner(units, goal_xz, None, obstacles, kind, spacing_preset)
+}
+
+fn compute_formation_targets_inner(
+    units: &[(Uuid, [f64; 2], f64)],
+    goal_xz: [f64; 2],
+    fallback_heading_xz: Option<[f64; 2]>,
+    obstacles: &[ObstacleShape],
+    kind: RtsFormationKind,
+    spacing_preset: RtsFormationSpacing,
 ) -> Vec<(Uuid, [f64; 2], f64)> {
     if units.is_empty() {
         return Vec::new();
@@ -352,14 +518,7 @@ pub fn compute_formation_targets(
     cx /= n as f64;
     cz /= n as f64;
 
-    let dx = goal_xz[0] - cx;
-    let dz = goal_xz[1] - cz;
-    let dlen = dx.hypot(dz);
-    let (fx, fz) = if dlen > 1e-4 {
-        (dx / dlen, dz / dlen)
-    } else {
-        (0.0, 1.0)
-    };
+    let (fx, fz) = resolve_formation_heading([goal_xz[0] - cx, goal_xz[1] - cz], fallback_heading_xz);
     // Match glTF `+Z`-forward yaw convention: forward = (sin(yaw), cos(yaw))
     let heading_deg = fx.atan2(fz).to_degrees().rem_euclid(360.0);
     let (rx, rz) = (-fz, fx);
@@ -370,30 +529,97 @@ pub fn compute_formation_targets(
         return vec![(id, free, heading_deg)];
     }
 
-    let spacing = (max_r * 2.55).clamp(2.4, 15.0);
-    let cols = (n as f64).sqrt().ceil() as usize;
-    let rows = n.div_ceil(cols);
+    let sp_mult = spacing_preset.multiplier();
+    let spacing = ((max_r * 3.0).clamp(3.0, 18.0) * sp_mult).clamp(1.35, 42.0);
+
+    // KeepRelative preserves each unit's exact original offset from the group centroid (1-to-1)
+    if kind == RtsFormationKind::KeepRelative {
+        let mut out = Vec::with_capacity(n);
+        let mut claimed = Vec::with_capacity(n);
+        for &(id, pos, r) in units {
+            let ox = (pos[0] - cx) * sp_mult;
+            let oz = (pos[1] - cz) * sp_mult;
+            let raw = [goal_xz[0] + ox, goal_xz[1] + oz];
+            let free = nudge_point_to_free_space(
+                raw,
+                r + 0.35,
+                obstacles,
+                &claimed,
+                (r * 1.8 * sp_mult.min(1.0)).clamp(0.85, 6.0),
+            );
+            claimed.push(free);
+            out.push((id, free, heading_deg));
+        }
+        return out;
+    }
 
     let mut raw_slots: Vec<[f64; 2]> = Vec::with_capacity(n);
-    for idx in 0..n {
-        let r_i = idx / cols;
-        let c_i = idx % cols;
-        let row_count = if r_i + 1 == rows {
-            n - r_i * cols
-        } else {
-            cols
-        };
-        let lat = (c_i as f64 - (row_count as f64 - 1.0) * 0.5) * spacing;
-        let lon = -((r_i as f64 - (rows as f64 - 1.0) * 0.5) * spacing);
-        let sx = goal_xz[0] + rx * lat + fx * lon;
-        let sz = goal_xz[1] + rz * lat + fz * lon;
-        raw_slots.push([sx, sz]);
+    match kind {
+        RtsFormationKind::Grid => {
+            let cols = (n as f64).sqrt().ceil() as usize;
+            let rows = n.div_ceil(cols);
+            for idx in 0..n {
+                let r_i = idx / cols;
+                let c_i = idx % cols;
+                let row_count = if r_i + 1 == rows {
+                    n - r_i * cols
+                } else {
+                    cols
+                };
+                let lat = (c_i as f64 - (row_count as f64 - 1.0) * 0.5) * spacing;
+                let lon = -((r_i as f64 - (rows as f64 - 1.0) * 0.5) * spacing);
+                raw_slots.push([
+                    goal_xz[0] + rx * lat + fx * lon,
+                    goal_xz[1] + rz * lat + fz * lon,
+                ]);
+            }
+        }
+        RtsFormationKind::Column => {
+            for idx in 0..n {
+                let lon = -(idx as f64) * spacing;
+                raw_slots.push([goal_xz[0] + fx * lon, goal_xz[1] + fz * lon]);
+            }
+        }
+        RtsFormationKind::Line => {
+            for idx in 0..n {
+                let lat = (idx as f64 - (n as f64 - 1.0) * 0.5) * spacing;
+                raw_slots.push([goal_xz[0] + rx * lat, goal_xz[1] + rz * lat]);
+            }
+        }
+        RtsFormationKind::Wedge => {
+            for idx in 0..n {
+                if idx == 0 {
+                    raw_slots.push(goal_xz);
+                } else {
+                    let rank = idx.div_ceil(2) as f64;
+                    let side = if idx % 2 == 1 { -1.0 } else { 1.0 };
+                    let lat = side * rank * spacing * 0.92;
+                    let lon = -rank * spacing * 0.85;
+                    raw_slots.push([
+                        goal_xz[0] + rx * lat + fx * lon,
+                        goal_xz[1] + rz * lat + fz * lon,
+                    ]);
+                }
+            }
+        }
+        RtsFormationKind::Circle => {
+            let radius = ((n as f64 * spacing) / std::f64::consts::TAU).max(spacing * 1.15);
+            let base_ang = fz.atan2(fx);
+            for idx in 0..n {
+                let ang = base_ang + (idx as f64 / n as f64) * std::f64::consts::TAU;
+                raw_slots.push([
+                    goal_xz[0] + ang.cos() * radius,
+                    goal_xz[1] + ang.sin() * radius,
+                ]);
+            }
+        }
+        RtsFormationKind::KeepRelative => unreachable!(),
     }
 
     // Nudge any slot landing inside a building/obstacle to nearest free spot
     let mut slots: Vec<[f64; 2]> = Vec::with_capacity(n);
     for s in raw_slots {
-        let free = nudge_point_to_free_space(s, max_r + 0.35, obstacles, &slots, spacing * 0.72);
+        let free = nudge_point_to_free_space(s, max_r + 0.35, obstacles, &slots, spacing * 0.68);
         slots.push(free);
     }
 
@@ -441,7 +667,21 @@ pub fn compute_formation_targets(
     units
         .iter()
         .enumerate()
-        .map(|(i, &(id, _, _))| (id, slots[assign[i]], heading_deg))
+        .map(|(i, &(id, _, _))| {
+            let slot = slots[assign[i]];
+            let face = if kind == RtsFormationKind::Circle {
+                let tx = goal_xz[0] - slot[0];
+                let tz = goal_xz[1] - slot[1];
+                if tx.hypot(tz) > 1e-4 {
+                    tx.atan2(tz).to_degrees().rem_euclid(360.0)
+                } else {
+                    heading_deg
+                }
+            } else {
+                heading_deg
+            };
+            (id, slot, face)
+        })
         .collect()
 }
 

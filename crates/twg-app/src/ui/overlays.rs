@@ -1001,6 +1001,382 @@ pub fn draw_play_rts_overlay(
     painter.galley(pill_rect.min + pad, galley, text_col);
 }
 
+/// Floating compact bottom-right RTS Tactical Control Panel for **Play Skenario** & **Play Tactical**.
+/// Lets the operator pick formation geometry, spacing density, movement speed preset/slider,
+/// and quickly halt or reset RTS-controlled units (automatically hidden on read-only Layar Besar).
+pub fn draw_play_rts_control_panel(
+    ctx: &egui::Context,
+    clip_rect: egui::Rect,
+    state: &AppState,
+    playback: &PlaybackState,
+    play_rts: &mut PlayRtsState,
+    ws: &crate::net::ws_client::WsClientBridge,
+) {
+    if !playback.play_test_mode || state.is_big_screen() {
+        return;
+    }
+
+    use crate::scene::play_rts::RtsSpeedMode;
+    use twg_shared::rts_nav::{RtsFormationKind, RtsFormationSpacing};
+
+    let sel_cnt = play_rts.selected_unit_ids.len();
+    let has_moving = play_rts.has_active_moving_units();
+    let has_changes = play_rts.has_runtime_changes();
+
+    let border_col = if sel_cnt > 0 {
+        egui::Color32::from_rgba_unmultiplied(16, 185, 129, 210)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(56, 189, 248, 165)
+    };
+
+    egui::Area::new(egui::Id::new("twg_play_rts_control_panel"))
+        .order(egui::Order::Foreground)
+        .interactable(true)
+        .pivot(egui::Align2::RIGHT_BOTTOM)
+        .fixed_pos(egui::pos2(
+            clip_rect.right() - 14.0,
+            clip_rect.bottom() - 44.0,
+        ))
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgba_unmultiplied(11, 18, 30, 234))
+                .stroke(egui::Stroke::new(1.2, border_col))
+                .corner_radius(8.0)
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    let panel_w = if play_rts.control_panel_collapsed {
+                        182.0
+                    } else {
+                        262.0
+                    };
+                    ui.set_width(panel_w);
+
+                    // Header row: Title + Selected Unit Badge + Collapse toggle
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("KONTROL RTS")
+                                .size(10.5)
+                                .strong()
+                                .color(egui::Color32::from_rgb(167, 243, 208)),
+                        );
+                        let (badge_txt, badge_bg, badge_fg) = if sel_cnt > 0 {
+                            (
+                                format!("{sel_cnt} Unit"),
+                                egui::Color32::from_rgb(6, 95, 70),
+                                egui::Color32::from_rgb(167, 243, 208),
+                            )
+                        } else {
+                            (
+                                "Siap".to_string(),
+                                egui::Color32::from_rgb(30, 41, 59),
+                                egui::Color32::from_rgb(148, 163, 184),
+                            )
+                        };
+                        egui::Frame::new()
+                            .fill(badge_bg)
+                            .corner_radius(4.0)
+                            .inner_margin(egui::Margin::symmetric(5, 1))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(badge_txt)
+                                        .size(9.5)
+                                        .strong()
+                                        .color(badge_fg),
+                                );
+                            });
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                let (btn_rect, btn_resp) = ui.allocate_exact_size(
+                                    egui::vec2(22.0, 18.0),
+                                    egui::Sense::click(),
+                                );
+                                let hovered = btn_resp.hovered();
+                                let bg_col = if hovered {
+                                    egui::Color32::from_rgb(51, 65, 85)
+                                } else {
+                                    egui::Color32::from_rgb(30, 41, 59)
+                                };
+                                let border_c = if hovered {
+                                    egui::Color32::from_rgb(125, 211, 252)
+                                } else {
+                                    egui::Color32::from_rgb(71, 85, 105)
+                                };
+                                let fg_col = if hovered {
+                                    egui::Color32::WHITE
+                                } else {
+                                    egui::Color32::from_rgb(203, 213, 225)
+                                };
+                                let p = ui.painter();
+                                p.rect_filled(btn_rect, 4.0, bg_col);
+                                p.rect_stroke(
+                                    btn_rect,
+                                    4.0,
+                                    egui::Stroke::new(1.0, border_c),
+                                    egui::StrokeKind::Inside,
+                                );
+                                // Crisp vector chevron (no Unicode font glyph dependency)
+                                let c = btn_rect.center();
+                                let chevron = egui::Stroke::new(1.8, fg_col);
+                                if play_rts.control_panel_collapsed {
+                                    // Point up (^) to expand
+                                    let left = egui::pos2(c.x - 4.2, c.y + 2.0);
+                                    let tip = egui::pos2(c.x, c.y - 2.3);
+                                    let right = egui::pos2(c.x + 4.2, c.y + 2.0);
+                                    p.line_segment([left, tip], chevron);
+                                    p.line_segment([tip, right], chevron);
+                                } else {
+                                    // Point down (v) to collapse
+                                    let left = egui::pos2(c.x - 4.2, c.y - 2.0);
+                                    let tip = egui::pos2(c.x, c.y + 2.3);
+                                    let right = egui::pos2(c.x + 4.2, c.y - 2.0);
+                                    p.line_segment([left, tip], chevron);
+                                    p.line_segment([tip, right], chevron);
+                                }
+                                if btn_resp
+                                    .on_hover_text(if play_rts.control_panel_collapsed {
+                                        "Buka panel formasi & kecepatan RTS"
+                                    } else {
+                                        "Lipat panel RTS"
+                                    })
+                                    .clicked()
+                                {
+                                    play_rts.control_panel_collapsed =
+                                        !play_rts.control_panel_collapsed;
+                                }
+                            },
+                        );
+                    });
+
+                    if play_rts.control_panel_collapsed {
+                        return;
+                    }
+
+                    ui.add_space(5.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+
+                    // 1. Formation Geometry (6 tactical modes in crisp 3x2 grid)
+                    ui.label(
+                        egui::RichText::new("Formasi Gerak:")
+                            .size(10.0)
+                            .strong()
+                            .color(egui::Color32::from_rgb(186, 230, 253)),
+                    );
+                    ui.add_space(2.0);
+                    for row in RtsFormationKind::ALL.chunks(3) {
+                        ui.columns(3, |cols| {
+                            for (i, &kind) in row.iter().enumerate() {
+                                let sel = play_rts.formation_kind == kind;
+                                let btn = egui::Button::new(
+                                    egui::RichText::new(kind.label())
+                                        .size(9.5)
+                                        .strong()
+                                        .color(if sel {
+                                            egui::Color32::WHITE
+                                        } else {
+                                            egui::Color32::from_rgb(203, 213, 225)
+                                        }),
+                                )
+                                .fill(if sel {
+                                    egui::Color32::from_rgb(5, 150, 105)
+                                } else {
+                                    egui::Color32::from_rgb(24, 35, 52)
+                                })
+                                .min_size(egui::vec2(cols[i].available_width(), 22.0));
+                                if cols[i].add(btn).clicked() {
+                                    play_rts.formation_kind = kind;
+                                    play_rts.pending_reformation = true;
+                                }
+                            }
+                        });
+                        ui.add_space(2.0);
+                    }
+
+                    ui.add_space(3.0);
+
+                    // 2. Formation Spacing Density
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Jarak:")
+                                .size(10.0)
+                                .color(egui::Color32::from_rgb(148, 163, 184)),
+                        );
+                        ui.columns(3, |cols| {
+                            for (i, &sp) in RtsFormationSpacing::ALL.iter().enumerate() {
+                                let sel = play_rts.formation_spacing == sp;
+                                let btn = egui::Button::new(
+                                    egui::RichText::new(sp.label())
+                                        .size(9.5)
+                                        .color(if sel {
+                                            egui::Color32::WHITE
+                                        } else {
+                                            egui::Color32::from_rgb(186, 200, 218)
+                                        }),
+                                )
+                                .fill(if sel {
+                                    egui::Color32::from_rgb(2, 132, 199)
+                                } else {
+                                    egui::Color32::from_rgb(24, 35, 52)
+                                })
+                                .min_size(egui::vec2(cols[i].available_width(), 20.0));
+                                if cols[i].add(btn).clicked() {
+                                    play_rts.formation_spacing = sp;
+                                    play_rts.pending_reformation = true;
+                                }
+                            }
+                        });
+                    });
+
+                    ui.add_space(5.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+
+                    // 3. Movement Speed Presets + Live Custom Slider
+                    let eff_mps = play_rts.display_speed_mps(&state.markers);
+                    let eff_kmh = eff_mps * 3.6;
+                    let spd_header = if play_rts.speed_mode == RtsSpeedMode::Auto {
+                        format!("Kecepatan: Auto ({eff_mps:.1} m/s ≈ {eff_kmh:.0} km/j)")
+                    } else {
+                        format!(
+                            "Kecepatan: {} ({eff_mps:.1} m/s ≈ {eff_kmh:.0} km/j)",
+                            play_rts.speed_mode.label()
+                        )
+                    };
+                    ui.label(
+                        egui::RichText::new(spd_header)
+                            .size(10.0)
+                            .strong()
+                            .color(egui::Color32::from_rgb(253, 224, 71)),
+                    );
+                    ui.add_space(3.0);
+
+                    let mut speed_changed = false;
+                    ui.columns(5, |cols| {
+                        for (i, &preset) in RtsSpeedMode::PRESETS.iter().enumerate() {
+                            let sel = play_rts.speed_mode == preset;
+                            let btn = egui::Button::new(
+                                egui::RichText::new(preset.label())
+                                    .size(9.0)
+                                    .strong()
+                                    .color(if sel {
+                                        egui::Color32::WHITE
+                                    } else {
+                                        egui::Color32::from_rgb(203, 213, 225)
+                                    }),
+                            )
+                            .fill(if sel {
+                                egui::Color32::from_rgb(217, 119, 6)
+                            } else {
+                                egui::Color32::from_rgb(24, 35, 52)
+                            })
+                            .min_size(egui::vec2(cols[i].available_width(), 21.0));
+                            if cols[i].add(btn).clicked() {
+                                play_rts.speed_mode = preset;
+                                if let Some(v) = preset.preset_mps() {
+                                    play_rts.custom_speed_mps = v;
+                                }
+                                speed_changed = true;
+                            }
+                        }
+                    });
+                    ui.add_space(5.0);
+
+                    let mut slider_val = eff_mps;
+                    ui.scope(|ui| {
+                        let vis = ui.visuals_mut();
+                        vis.slider_trailing_fill = true;
+                        vis.selection.bg_fill = egui::Color32::from_rgb(245, 158, 11);
+                        vis.selection.stroke =
+                            egui::Stroke::new(1.0, egui::Color32::from_rgb(253, 224, 71));
+                        vis.widgets.inactive.bg_fill = egui::Color32::from_rgb(45, 62, 88);
+                        vis.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(45, 62, 88);
+                        vis.widgets.inactive.bg_stroke =
+                            egui::Stroke::new(1.0, egui::Color32::from_rgb(100, 124, 156));
+                        vis.widgets.inactive.fg_stroke =
+                            egui::Stroke::new(2.0, egui::Color32::from_rgb(254, 243, 199));
+                        vis.widgets.hovered.bg_fill = egui::Color32::from_rgb(64, 86, 118);
+                        vis.widgets.hovered.bg_stroke =
+                            egui::Stroke::new(1.2, egui::Color32::from_rgb(251, 191, 36));
+                        vis.widgets.hovered.fg_stroke =
+                            egui::Stroke::new(2.2, egui::Color32::WHITE);
+                        vis.widgets.active.bg_fill = egui::Color32::from_rgb(245, 158, 11);
+                        vis.widgets.active.bg_stroke =
+                            egui::Stroke::new(1.4, egui::Color32::from_rgb(254, 240, 138));
+                        vis.widgets.active.fg_stroke =
+                            egui::Stroke::new(2.5, egui::Color32::WHITE);
+
+                        ui.spacing_mut().slider_width = (panel_w - 72.0).max(120.0);
+                        ui.spacing_mut().slider_rail_height = 7.0;
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut slider_val, 1.0..=40.0)
+                                    .trailing_fill(true)
+                                    .handle_shape(egui::style::HandleShape::Circle)
+                                    .fixed_decimals(1)
+                                    .suffix(" m/s"),
+                            )
+                            .changed()
+                        {
+                            play_rts.speed_mode = RtsSpeedMode::Custom;
+                            play_rts.custom_speed_mps = slider_val;
+                            speed_changed = true;
+                        }
+                    });
+                    if speed_changed {
+                        play_rts.sync_live_unit_speeds(&state.markers);
+                    }
+
+                    ui.add_space(5.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+
+                    // 4. Quick Action Row: Stop Moving Units & Reset RTS Positions
+                    ui.columns(2, |cols| {
+                        let stop_btn = egui::Button::new(
+                            egui::RichText::new("⏹ Stop Unit")
+                                .size(10.0)
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(if has_moving {
+                            egui::Color32::from_rgb(185, 28, 28)
+                        } else {
+                            egui::Color32::from_rgb(30, 41, 59)
+                        })
+                        .min_size(egui::vec2(cols[0].available_width(), 23.0));
+                        if cols[0]
+                            .add_enabled(has_moving, stop_btn)
+                            .on_hover_text("Hentikan unit RTS yang sedang bergerak")
+                            .clicked()
+                        {
+                            play_rts.stop_moving_units(state, ws);
+                        }
+
+                        let reset_btn = egui::Button::new(
+                            egui::RichText::new("↺ Reset Posisi")
+                                .size(10.0)
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(if has_changes {
+                            egui::Color32::from_rgb(51, 65, 85)
+                        } else {
+                            egui::Color32::from_rgb(30, 41, 59)
+                        })
+                        .min_size(egui::vec2(cols[1].available_width(), 23.0));
+                        if cols[1]
+                            .add_enabled(has_changes, reset_btn)
+                            .on_hover_text("Kembalikan semua unit RTS ke posisi awal skenario")
+                            .clicked()
+                        {
+                            play_rts.reset_positions();
+                        }
+                    });
+                });
+        });
+}
+
 /// Draws the rotating **North Compass (Utara)** and realtime camera/performance telemetry
 /// (**FPS**, **Zoom**, **Pitch**, **Bearing**) on **Layar Besar** and **Play Skenario Tactical**.
 /// When `interactive` is true (Play Skenario Tactical), clicking the compass snaps Bearing to 0° (North).

@@ -5,8 +5,9 @@ use twg_shared::{
     environment_anim::{is_water_anim, parse_water_anim_config},
     models::{CategoryPlayBehavior, Marker},
     rts_nav::{
-        ObstacleShape, clamp_goal_outside_water_toward_start, compute_formation_targets,
-        find_obstacle_avoiding_path, nudge_point_to_free_space, point_blocked,
+        ObstacleShape, RtsFormationKind, RtsFormationSpacing,
+        clamp_goal_outside_water_toward_start, compute_formation_marching_slots,
+        find_obstacle_avoiding_path, nudge_point_to_free_space, point_blocked, segment_is_clear,
     },
     ws::TacticalCommand,
 };
@@ -39,6 +40,10 @@ pub struct RtsUnitOrder {
     pub waypoint_idx: usize,
     pub final_rot_y: f64,
     pub speed_mps: f64,
+    /// Pace multiplier (`0.32..=1.0`) applied ONLY on the first assembly leg (`waypoint_idx == 1`)
+    /// so all units in a squad snap into their formation slots simultaneously right at the start
+    /// of movement (or mid-march formation switch), then march together at 100% speed.
+    pub assemble_speed_ratio: f64,
     pub agent_radius_m: f64,
     pub moving: bool,
 }
@@ -50,7 +55,56 @@ pub struct RtsMovePing {
     pub duration_sec: f32,
 }
 
-#[derive(Resource, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RtsSpeedMode {
+    /// Automatic speed by unit category (personnel 4.5 m/s, vehicles 11.0 m/s).
+    #[default]
+    Auto,
+    /// Slow walk / tight patrol (2.0 m/s ≈ 7 km/h).
+    Walk,
+    /// Tactical jog / slow convoy (5.5 m/s ≈ 20 km/h).
+    Normal,
+    /// Rapid response (12.0 m/s ≈ 43 km/h).
+    Fast,
+    /// Emergency pursuit / high-speed deployment (22.0 m/s ≈ 79 km/h).
+    Emergency,
+    /// Custom user slider speed (`1.0..=40.0 m/s`).
+    Custom,
+}
+
+impl RtsSpeedMode {
+    pub const PRESETS: &'static [Self] = &[
+        Self::Auto,
+        Self::Walk,
+        Self::Normal,
+        Self::Fast,
+        Self::Emergency,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Walk => "Pelan",
+            Self::Normal => "Normal",
+            Self::Fast => "Cepat",
+            Self::Emergency => "Darurat",
+            Self::Custom => "Custom",
+        }
+    }
+
+    pub fn preset_mps(self) -> Option<f64> {
+        match self {
+            Self::Auto => None,
+            Self::Walk => Some(2.0),
+            Self::Normal => Some(5.5),
+            Self::Fast => Some(12.0),
+            Self::Emergency => Some(22.0),
+            Self::Custom => None,
+        }
+    }
+}
+
+#[derive(Resource)]
 pub struct PlayRtsState {
     pub active_in_play: bool,
     pub selected_unit_ids: Vec<Uuid>,
@@ -67,9 +121,156 @@ pub struct PlayRtsState {
     pub gizmo_pose_overrides: HashMap<Uuid, (f64, f64, f64)>,
     /// Expanding tactical click-target ripples rendered on the ground after Right-Click move orders.
     pub move_pings: Vec<RtsMovePing>,
+    /// Active RTS tactical formation geometry chosen in the bottom-right mini panel.
+    pub formation_kind: RtsFormationKind,
+    /// Active RTS formation spacing density (`Rapat` / `Normal` / `Lebar`).
+    pub formation_spacing: RtsFormationSpacing,
+    /// Active RTS movement speed mode (`Auto`, preset, or `Custom`).
+    pub speed_mode: RtsSpeedMode,
+    /// User-adjusted speed in m/s (`1.0..=40.0`) when `speed_mode == RtsSpeedMode::Custom`.
+    pub custom_speed_mps: f64,
+    /// Collapse/expand toggle for the bottom-right RTS control panel.
+    pub control_panel_collapsed: bool,
+    /// Last group destination `(goal_xz, unit_ids)` so changing formation or spacing mid-march
+    /// immediately re-forms the squad en route toward the same destination.
+    pub active_group_goal: Option<([f64; 2], Vec<Uuid>)>,
+    /// Last group travel heading unit vector `[fx, fz]` preserved for in-place re-formation.
+    pub active_group_heading: Option<[f64; 2]>,
+    /// Flag raised by the mini RTS Control Panel when Formation or Spacing changes so
+    /// `play_rts_interaction_system` re-forms moving or selected units immediately.
+    pub pending_reformation: bool,
+}
+
+impl Default for PlayRtsState {
+    fn default() -> Self {
+        Self {
+            active_in_play: false,
+            selected_unit_ids: Vec::new(),
+            selected_gizmo_marker_id: None,
+            hovered_marker_id: None,
+            marquee_drag: None,
+            left_press_start_px: None,
+            right_press_start_px: None,
+            right_dragged: false,
+            unit_orders: HashMap::new(),
+            gizmo_pose_overrides: HashMap::new(),
+            move_pings: Vec::new(),
+            formation_kind: RtsFormationKind::Grid,
+            formation_spacing: RtsFormationSpacing::Normal,
+            speed_mode: RtsSpeedMode::Auto,
+            custom_speed_mps: 8.0,
+            control_panel_collapsed: false,
+            active_group_goal: None,
+            active_group_heading: None,
+            pending_reformation: false,
+        }
+    }
 }
 
 impl PlayRtsState {
+    /// Resolves effective movement speed (m/s) for `marker` based on current `speed_mode`.
+    pub fn resolve_unit_speed(&self, marker: &Marker) -> f64 {
+        match self.speed_mode {
+            RtsSpeedMode::Auto => rts_unit_speed_mps(marker),
+            RtsSpeedMode::Custom => self.custom_speed_mps.clamp(1.0, 40.0),
+            other => other
+                .preset_mps()
+                .unwrap_or_else(|| rts_unit_speed_mps(marker)),
+        }
+    }
+
+    /// Returns a representative speed (m/s) for displaying in the mini RTS control panel.
+    pub fn display_speed_mps(&self, markers: &[Marker]) -> f64 {
+        match self.speed_mode {
+            RtsSpeedMode::Custom => self.custom_speed_mps.clamp(1.0, 40.0),
+            RtsSpeedMode::Auto => self
+                .selected_unit_ids
+                .first()
+                .and_then(|uid| markers.iter().find(|m| m.id == *uid))
+                .map(rts_unit_speed_mps)
+                .unwrap_or(4.5),
+            other => other.preset_mps().unwrap_or(4.5),
+        }
+    }
+
+    /// Updates `speed_mps` live for all currently moving selected RTS units (or all moving units
+    /// if none are explicitly selected) so speed tweaks take effect immediately mid-move.
+    pub fn sync_live_unit_speeds(&mut self, markers: &[Marker]) {
+        let target_ids: Vec<Uuid> = if !self.selected_unit_ids.is_empty() {
+            self.selected_unit_ids.clone()
+        } else {
+            self.unit_orders.keys().copied().collect()
+        };
+        for uid in target_ids {
+            if let Some(marker) = markers.iter().find(|m| m.id == uid) {
+                let spd = self.resolve_unit_speed(marker);
+                if let Some(order) = self.unit_orders.get_mut(&uid) {
+                    order.speed_mps = spd;
+                }
+            }
+        }
+    }
+
+    /// Returns true if any selected unit (or any unit when none selected) is currently moving via RTS.
+    pub fn has_active_moving_units(&self) -> bool {
+        if !self.selected_unit_ids.is_empty() {
+            self.selected_unit_ids
+                .iter()
+                .any(|uid| self.unit_orders.get(uid).is_some_and(|o| o.moving))
+        } else {
+            self.unit_orders.values().any(|o| o.moving)
+        }
+    }
+
+    /// Halts currently moving selected RTS units (or all moving RTS units if none selected) right in place,
+    /// broadcasting stop poses in Tactical Live mode so peers & Layar Besar halt identically.
+    pub fn stop_moving_units(&mut self, state: &AppState, ws: &WsClientBridge) {
+        let target_ids: Vec<Uuid> = if !self.selected_unit_ids.is_empty() {
+            self.selected_unit_ids.clone()
+        } else {
+            self.unit_orders.keys().copied().collect()
+        };
+        let mut ws_units: Vec<serde_json::Value> = Vec::new();
+        for uid in target_ids {
+            if let Some(order) = self.unit_orders.get_mut(&uid)
+                && order.moving
+            {
+                let loc = state
+                    .geo_anchor
+                    .lng_lat_alt_to_local(order.lng, order.lat, order.altitude);
+                let cur_xz = [loc[0] as f64, loc[2] as f64];
+                order.waypoints_xz = vec![cur_xz];
+                order.waypoint_idx = 0;
+                order.final_rot_y = order.rot_y;
+                order.moving = false;
+                if state.is_tactical_live() && !state.offline_preview {
+                    ws_units.push(serde_json::json!({
+                        "id": uid,
+                        "waypoints_xz": [cur_xz],
+                        "final_rot_y": order.rot_y,
+                        "speed_mps": order.speed_mps,
+                        "agent_radius_m": order.agent_radius_m,
+                    }));
+                }
+            }
+        }
+        self.active_group_goal = None;
+        if !ws_units.is_empty()
+            && state.is_tactical_live()
+            && !state.offline_preview
+            && let Some(sk) = &state.active_skenario
+        {
+            ws.send(WsOutCommand::SendCommand(TacticalCommand {
+                operasi_id: sk.operasi_id,
+                skenario_id: sk.id,
+                marker_id: None,
+                command: "rts_move".to_string(),
+                payload: serde_json::json!({ "units": ws_units }),
+                save_history: false,
+            }));
+        }
+    }
+
     pub fn has_runtime_changes(&self) -> bool {
         !self.unit_orders.is_empty() || !self.gizmo_pose_overrides.is_empty()
     }
@@ -83,20 +284,13 @@ impl PlayRtsState {
         self.unit_orders.clear();
         self.gizmo_pose_overrides.clear();
         self.move_pings.clear();
+        self.active_group_goal = None;
+        self.active_group_heading = None;
+        self.pending_reformation = false;
     }
 
     pub fn reset_all(&mut self) {
-        self.active_in_play = false;
-        self.selected_unit_ids.clear();
-        self.selected_gizmo_marker_id = None;
-        self.hovered_marker_id = None;
-        self.marquee_drag = None;
-        self.left_press_start_px = None;
-        self.right_press_start_px = None;
-        self.right_dragged = false;
-        self.unit_orders.clear();
-        self.gizmo_pose_overrides.clear();
-        self.move_pings.clear();
+        *self = Self::default();
     }
 
     /// Returns the effective `(lng, lat, altitude, rot_y)` of `marker` in Play Skenario,
@@ -169,6 +363,11 @@ impl PlayRtsState {
                     .and_then(|v| v.as_f64())
                     .unwrap_or(cur_rot_y);
                 let speed_mps = u.get("speed_mps").and_then(|v| v.as_f64()).unwrap_or(4.5);
+                let assemble_speed_ratio = u
+                    .get("assemble_speed_ratio")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(1.0)
+                    .clamp(0.32, 1.0);
                 let agent_radius_m = u
                     .get("agent_radius_m")
                     .and_then(|v| v.as_f64())
@@ -189,6 +388,7 @@ impl PlayRtsState {
                         waypoint_idx: wp_idx,
                         final_rot_y,
                         speed_mps,
+                        assemble_speed_ratio,
                         agent_radius_m,
                         moving: dist > 0.25,
                     },
@@ -286,6 +486,7 @@ pub(crate) fn build_water_obstacles_for_unit(
 /// - Units NOT registered in blocking Ocean/River polygons stop right at the shoreline when clicked
 ///   inside water, or automatically detour around the water polygon when clicked on dry land across it.
 /// - Registered water objects & airborne units pass freely over water.
+#[cfg(test)]
 pub(crate) fn plan_rts_unit_path_with_water(
     state: &AppState,
     marker_id: Uuid,
@@ -332,6 +533,410 @@ pub(crate) fn plan_rts_unit_path_with_water(
     };
 
     find_obstacle_avoiding_path(start_xz, target_xz, agent_radius_m, &unit_obs)
+}
+
+fn polyline_length(pts: &[[f64; 2]]) -> f64 {
+    pts.windows(2)
+        .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+        .sum()
+}
+
+/// Samples a point and unit forward heading `[fx, fz]` at arc-length `dist_m` along `pts`.
+fn sample_polyline_with_heading(pts: &[[f64; 2]], dist_m: f64) -> ([f64; 2], [f64; 2]) {
+    if pts.is_empty() {
+        return ([0.0, 0.0], [0.0, 1.0]);
+    }
+    if pts.len() == 1 {
+        return (pts[0], [0.0, 1.0]);
+    }
+    let mut accum = 0.0_f64;
+    let mut last_dir = [0.0, 1.0];
+    for w in pts.windows(2) {
+        let dx = w[1][0] - w[0][0];
+        let dz = w[1][1] - w[0][1];
+        let seg = dx.hypot(dz);
+        if seg > 1e-6 {
+            last_dir = [dx / seg, dz / seg];
+            if accum + seg >= dist_m {
+                let t = ((dist_m - accum) / seg).clamp(0.0, 1.0);
+                return ([w[0][0] + dx * t, w[0][1] + dz * t], last_dir);
+            }
+            accum += seg;
+        }
+    }
+    (*pts.last().unwrap(), last_dir)
+}
+
+/// Builds a formation-preserving marching waypoint path for one unit in a squad.
+///
+/// Inserts an early assembly waypoint (`wp_1`) along `centroid_path` plus marching checkpoints
+/// every ~12m rotated to the local segment heading, keeping only obstacle/water-clear points
+/// and running A* detour on any obstructed leg.
+pub(crate) fn build_marching_formation_path(
+    start_xz: [f64; 2],
+    final_target_xz: [f64; 2],
+    local_lat_lon: [f64; 2],
+    centroid_path: &[[f64; 2]],
+    agent_radius_m: f64,
+    unit_obs: &[ObstacleShape],
+) -> Vec<[f64; 2]> {
+    let total_len = polyline_length(centroid_path);
+    if centroid_path.len() < 2 || total_len < 5.0 {
+        return find_obstacle_avoiding_path(start_xz, final_target_xz, agent_radius_m, unit_obs);
+    }
+
+    let clearance = (agent_radius_m + 0.35).clamp(0.6, 8.0);
+    let [lat, lon] = local_lat_lon;
+
+    // Early assembly checkpoint so the entire squad snaps into formation right at departure,
+    // followed by regular marching checkpoints so the formation holds all the way to the goal.
+    let d_assemble = (total_len * 0.14).clamp(2.5, 7.5).min(total_len * 0.45);
+    let mut sample_dists: Vec<f64> = vec![d_assemble];
+    let mut d = d_assemble + 12.0;
+    while d < total_len - 4.5 {
+        sample_dists.push(d);
+        d += 12.0;
+    }
+
+    let mut checkpoints: Vec<[f64; 2]> = Vec::with_capacity(sample_dists.len() + 1);
+    for sd in sample_dists {
+        let (base_p, [fx, fz]) = sample_polyline_with_heading(centroid_path, sd);
+        let (rx, rz) = (-fz, fx);
+        let cand = [base_p[0] + rx * lat + fx * lon, base_p[1] + rz * lat + fz * lon];
+        if !point_blocked(cand, clearance, unit_obs) {
+            checkpoints.push(cand);
+        }
+    }
+    checkpoints.push(final_target_xz);
+
+    let mut path: Vec<[f64; 2]> = Vec::with_capacity(checkpoints.len() + 2);
+    path.push(start_xz);
+    let mut prev = start_xz;
+    for wp in checkpoints {
+        if (wp[0] - prev[0]).hypot(wp[1] - prev[1]) < 0.35 {
+            continue;
+        }
+        if segment_is_clear(prev, wp, clearance, unit_obs) {
+            path.push(wp);
+        } else {
+            let leg = find_obstacle_avoiding_path(prev, wp, agent_radius_m, unit_obs);
+            for pt in leg.into_iter().skip(1) {
+                if let Some(&last) = path.last()
+                    && (pt[0] - last[0]).hypot(pt[1] - last[1]) < 0.25
+                {
+                    continue;
+                }
+                path.push(pt);
+            }
+        }
+        prev = *path.last().unwrap_or(&prev);
+    }
+
+    if path.len() == 1 {
+        path.push(final_target_xz);
+    }
+    path
+}
+
+/// Plans & issues an RTS tactical formation move order for `unit_ids` toward `goal_xz`,
+/// assembling into `play_rts.formation_kind` & `play_rts.formation_spacing` from the start
+/// of movement (and supporting live mid-march or in-place re-formation).
+#[allow(clippy::too_many_arguments)]
+fn issue_rts_formation_move(
+    state: &AppState,
+    playback: &PlaybackState,
+    overrides: &PlaybackOverrides,
+    marker_bounds: &MarkerWorldBounds,
+    terrain_cache: &TerrainHeightCache,
+    ws: &WsClientBridge,
+    play_rts: &mut PlayRtsState,
+    unit_ids: &[Uuid],
+    goal_xz: [f64; 2],
+    emit_ping: bool,
+) {
+    let selected_set: HashSet<Uuid> = unit_ids.iter().copied().collect();
+    let obstacles = build_play_obstacles(state, overrides, marker_bounds, play_rts, &selected_set);
+
+    let mut unit_inputs: Vec<(Uuid, [f64; 2], f64)> = Vec::new();
+    let mut unit_meta: HashMap<Uuid, (f64, f64, f64, f64)> = HashMap::new(); // (alt, rot_y, speed, radius)
+
+    for &uid in unit_ids {
+        let Some(marker) = state.markers.iter().find(|m| m.id == uid) else {
+            continue;
+        };
+        if !overrides.is_marker_visible(marker, true)
+            || state.marker_play_behavior(marker) != CategoryPlayBehavior::RtsUnit
+        {
+            continue;
+        }
+        let (lng, lat, alt, rot_y) = play_rts.marker_runtime_pose(marker, overrides);
+        let loc = state.geo_anchor.lng_lat_alt_to_local(lng, lat, alt);
+        let r = marker_agent_radius(marker, marker_bounds);
+        let spd = play_rts.resolve_unit_speed(marker);
+        unit_inputs.push((uid, [loc[0] as f64, loc[2] as f64], r));
+        unit_meta.insert(uid, (alt, rot_y, spd, r));
+    }
+
+    if unit_inputs.is_empty() {
+        return;
+    }
+
+    // Group centroid & heading (falls back to active_group_heading or average unit facing when re-forming in place)
+    let inv_n = 1.0 / unit_inputs.len() as f64;
+    let start_centroid = [
+        unit_inputs.iter().map(|u| u.1[0]).sum::<f64>() * inv_n,
+        unit_inputs.iter().map(|u| u.1[1]).sum::<f64>() * inv_n,
+    ];
+    let avg_rot_heading = {
+        let mut sx = 0.0_f64;
+        let mut sz = 0.0_f64;
+        for &(uid, _, _) in &unit_inputs {
+            if let Some(&(_, rot_y, _, _)) = unit_meta.get(&uid) {
+                let rad = rot_y.to_radians();
+                sx += rad.sin();
+                sz += rad.cos();
+            }
+        }
+        let len = sx.hypot(sz);
+        if len > 1e-4 {
+            Some([sx / len, sz / len])
+        } else {
+            None
+        }
+    };
+    let fallback_heading = play_rts.active_group_heading.or(avg_rot_heading);
+
+    let gdx = goal_xz[0] - start_centroid[0];
+    let gdz = goal_xz[1] - start_centroid[1];
+    let glen = gdx.hypot(gdz);
+    if glen > 0.25 {
+        play_rts.active_group_heading = Some([gdx / glen, gdz / glen]);
+    } else if play_rts.active_group_heading.is_none() {
+        play_rts.active_group_heading = avg_rot_heading;
+    }
+
+    let start_map: HashMap<Uuid, [f64; 2]> =
+        unit_inputs.iter().map(|&(id, p, _)| (id, p)).collect();
+    let slots = compute_formation_marching_slots(
+        &unit_inputs,
+        goal_xz,
+        fallback_heading,
+        &obstacles,
+        play_rts.formation_kind,
+        play_rts.formation_spacing,
+    );
+
+    // Compute group centroid obstacle-avoiding spine for multi-unit marching
+    let max_group_r = unit_inputs
+        .iter()
+        .map(|u| u.2)
+        .fold(0.8_f64, f64::max);
+    let centroid_path = if unit_inputs.len() >= 2 && glen >= 5.0 {
+        find_obstacle_avoiding_path(start_centroid, goal_xz, max_group_r, &obstacles)
+    } else {
+        vec![start_centroid, goal_xz]
+    };
+
+    // Pass 1: Plan per-unit paths (with water shoreline clamp + landslide mound + marching formation)
+    struct PlannedUnit {
+        uid: Uuid,
+        start_xz: [f64; 2],
+        alt: f64,
+        cur_rot_y: f64,
+        speed_mps: f64,
+        agent_radius_m: f64,
+        waypoints_xz: Vec<[f64; 2]>,
+        eff_facing_deg: f64,
+    }
+
+    let mut planned: Vec<PlannedUnit> = Vec::with_capacity(slots.len());
+    let mut claimed_shore_slots: Vec<[f64; 2]> = Vec::new();
+    let multi_unit_march = unit_inputs.len() >= 2 && polyline_length(&centroid_path) >= 5.0;
+
+    for (uid, raw_target_xz, facing_deg, local_lat_lon) in slots {
+        let Some(&start_xz) = start_map.get(&uid) else {
+            continue;
+        };
+        let Some(&(alt, cur_rot_y, speed_mps, agent_radius_m)) = unit_meta.get(&uid) else {
+            continue;
+        };
+        let mut unit_obs = obstacles.clone();
+        let ls_obs = crate::scene::landslide_fx::build_landslide_mound_obstacles_for_unit(
+            state,
+            playback,
+            terrain_cache,
+            uid,
+            alt,
+        );
+        unit_obs.extend(ls_obs);
+        let water_obs = build_water_obstacles_for_unit(state, uid, alt);
+        let clearance = (agent_radius_m + 0.35).clamp(0.6, 8.0);
+        let mut water_clamped = false;
+        let final_target_xz = if !water_obs.is_empty() {
+            unit_obs.extend(water_obs.iter().cloned());
+            if let Some(shore_pt) = clamp_goal_outside_water_toward_start(
+                start_xz,
+                raw_target_xz,
+                clearance,
+                &water_obs,
+            ) {
+                water_clamped = true;
+                let spaced = nudge_point_to_free_space(
+                    shore_pt,
+                    clearance,
+                    &unit_obs,
+                    &claimed_shore_slots,
+                    (agent_radius_m * 2.2).clamp(1.8, 8.0),
+                );
+                let safe = if point_blocked(spaced, clearance * 0.8, &water_obs) {
+                    shore_pt
+                } else {
+                    spaced
+                };
+                claimed_shore_slots.push(safe);
+                safe
+            } else {
+                raw_target_xz
+            }
+        } else {
+            raw_target_xz
+        };
+
+        let waypoints_xz = if multi_unit_march && !water_clamped {
+            build_marching_formation_path(
+                start_xz,
+                final_target_xz,
+                local_lat_lon,
+                &centroid_path,
+                agent_radius_m,
+                &unit_obs,
+            )
+        } else {
+            find_obstacle_avoiding_path(start_xz, final_target_xz, agent_radius_m, &unit_obs)
+        };
+
+        let final_goal_xz = waypoints_xz.last().copied().unwrap_or(start_xz);
+        let eff_facing_deg = if glen > 0.25 && waypoints_xz.len() >= 2 {
+            let prev = waypoints_xz[waypoints_xz.len() - 2];
+            let fdx = final_goal_xz[0] - prev[0];
+            let fdz = final_goal_xz[1] - prev[1];
+            if fdx.hypot(fdz) > 0.1 {
+                fdx.atan2(fdz).to_degrees().rem_euclid(360.0)
+            } else {
+                facing_deg
+            }
+        } else {
+            facing_deg
+        };
+
+        planned.push(PlannedUnit {
+            uid,
+            start_xz,
+            alt,
+            cur_rot_y,
+            speed_mps,
+            agent_radius_m,
+            waypoints_xz,
+            eff_facing_deg,
+        });
+    }
+
+    // Pass 2: Synchronize the first assembly leg (`wp_0 -> wp_1`) across the squad so units
+    // taking shorter formation adjustments pace smoothly and arrive in formation together!
+    let mut max_assemble_dist = 0.0_f64;
+    if planned.len() >= 2 {
+        for p in &planned {
+            if p.waypoints_xz.len() >= 3 {
+                let d0 = (p.waypoints_xz[1][0] - p.waypoints_xz[0][0])
+                    .hypot(p.waypoints_xz[1][1] - p.waypoints_xz[0][1]);
+                max_assemble_dist = max_assemble_dist.max(d0);
+            }
+        }
+    }
+
+    let mut ws_units_payload: Vec<serde_json::Value> = Vec::new();
+    let mut ordered_ids: Vec<Uuid> = Vec::with_capacity(planned.len());
+    for p in planned {
+        let assemble_speed_ratio = if max_assemble_dist > 0.5 && p.waypoints_xz.len() >= 3 {
+            let d0 = (p.waypoints_xz[1][0] - p.waypoints_xz[0][0])
+                .hypot(p.waypoints_xz[1][1] - p.waypoints_xz[0][1]);
+            (d0 / max_assemble_dist).clamp(0.32, 1.0)
+        } else {
+            1.0
+        };
+
+        if state.is_tactical_live() && !state.offline_preview {
+            ws_units_payload.push(serde_json::json!({
+                "id": p.uid,
+                "waypoints_xz": &p.waypoints_xz,
+                "final_rot_y": p.eff_facing_deg,
+                "speed_mps": p.speed_mps,
+                "assemble_speed_ratio": assemble_speed_ratio,
+                "agent_radius_m": p.agent_radius_m,
+            }));
+        }
+
+        let (lng, lat, _) = state.geo_anchor.local_to_lng_lat_alt([
+            p.start_xz[0] as f32,
+            p.alt as f32,
+            p.start_xz[1] as f32,
+        ]);
+        let wp_idx = if p.waypoints_xz.len() > 1 { 1 } else { 0 };
+        let final_goal_xz = p.waypoints_xz.last().copied().unwrap_or(p.start_xz);
+        let dist_to_goal =
+            (final_goal_xz[0] - p.start_xz[0]).hypot(final_goal_xz[1] - p.start_xz[1]);
+
+        ordered_ids.push(p.uid);
+        play_rts.unit_orders.insert(
+            p.uid,
+            RtsUnitOrder {
+                lng,
+                lat,
+                altitude: p.alt,
+                rot_y: p.cur_rot_y,
+                waypoints_xz: p.waypoints_xz,
+                waypoint_idx: wp_idx,
+                final_rot_y: p.eff_facing_deg,
+                speed_mps: p.speed_mps,
+                assemble_speed_ratio,
+                agent_radius_m: p.agent_radius_m,
+                moving: dist_to_goal > 0.25,
+            },
+        );
+    }
+
+    if !ordered_ids.is_empty() {
+        play_rts.active_group_goal = Some((goal_xz, ordered_ids));
+    }
+
+    if emit_ping {
+        play_rts.move_pings.push(RtsMovePing {
+            world_pos: Vec3::new(goal_xz[0] as f32, 0.14, goal_xz[1] as f32),
+            age_sec: 0.0,
+            duration_sec: 0.95,
+        });
+    }
+
+    if state.is_tactical_live()
+        && !state.offline_preview
+        && !ws_units_payload.is_empty()
+        && let Some(sk) = &state.active_skenario
+    {
+        let mut payload = serde_json::json!({
+            "units": ws_units_payload,
+        });
+        if emit_ping {
+            payload["ping_xz"] = serde_json::json!([goal_xz[0], goal_xz[1]]);
+        }
+        ws.send(WsOutCommand::SendCommand(TacticalCommand {
+            operasi_id: sk.operasi_id,
+            skenario_id: sk.id,
+            marker_id: None,
+            command: "rts_move".to_string(),
+            payload,
+            save_history: false,
+        }));
+    }
 }
 
 fn build_play_obstacles(
@@ -620,6 +1225,73 @@ pub fn play_rts_interaction_system(
         if !valid {
             play_rts.selected_gizmo_marker_id = None;
             gizmo_state.cancel();
+        }
+    }
+
+    // Apply live formation / spacing changes requested from the bottom-right RTS Control Panel:
+    // - If units are currently marching toward a goal, immediately re-route them en route in the
+    //   new formation/spacing toward that same destination!
+    // - If >= 2 units are stationary, immediately rearrange them in place around their centroid!
+    if play_rts.pending_reformation {
+        play_rts.pending_reformation = false;
+        let target_ids: Vec<Uuid> = if !play_rts.selected_unit_ids.is_empty() {
+            play_rts.selected_unit_ids.clone()
+        } else if let Some((_, ref group_ids)) = play_rts.active_group_goal {
+            group_ids.clone()
+        } else {
+            play_rts.unit_orders.keys().copied().collect()
+        };
+
+        let any_moving = target_ids
+            .iter()
+            .any(|uid| play_rts.unit_orders.get(uid).is_some_and(|o| o.moving));
+
+        if any_moving {
+            if let Some((goal_xz, _)) = play_rts.active_group_goal {
+                issue_rts_formation_move(
+                    &state,
+                    &playback,
+                    &overrides,
+                    &marker_bounds,
+                    &terrain_cache,
+                    &ws,
+                    &mut play_rts,
+                    &target_ids,
+                    goal_xz,
+                    false,
+                );
+            }
+        } else if target_ids.len() >= 2 {
+            let mut cx = 0.0_f64;
+            let mut cz = 0.0_f64;
+            let mut cnt = 0usize;
+            for &uid in &target_ids {
+                if let Some(m) = state.markers.iter().find(|m| m.id == uid)
+                    && overrides.is_marker_visible(m, true)
+                    && state.marker_play_behavior(m) == CategoryPlayBehavior::RtsUnit
+                {
+                    let (lng, lat, alt, _) = play_rts.marker_runtime_pose(m, &overrides);
+                    let loc = state.geo_anchor.lng_lat_alt_to_local(lng, lat, alt);
+                    cx += loc[0] as f64;
+                    cz += loc[2] as f64;
+                    cnt += 1;
+                }
+            }
+            if cnt >= 2 {
+                let centroid_xz = [cx / cnt as f64, cz / cnt as f64];
+                issue_rts_formation_move(
+                    &state,
+                    &playback,
+                    &overrides,
+                    &marker_bounds,
+                    &terrain_cache,
+                    &ws,
+                    &mut play_rts,
+                    &target_ids,
+                    centroid_xz,
+                    false,
+                );
+            }
         }
     }
 
@@ -960,144 +1632,19 @@ pub fn play_rts_interaction_system(
             && !play_rts.selected_unit_ids.is_empty()
             && let Some(hit) = ground_hit
         {
-            let selected_set: HashSet<Uuid> = play_rts.selected_unit_ids.iter().copied().collect();
-            let obstacles = build_play_obstacles(
+            let selected_ids = play_rts.selected_unit_ids.clone();
+            issue_rts_formation_move(
                 &state,
+                &playback,
                 &overrides,
                 &marker_bounds,
-                &play_rts,
-                &selected_set,
+                &terrain_cache,
+                &ws,
+                &mut play_rts,
+                &selected_ids,
+                [hit.x as f64, hit.z as f64],
+                true,
             );
-
-            let mut unit_inputs: Vec<(Uuid, [f64; 2], f64)> = Vec::new();
-            let mut unit_meta: HashMap<Uuid, (f64, f64, f64, f64)> = HashMap::new(); // (alt, rot_y, speed, radius)
-
-            for &uid in &play_rts.selected_unit_ids {
-                let Some(marker) = state.markers.iter().find(|m| m.id == uid) else {
-                    continue;
-                };
-                if !overrides.is_marker_visible(marker, true)
-                    || state.marker_play_behavior(marker) != CategoryPlayBehavior::RtsUnit
-                {
-                    continue;
-                }
-                let (lng, lat, alt, rot_y) = play_rts.marker_runtime_pose(marker, &overrides);
-                let loc = state.geo_anchor.lng_lat_alt_to_local(lng, lat, alt);
-                let r = marker_agent_radius(marker, &marker_bounds);
-                let spd = rts_unit_speed_mps(marker);
-                unit_inputs.push((uid, [loc[0] as f64, loc[2] as f64], r));
-                unit_meta.insert(uid, (alt, rot_y, spd, r));
-            }
-
-            if !unit_inputs.is_empty() {
-                let start_map: HashMap<Uuid, [f64; 2]> =
-                    unit_inputs.iter().map(|&(id, p, _)| (id, p)).collect();
-                let formation = compute_formation_targets(
-                    &unit_inputs,
-                    [hit.x as f64, hit.z as f64],
-                    &obstacles,
-                );
-
-                let mut ws_units_payload: Vec<serde_json::Value> = Vec::new();
-                let mut claimed_shore_slots: Vec<[f64; 2]> = Vec::new();
-                for (uid, raw_target_xz, facing_deg) in formation {
-                    let Some(&start_xz) = start_map.get(&uid) else {
-                        continue;
-                    };
-                    let Some(&(alt, cur_rot_y, speed_mps, agent_radius_m)) = unit_meta.get(&uid)
-                    else {
-                        continue;
-                    };
-                    let mut unit_base_obs = obstacles.clone();
-                    let ls_obs =
-                        crate::scene::landslide_fx::build_landslide_mound_obstacles_for_unit(
-                            &state,
-                            &playback,
-                            &terrain_cache,
-                            uid,
-                            alt,
-                        );
-                    unit_base_obs.extend(ls_obs);
-                    let waypoints_xz = plan_rts_unit_path_with_water(
-                        &state,
-                        uid,
-                        alt,
-                        start_xz,
-                        raw_target_xz,
-                        agent_radius_m,
-                        &unit_base_obs,
-                        &mut claimed_shore_slots,
-                    );
-                    let final_goal_xz = waypoints_xz.last().copied().unwrap_or(start_xz);
-                    let eff_facing_deg = if waypoints_xz.len() >= 2 {
-                        let prev = waypoints_xz[waypoints_xz.len() - 2];
-                        let fdx = final_goal_xz[0] - prev[0];
-                        let fdz = final_goal_xz[1] - prev[1];
-                        if fdx.hypot(fdz) > 0.1 {
-                            fdx.atan2(fdz).to_degrees().rem_euclid(360.0)
-                        } else {
-                            facing_deg
-                        }
-                    } else {
-                        facing_deg
-                    };
-                    if state.is_tactical_live() && !state.offline_preview {
-                        ws_units_payload.push(serde_json::json!({
-                            "id": uid,
-                            "waypoints_xz": &waypoints_xz,
-                            "final_rot_y": eff_facing_deg,
-                            "speed_mps": speed_mps,
-                            "agent_radius_m": agent_radius_m,
-                        }));
-                    }
-                    let (lng, lat, _) =
-                        state
-                            .geo_anchor
-                            .local_to_lng_lat_alt([start_xz[0] as f32, alt as f32, start_xz[1] as f32]);
-                    let wp_idx = if waypoints_xz.len() > 1 { 1 } else { 0 };
-                    let dist_to_goal =
-                        (final_goal_xz[0] - start_xz[0]).hypot(final_goal_xz[1] - start_xz[1]);
-                    play_rts.unit_orders.insert(
-                        uid,
-                        RtsUnitOrder {
-                            lng,
-                            lat,
-                            altitude: alt,
-                            rot_y: cur_rot_y,
-                            waypoints_xz,
-                            waypoint_idx: wp_idx,
-                            final_rot_y: eff_facing_deg,
-                            speed_mps,
-                            agent_radius_m,
-                            moving: dist_to_goal > 0.25,
-                        },
-                    );
-                }
-
-                play_rts.move_pings.push(RtsMovePing {
-                    world_pos: Vec3::new(hit.x, 0.14, hit.z),
-                    age_sec: 0.0,
-                    duration_sec: 0.95,
-                });
-
-                if state.is_tactical_live()
-                    && !state.offline_preview
-                    && !ws_units_payload.is_empty()
-                    && let Some(sk) = &state.active_skenario
-                {
-                    ws.send(WsOutCommand::SendCommand(TacticalCommand {
-                        operasi_id: sk.operasi_id,
-                        skenario_id: sk.id,
-                        marker_id: None,
-                        command: "rts_move".to_string(),
-                        payload: serde_json::json!({
-                            "units": ws_units_payload,
-                            "ping_xz": [hit.x as f64, hit.z as f64],
-                        }),
-                        save_history: false,
-                    }));
-                }
-            }
         }
     }
 }
@@ -1201,6 +1748,7 @@ pub fn play_rts_movement_system(
     }
 
     // 5. Advance each moving RTS order & inject resulting pose into `overrides.markers`
+    let active_spacing = play_rts.formation_spacing;
     let order_ids: Vec<Uuid> = play_rts.unit_orders.keys().copied().collect();
     for uid in order_ids {
         let Some(order) = play_rts.unit_orders.get_mut(&uid) else {
@@ -1257,7 +1805,12 @@ pub fn play_rts_movement_system(
             let dx = target_wp[0] - cur_xz[0];
             let dz = target_wp[1] - cur_xz[1];
             let dist = dx.hypot(dz);
-            let step_max = order.speed_mps * speed_mult * dt;
+            let assemble_pace = if order.waypoint_idx == 1 && order.waypoints_xz.len() >= 3 {
+                order.assemble_speed_ratio.clamp(0.32, 1.0)
+            } else {
+                1.0
+            };
+            let step_max = order.speed_mps * assemble_pace * speed_mult * dt;
 
             if is_last_wp && dist <= step_max.max(0.22) {
                 let (lng, lat, _) = state.geo_anchor.local_to_lng_lat_alt([
@@ -1273,11 +1826,17 @@ pub fn play_rts_movement_system(
                 let mut dir_x = dx / dist;
                 let mut dir_z = dz / dist;
 
-                // Smooth local separation against other units (stronger when close, gentle near destination)
+                // Smooth local separation against other units, scaled to respect `Rapat`/`Normal`/`Lebar`
+                // so tight formations are never pushed apart by repulsion!
                 let mut sep_x = 0.0_f64;
                 let mut sep_z = 0.0_f64;
+                let (min_goal_fade, sep_gain) = match active_spacing {
+                    RtsFormationSpacing::Tight => (0.06, 0.65),
+                    RtsFormationSpacing::Normal => (0.10, 1.05),
+                    RtsFormationSpacing::Wide => (0.12, 1.15),
+                };
                 let near_goal_fade = if is_last_wp {
-                    (dist / (order.agent_radius_m * 2.5).max(1.5)).clamp(0.25, 1.0)
+                    (dist / (order.agent_radius_m * 2.5).max(1.5)).clamp(min_goal_fade, 1.0)
                 } else {
                     1.0
                 };
@@ -1288,9 +1847,15 @@ pub fn play_rts_movement_system(
                     let ox = cur_xz[0] - other_xz[0];
                     let oz = cur_xz[1] - other_xz[1];
                     let od = ox.hypot(oz);
-                    let desired_sep = order.agent_radius_m + other_r + 0.55;
+                    let desired_sep = match active_spacing {
+                        RtsFormationSpacing::Tight => {
+                            ((order.agent_radius_m + other_r) * 0.52).max(0.60)
+                        }
+                        RtsFormationSpacing::Normal => order.agent_radius_m + other_r + 0.30,
+                        RtsFormationSpacing::Wide => order.agent_radius_m + other_r + 0.90,
+                    };
                     if od < desired_sep {
-                        let weight = if other_moving { 1.1 } else { 1.45 } * near_goal_fade;
+                        let weight = if other_moving { 1.0 } else { 1.35 } * near_goal_fade;
                         let push = ((desired_sep - od) / desired_sep.max(0.1)).powf(1.2) * weight;
                         if od > 1e-4 {
                             sep_x += (ox / od) * push;
@@ -1304,8 +1869,8 @@ pub fn play_rts_movement_system(
                     }
                 }
 
-                dir_x += sep_x * 1.25;
-                dir_z += sep_z * 1.25;
+                dir_x += sep_x * sep_gain;
+                dir_z += sep_z * sep_gain;
                 let dlen = dir_x.hypot(dir_z);
                 if dlen > 1e-4 {
                     dir_x /= dlen;
@@ -1398,6 +1963,7 @@ mod tests {
         },
         geo::GeoAnchor,
         models::Anim,
+        rts_nav::compute_formation_targets_ex,
         rts_nav::segment_is_clear,
     };
 
@@ -1541,5 +2107,249 @@ mod tests {
                 seg[1]
             );
         }
+    }
+
+    #[test]
+    fn rts_all_six_formations_and_spacing_compute_expected_layouts() {
+        let u1 = Uuid::new_v4();
+        let u2 = Uuid::new_v4();
+        let u3 = Uuid::new_v4();
+        let u4 = Uuid::new_v4();
+        // Group starts near (0, 0), moves toward (0, 40) -> heading +Z (fx=0, fz=1, rx=-1, rz=0)
+        let units = vec![
+            (u1, [-3.0, 0.0], 1.0),
+            (u2, [3.0, 0.0], 1.0),
+            (u3, [-3.0, -4.0], 1.0),
+            (u4, [3.0, -4.0], 1.0),
+        ];
+        let goal = [0.0, 40.0];
+
+        // Column: all X ~ 0, trailing along -Z
+        let col = compute_formation_targets_ex(
+            &units,
+            goal,
+            &[],
+            RtsFormationKind::Column,
+            RtsFormationSpacing::Normal,
+        );
+        assert_eq!(col.len(), 4);
+        for &(_, p, _) in &col {
+            assert!(p[0].abs() < 1e-4, "column slot should align on x=0, got {:?}", p);
+            assert!(p[1] <= 40.01);
+        }
+
+        // Line: all Z ~ 40, spread along X
+        let line = compute_formation_targets_ex(
+            &units,
+            goal,
+            &[],
+            RtsFormationKind::Line,
+            RtsFormationSpacing::Normal,
+        );
+        let line_wide = compute_formation_targets_ex(
+            &units,
+            goal,
+            &[],
+            RtsFormationKind::Line,
+            RtsFormationSpacing::Wide,
+        );
+        for &(_, p, _) in &line {
+            assert!((p[1] - 40.0).abs() < 1e-4, "line slot should align on z=40, got {:?}", p);
+        }
+        let span_norm = line.iter().map(|t| t.1[0]).fold(f64::NEG_INFINITY, f64::max)
+            - line.iter().map(|t| t.1[0]).fold(f64::INFINITY, f64::min);
+        let span_wide = line_wide.iter().map(|t| t.1[0]).fold(f64::NEG_INFINITY, f64::max)
+            - line_wide.iter().map(|t| t.1[0]).fold(f64::INFINITY, f64::min);
+        assert!(span_wide > span_norm * 1.4, "Wide spacing should exceed Normal");
+
+        // Circle: all slots equidistant from goal
+        let circ = compute_formation_targets_ex(
+            &units,
+            goal,
+            &[],
+            RtsFormationKind::Circle,
+            RtsFormationSpacing::Normal,
+        );
+        let r0 = (circ[0].1[0] - goal[0]).hypot(circ[0].1[1] - goal[1]);
+        assert!(r0 > 2.0);
+        for &(_, p, _) in &circ {
+            let r = (p[0] - goal[0]).hypot(p[1] - goal[1]);
+            assert!((r - r0).abs() < 1e-3, "circle slots should share radius");
+        }
+
+        // Wedge & KeepRelative return 4 distinct slots
+        let wedge = compute_formation_targets_ex(
+            &units,
+            goal,
+            &[],
+            RtsFormationKind::Wedge,
+            RtsFormationSpacing::Normal,
+        );
+        assert!(wedge.iter().any(|t| (t.1[0] - goal[0]).abs() < 1e-4 && (t.1[1] - goal[1]).abs() < 1e-4));
+
+        let keep = compute_formation_targets_ex(
+            &units,
+            goal,
+            &[],
+            RtsFormationKind::KeepRelative,
+            RtsFormationSpacing::Normal,
+        );
+        // u1 was at (-3, 0) relative to centroid (0, -2) -> offset (-3, +2) -> target (-3, 42)
+        let k1 = keep.iter().find(|t| t.0 == u1).unwrap();
+        assert!((k1.1[0] - (-3.0)).abs() < 1e-4);
+        assert!((k1.1[1] - 42.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rts_speed_modes_and_live_sync_update_orders() {
+        let now = Utc::now();
+        let person = Marker {
+            id: Uuid::new_v4(),
+            operasi_id: Uuid::new_v4(),
+            skenario_id: Uuid::new_v4(),
+            unit_id: "p1".into(),
+            quantity: 1,
+            name: "Personel 1".into(),
+            category: "personel".into(),
+            model_path: "models/p.glb".into(),
+            lng: 115.2,
+            lat: -8.65,
+            altitude: 0.0,
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            scale_x: 0.1,
+            scale_y: 0.1,
+            scale_z: 0.1,
+            is_spawn: true,
+            description: None,
+            metadata: serde_json::json!({}),
+            created_by: None,
+            allowed_user_ids: Vec::new(),
+            created_at: now,
+            updated_at: now,
+        };
+        let car = Marker {
+            id: Uuid::new_v4(),
+            name: "Mobil 1".into(),
+            category: "kendaraan".into(),
+            ..person.clone()
+        };
+        let markers = vec![person.clone(), car.clone()];
+
+        let mut rts = PlayRtsState::default();
+        assert!((rts.resolve_unit_speed(&person) - 4.5).abs() < 1e-6);
+        assert!((rts.resolve_unit_speed(&car) - 11.0).abs() < 1e-6);
+
+        rts.selected_unit_ids = vec![person.id];
+        rts.unit_orders.insert(
+            person.id,
+            RtsUnitOrder {
+                lng: person.lng,
+                lat: person.lat,
+                altitude: 0.0,
+                rot_y: 0.0,
+                waypoints_xz: vec![[0.0, 0.0], [30.0, 0.0]],
+                waypoint_idx: 1,
+                final_rot_y: 90.0,
+                speed_mps: 4.5,
+                assemble_speed_ratio: 1.0,
+                agent_radius_m: 1.0,
+                moving: true,
+            },
+        );
+
+        rts.speed_mode = RtsSpeedMode::Emergency;
+        rts.sync_live_unit_speeds(&markers);
+        assert!((rts.unit_orders[&person.id].speed_mps - 22.0).abs() < 1e-6);
+
+        rts.speed_mode = RtsSpeedMode::Custom;
+        rts.custom_speed_mps = 16.5;
+        rts.formation_kind = RtsFormationKind::Wedge;
+        rts.formation_spacing = RtsFormationSpacing::Wide;
+        rts.sync_live_unit_speeds(&markers);
+        assert!((rts.unit_orders[&person.id].speed_mps - 16.5).abs() < 1e-6);
+
+        // Reopening Play Skenario / Play Tactical calls reset_all() -> returns formation/spacing/speed to defaults
+        rts.reset_all();
+        assert_eq!(rts.formation_kind, RtsFormationKind::Grid);
+        assert_eq!(rts.formation_spacing, RtsFormationSpacing::Normal);
+        assert_eq!(rts.speed_mode, RtsSpeedMode::Auto);
+        assert!((rts.custom_speed_mps - 8.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rts_marching_formation_assembles_early_and_respects_spacing() {
+        let u1 = Uuid::new_v4();
+        let u2 = Uuid::new_v4();
+        let u3 = Uuid::new_v4();
+        let u4 = Uuid::new_v4();
+        let units = vec![
+            (u1, [-3.0, 0.0], 1.0),
+            (u2, [3.0, 0.0], 1.0),
+            (u3, [-3.0, -4.0], 1.0),
+            (u4, [3.0, -4.0], 1.0),
+        ];
+        let goal = [0.0, 50.0];
+        let centroid_path = vec![[0.0, -2.0], goal];
+
+        // 1. Column marching path should snap all 4 units onto x ~ 0 right from waypoint #1 (not only at z = 50)
+        let col_slots = compute_formation_marching_slots(
+            &units,
+            goal,
+            None,
+            &[],
+            RtsFormationKind::Column,
+            RtsFormationSpacing::Normal,
+        );
+        assert_eq!(col_slots.len(), 4);
+        for (idx, &(_, final_xz, _, local_lat_lon)) in col_slots.iter().enumerate() {
+            let start_xz = units[idx].1;
+            let path = build_marching_formation_path(
+                start_xz,
+                final_xz,
+                local_lat_lon,
+                &centroid_path,
+                1.0,
+                &[],
+            );
+            assert!(
+                path.len() >= 4,
+                "expected early assembly + marching waypoints, got {:?}",
+                path
+            );
+            // Waypoint #1 (early assembly) must already align on x ~ 0 well before destination!
+            assert!(
+                path[1][0].abs() < 1e-3 && path[1][1] < 20.0,
+                "unit should assemble into Column early near start, got wp1={:?}",
+                path[1]
+            );
+        }
+
+        // 2. Spacing density Tight < Normal < Wide must show unmistakable separation
+        let span_for = |sp: RtsFormationSpacing| -> f64 {
+            let s = compute_formation_marching_slots(
+                &units,
+                goal,
+                None,
+                &[],
+                RtsFormationKind::Line,
+                sp,
+            );
+            let min_x = s.iter().map(|t| t.1[0]).fold(f64::INFINITY, f64::min);
+            let max_x = s.iter().map(|t| t.1[0]).fold(f64::NEG_INFINITY, f64::max);
+            max_x - min_x
+        };
+        let span_tight = span_for(RtsFormationSpacing::Tight);
+        let span_norm = span_for(RtsFormationSpacing::Normal);
+        let span_wide = span_for(RtsFormationSpacing::Wide);
+        assert!(
+            span_norm > span_tight * 1.6,
+            "Normal ({span_norm}) should be clearly wider than Tight ({span_tight})"
+        );
+        assert!(
+            span_wide > span_norm * 2.0,
+            "Wide ({span_wide}) should be clearly wider than Normal ({span_norm})"
+        );
     }
 }

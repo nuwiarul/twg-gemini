@@ -44,6 +44,7 @@ use crate::{
         topbar::{
             broadcast_tactical_anim_cmd, broadcast_tactical_diversion_toggle_cmd,
             broadcast_tactical_queue_clear_cmd, broadcast_tactical_queue_manual_cmd,
+            broadcast_tactical_water_sink_cmd,
         },
     },
 };
@@ -878,9 +879,23 @@ pub fn draw_play_animation_panel(
                                 }
                                 Some(EnvPlayAction::WaterSinkPlay(mid)) => {
                                     playback.trigger_water_sink(anim.id, mid);
+                                    broadcast_tactical_water_sink_cmd(
+                                        state,
+                                        ws,
+                                        "water_sink_play",
+                                        anim.id,
+                                        mid,
+                                    );
                                 }
                                 Some(EnvPlayAction::WaterSinkReset(mid)) => {
                                     playback.reset_water_sink(anim.id, mid);
+                                    broadcast_tactical_water_sink_cmd(
+                                        state,
+                                        ws,
+                                        "water_sink_reset",
+                                        anim.id,
+                                        mid,
+                                    );
                                 }
                                 None => {}
                             }

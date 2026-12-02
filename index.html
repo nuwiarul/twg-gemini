@@ -1,0 +1,1093 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Download Tactical Wall Game 3D (TWG-App)</title>
+  <link rel="icon" type="image/png" href="polda_bali.png" />
+  <style>
+    :root {
+      --bg-base: #070d18;
+      --bg-surface: #0e1729;
+      --bg-card: #111d33;
+      --bg-item: #162540;
+      --bg-item-hover: #1c2f52;
+      --border: rgba(148, 163, 184, 0.18);
+      --border-strong: rgba(56, 189, 248, 0.35);
+      --text-main: #f1f5f9;
+      --text-muted: #94a3b8;
+      --text-soft: #cbd5e1;
+      --accent-emerald: #10b981;
+      --accent-emerald-dark: #059669;
+      --accent-sky: #38bdf8;
+      --accent-amber: #f59e0b;
+      --accent-gold: #fde047;
+      --radius-lg: 16px;
+      --radius-md: 12px;
+      --radius-sm: 8px;
+      --shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background-color: var(--bg-base);
+      background-image:
+        radial-gradient(circle at 20% 0%, rgba(16, 185, 129, 0.14), transparent 42%),
+        radial-gradient(circle at 82% 8%, rgba(56, 189, 248, 0.14), transparent 44%),
+        linear-gradient(rgba(148, 163, 184, 0.04) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(148, 163, 184, 0.04) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+      color: var(--text-main);
+      min-height: 100vh;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 36px 20px 64px;
+    }
+
+    /* ================= HERO & LOGO INSTANSI (MAX 3 LOGO) ================= */
+    .hero {
+      text-align: center;
+      padding: 34px 24px 32px;
+      background: linear-gradient(180deg, rgba(17, 29, 51, 0.92), rgba(11, 19, 34, 0.9));
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      box-shadow: var(--shadow);
+      position: relative;
+      overflow: hidden;
+      margin-bottom: 28px;
+    }
+
+    .hero::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 3px;
+      background: linear-gradient(90deg, var(--accent-emerald), var(--accent-sky), var(--accent-amber));
+    }
+
+    /* Wadah Logo: otomatis rata tengah untuk 1, 2, atau maksimal 3 logo */
+    .brand-logos {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 18px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+    }
+
+    /* Batas maksimal 3 gambar logo aktif diatur otomatis oleh skrip di bawah */
+
+    .logo-slot {
+      width: 78px;
+      height: 78px;
+      padding: 8px;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform 0.2s ease, border-color 0.2s ease;
+    }
+
+    .logo-slot:hover {
+      transform: translateY(-2px);
+      border-color: rgba(253, 224, 71, 0.45);
+    }
+
+    .logo-slot img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      display: block;
+      filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.45));
+    }
+
+    .org-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 14px;
+      border-radius: 999px;
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: var(--accent-gold);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin-bottom: 12px;
+    }
+
+    .hero h1 {
+      font-size: clamp(1.65rem, 3.2vw, 2.5rem);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      margin-bottom: 8px;
+      background: linear-gradient(90deg, #ffffff 0%, #bae6fd 55%, #a7f3d0 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .hero-subtitle {
+      max-width: 680px;
+      margin: 0 auto 20px;
+      color: var(--text-soft);
+      font-size: 0.98rem;
+    }
+
+    .release-meta {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 0.84rem;
+    }
+
+    .meta-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid var(--border);
+      color: var(--text-soft);
+    }
+
+    .meta-chip strong {
+      color: #ffffff;
+    }
+
+    .meta-chip.version {
+      border-color: rgba(16, 185, 129, 0.45);
+      color: #a7f3d0;
+    }
+
+    .detected-banner {
+      margin-top: 16px;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-size: 0.85rem;
+      color: #7dd3fc;
+    }
+
+    .detected-banner.visible {
+      display: inline-flex;
+    }
+
+    /* ================= FILTER TABS ================= */
+    .filter-bar {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 24px;
+    }
+
+    .filter-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-soft);
+      padding: 9px 18px;
+      border-radius: 999px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+
+    .filter-btn:hover {
+      border-color: var(--border-strong);
+      color: #ffffff;
+      background: #15233d;
+    }
+
+    .filter-btn.active {
+      background: var(--accent-emerald);
+      border-color: var(--accent-emerald);
+      color: #042117;
+      box-shadow: 0 6px 20px rgba(16, 185, 129, 0.3);
+    }
+
+    /* ================= PLATFORM GRID ================= */
+    .platforms-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 20px;
+      align-items: start;
+    }
+
+    .platform-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 22px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      transition: border-color 0.2s ease, transform 0.2s ease;
+    }
+
+    .platform-card:hover {
+      border-color: rgba(56, 189, 248, 0.38);
+    }
+
+    .platform-card.recommended {
+      border-color: rgba(16, 185, 129, 0.65);
+      box-shadow: 0 14px 36px rgba(16, 185, 129, 0.16);
+    }
+
+    .platform-card.hidden-by-filter,
+    .platform-card[hidden],
+    .download-item[hidden],
+    .logo-slot[hidden] {
+      display: none !important;
+    }
+
+    .platform-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .platform-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .platform-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .platform-icon.windows {
+      background: rgba(56, 189, 248, 0.14);
+      color: #38bdf8;
+      border: 1px solid rgba(56, 189, 248, 0.32);
+    }
+
+    .platform-icon.linux {
+      background: rgba(245, 158, 11, 0.14);
+      color: #fbbf24;
+      border: 1px solid rgba(245, 158, 11, 0.32);
+    }
+
+    .platform-icon.macos {
+      background: rgba(167, 139, 250, 0.14);
+      color: #c4b5fd;
+      border: 1px solid rgba(167, 139, 250, 0.32);
+    }
+
+    .platform-icon.custom {
+      background: rgba(16, 185, 129, 0.14);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.32);
+    }
+
+    .platform-name {
+      font-size: 1.2rem;
+      font-weight: 700;
+      color: #ffffff;
+    }
+
+    .platform-req {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    .os-recommend-badge {
+      display: none;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.18);
+      border: 1px solid rgba(16, 185, 129, 0.5);
+      color: #6ee7b7;
+      font-size: 0.72rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .platform-card.recommended .os-recommend-badge {
+      display: inline-block;
+    }
+
+    /* ================= DOWNLOAD ITEMS ================= */
+    .download-list {
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+
+    .download-item {
+      background: var(--bg-item);
+      border: 1px solid rgba(148, 163, 184, 0.14);
+      border-radius: var(--radius-md);
+      padding: 13px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: background 0.18s ease, border-color 0.18s ease;
+    }
+
+    .download-item:hover {
+      background: var(--bg-item-hover);
+      border-color: rgba(56, 189, 248, 0.36);
+    }
+
+    .download-item-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .item-title {
+      font-size: 0.95rem;
+      font-weight: 700;
+      color: #f8fafc;
+      margin-bottom: 2px;
+    }
+
+    .item-desc {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    .tag-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      flex-shrink: 0;
+    }
+
+    .badge {
+      font-size: 0.7rem;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 6px;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+    }
+
+    .badge-format {
+      background: rgba(56, 189, 248, 0.15);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.3);
+    }
+
+    .badge-arch {
+      background: rgba(148, 163, 184, 0.14);
+      color: #cbd5e1;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+    }
+
+    .badge-primary {
+      background: rgba(16, 185, 129, 0.16);
+      color: #6ee7b7;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+    }
+
+    .download-item-bottom {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .item-meta {
+      font-size: 0.76rem;
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      word-break: break-all;
+    }
+
+    .btn-download {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 8px 14px;
+      border-radius: var(--radius-sm);
+      background: linear-gradient(180deg, #10b981, #059669);
+      color: #ffffff;
+      text-decoration: none;
+      font-size: 0.84rem;
+      font-weight: 700;
+      white-space: nowrap;
+      border: 1px solid rgba(110, 231, 183, 0.35);
+      transition: filter 0.15s ease, transform 0.15s ease;
+    }
+
+    .btn-download:hover {
+      filter: brightness(1.1);
+      transform: translateY(-1px);
+    }
+
+    .btn-download.secondary {
+      background: linear-gradient(180deg, #0284c7, #0369a1);
+      border-color: rgba(125, 211, 252, 0.35);
+    }
+
+    .platform-note {
+      font-size: 0.79rem;
+      color: var(--text-muted);
+      background: rgba(7, 13, 24, 0.55);
+      border-left: 3px solid var(--accent-sky);
+      border-radius: 6px;
+      padding: 9px 11px;
+    }
+
+    .platform-note code {
+      color: #fde68a;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.76rem;
+    }
+
+    /* ================= INFO & PANDUAN SINGKAT ================= */
+    .info-section {
+      margin-top: 28px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 20px 22px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 18px;
+    }
+
+    .info-box h3 {
+      font-size: 0.92rem;
+      color: #bae6fd;
+      margin-bottom: 6px;
+    }
+
+    .info-box p {
+      font-size: 0.82rem;
+      color: var(--text-muted);
+    }
+
+    footer {
+      margin-top: 30px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 0.8rem;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+    }
+
+    @media (max-width: 600px) {
+      .container {
+        padding: 20px 14px 44px;
+      }
+      .hero {
+        padding: 24px 16px;
+      }
+      .logo-slot {
+        width: 64px;
+        height: 64px;
+      }
+      .platform-card {
+        padding: 16px;
+      }
+      .btn-download {
+        width: 100%;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+
+    <!-- =========================================================================
+         HEADER & LOGO INSTANSI
+         Panduan ganti/kurangi logo (MAKSIMAL 3 GAMBAR):
+         - Ganti file gambar cukup ubah atribut src="..." (contoh: src="logo_baru.png").
+         - Untuk mengurangi jadi 2 atau 1 logo, cukup hapus atau beri komentar HTML
+           pada blok <div class="logo-slot"> yang tidak diperlukan.
+         - Jika lebih dari 3 logo dimasukkan, logo ke-4 dst otomatis disembunyikan.
+         ========================================================================= -->
+    <header class="hero">
+      <div class="brand-logos" aria-label="Logo Instansi">
+        <!-- LOGO 1 (Kiri) -->
+        <div class="logo-slot">
+          <img src="polda_bali.png" alt="Logo Polda Bali" onerror="this.parentElement.style.display='none'" />
+        </div>
+
+        <!-- LOGO 2 (Tengah) — comment/hapus blok ini jika hanya ingin 1 atau 2 logo -->
+        <div class="logo-slot">
+          <img src="ops.png" alt="Logo Biro Ops" onerror="this.parentElement.style.display='none'" />
+        </div>
+
+        <!-- LOGO 3 (Kanan) — comment/hapus blok ini jika hanya ingin 1 atau 2 logo -->
+        <div class="logo-slot">
+          <img src="tik.png" alt="Logo Bid TIK" onerror="this.parentElement.style.display='none'" />
+        </div>
+      </div>
+
+      <!-- Ganti nama instansi, subjudul, judul aplikasi, & info versi di sini -->
+      <div class="org-pill">POLDA BALI &bull; Biro Ops &bull; Bid TIK</div>
+      <h1>Tactical Wall Game 3D (TWG-App)</h1>
+      <p class="hero-subtitle">
+        Portal resmi unduhan aplikasi simulasi taktis 3D, pergerakan pasukan RTS, simulasi bencana,
+        dan tampilan Layar Besar untuk Windows, Linux, dan macOS.
+      </p>
+
+      <div class="release-meta">
+        <span class="meta-chip version">Versi Terbaru: <strong>v1.2.0</strong></span>
+        <span class="meta-chip">Engine: <strong>Native 3D (64-bit)</strong></span>
+        <span class="meta-chip">Mode: <strong>Plot Editor &bull; Play Tactical &bull; Layar Besar</strong></span>
+      </div>
+
+      <div id="detectedBanner" class="detected-banner">
+        <span>&#9679;</span>
+        <span id="detectedText">Sistem operasi terdeteksi</span>
+      </div>
+    </header>
+
+    <!-- Filter Platform (otomatis menyesuaikan kartu platform yang aktif di bawah) -->
+    <nav class="filter-bar" id="filterBar" aria-label="Filter Platform">
+      <button type="button" class="filter-btn active" data-filter="all">Semua Platform</button>
+    </nav>
+
+    <!-- =========================================================================
+         DAFTAR PLATFORM DOWNLOAD
+         Panduan mudah edit:
+         1. Menghapus 1 platform: hapus atau bungkus blok <article class="platform-card">
+            dengan komentar HTML (atau tambahkan atribut hidden pada <article>).
+         2. Menghapus 1 varian file: hapus atau beri komentar HTML pada blok
+            <div class="download-item"> di dalam platform terkait.
+         3. Menambah varian baru: copy-paste salah satu blok <div class="download-item">,
+            lalu ganti judul, deskripsi, badge, nama file, dan href="link-file-anda".
+         ========================================================================= -->
+    <section class="platforms-grid" id="platformsGrid">
+
+      <!-- =======================================================================
+           PLATFORM 1: WINDOWS
+           Hapus atau beri komentar blok <article> ini jika tidak ingin tampil.
+           ======================================================================= -->
+      <article class="platform-card" data-platform="windows" data-label="Windows">
+        <div class="platform-header">
+          <div class="platform-title-wrap">
+            <div class="platform-icon windows" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M3 5.55 10.6 4.5v7.05H3V5.55Zm0 12.9 7.6 1.05v-7H3v5.95Zm8.55 1.18L21 21v-8.45h-9.45v7.08Zm0-15.26v7.18H21V3l-9.45 1.37Z"/>
+              </svg>
+            </div>
+            <div>
+              <h2 class="platform-name">Windows</h2>
+              <p class="platform-req">Windows 10 / 11 (64-bit) &bull; DirectX 12 / Vulkan</p>
+            </div>
+          </div>
+          <span class="os-recommend-badge">Perangkat Anda</span>
+        </div>
+
+        <div class="download-list">
+
+          <!-- ITEM WINDOWS 1: EXE INSTALLER -->
+          <div class="download-item">
+            <div class="download-item-top">
+              <div>
+                <div class="item-title">Windows Installer (Setup)</div>
+                <div class="item-desc">Instalasi otomatis lengkap dengan shortcut Desktop &amp; Start Menu.</div>
+              </div>
+              <div class="tag-group">
+                <span class="badge badge-primary">Disarankan</span>
+                <span class="badge badge-format">.EXE</span>
+                <span class="badge badge-arch">x64</span>
+              </div>
+            </div>
+            <div class="download-item-bottom">
+              <span class="item-meta">TWG-3D-polda-bali-Setup-x64-v1.2.0.exe</span>
+              <a class="btn-download" href="releases/TWG-3D-polda-bali-Setup-x64-v1.2.0.exe" download>
+                &#8681; Unduh Installer
+              </a>
+            </div>
+          </div>
+
+          <!-- ITEM WINDOWS 2: PORTABLE ZIP -->
+          <div class="download-item">
+            <div class="download-item-top">
+              <div>
+                <div class="item-title">Windows Portable</div>
+                <div class="item-desc">Ekstrak dan langsung jalankan tanpa instalasi (cocok untuk USB / tanpa hak Admin).</div>
+              </div>
+              <div class="tag-group">
+                <span class="badge badge-format">.ZIP</span>
+                <span class="badge badge-arch">x64</span>
+              </div>
+            </div>
+            <div class="download-item-bottom">
+              <span class="item-meta">twg-app-polda-bali-windows-x64-v1.2.0.zip</span>
+              <a class="btn-download secondary" href="releases/twg-app-polda-bali-windows-x64-v1.2.0.zip" download>
+                &#8681; Unduh Portable
+              </a>
+            </div>
+          </div>
+
+          <!-- CONTOH TAMBAH VARIAN WINDOWS (hapus komentar jika ingin dipakai):
+          <div class="download-item">
+            <div class="download-item-top">
+              <div>
+                <div class="item-title">Windows ARM64 Portable</div>
+                <div class="item-desc">Untuk perangkat Windows berbasis Snapdragon / ARM64.</div>
+              </div>
+              <div class="tag-group">
+                <span class="badge badge-format">.ZIP</span>
+                <span class="badge badge-arch">ARM64</span>
+              </div>
+            </div>
+            <div class="download-item-bottom">
+              <span class="item-meta">twg-app-polda-bali-windows-arm64-v1.2.0.zip</span>
+              <a class="btn-download secondary" href="releases/twg-app-polda-bali-windows-arm64-v1.2.0.zip" download>
+                &#8681; Unduh ARM64
+              </a>
+            </div>
+          </div>
+          -->
+
+        </div>
+
+        <div class="platform-note">
+          Jika muncul Windows SmartScreen, klik <strong>More info</strong> &rarr; <strong>Run anyway</strong>.
+        </div>
+      </article>
+
+
+      <!-- =======================================================================
+           PLATFORM 2: LINUX
+           Hapus atau beri komentar blok <article> ini jika tidak ingin tampil.
+           ======================================================================= -->
+      <article class="platform-card" data-platform="linux" data-label="Linux">
+        <div class="platform-header">
+          <div class="platform-title-wrap">
+            <div class="platform-icon linux" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="14" rx="2.5"></rect>
+                <path d="M7 9l3 2.5L7 14"></path>
+                <path d="M12.5 14h4"></path>
+                <path d="M8 21h8"></path>
+              </svg>
+            </div>
+            <div>
+              <h2 class="platform-name">Linux</h2>
+              <p class="platform-req">Ubuntu, Debian, Fedora, Arch &bull; Vulkan / OpenGL</p>
+            </div>
+          </div>
+          <span class="os-recommend-badge">Perangkat Anda</span>
+        </div>
+
+        <div class="download-list">
+
+          <!-- ITEM LINUX 1: APPIMAGE (UNIVERSAL LINUX) -->
+          <div class="download-item">
+            <div class="download-item-top">
+              <div>
+                <div class="item-title">Linux AppImage (Universal)</div>
+                <div class="item-desc">Satu file mandiri yang langsung jalan di hampir semua distro Linux.</div>
+              </div>
+              <div class="tag-group">
+                <span class="badge badge-primary">Disarankan</span>
+                <span class="badge badge-format">.AppImage</span>
+                <span class="badge badge-arch">x86_64</span>
+              </div>
+            </div>
+            <div class="download-item-bottom">
+              <span class="item-meta">TWG-3D-polda-bali-x86_64-v1.2.0.AppImage</span>
+              <a class="btn-download" href="releases/TWG-3D-polda-bali-x86_64-v1.2.0.AppImage" download>
+                &#8681; Unduh AppImage
+              </a>
+            </div>
+          </div>
+
+          <!-- ITEM LINUX 2: DEB (UBUNTU / DEBIAN / MINT) -->
+          <div class="download-item">
+            <div class="download-item-top">
+              <div>
+                <div class="item-title">Debian / Ubuntu Package</div>
+                <div class="item-desc">Paket installer native untuk Ubuntu, Debian, Linux Mint, dan Pop!_OS.</div>
+              </div>
+              <div class="tag-group">
+                <span class="badge badge-format">.DEB</span>
+                <span class="badge badge-arch">x86_64</span>
+              </div>
+            </div>
+            <div class="download-item-bottom">
+              <span class="item-meta">twg-app-polda-bali_1.2.0_x86_64.deb</span>
+              <a class="btn-download secondary" href="releases/twg-app-polda-bali_1.2.0_x86_64.deb" download>
+                &#8681; Unduh .DEB
+              </a>
+            </div>
+          </div>
+
+          <!-- ITEM LINUX 3: PORTABLE TAR.GZ -->
+          <div class="download-item">
+            <div class="download-item-top">
+              <div>
+                <div class="item-title">Linux Portable Archive</div>
+                <div class="item-desc">Arsip portable tanpa instalasi sistem (termasuk binary &amp; aset).</div>
+              </div>
+              <div class="tag-group">
+                <span class="badge badge-format">.TAR.GZ</span>
+                <span class="badge badge-arch">x86_64</span>
+              </div>
+            </div>
+            <div class="download-item-bottom">
+              <span class="item-meta">twg-app-polda-bali-linux-x86_64-v1.2.0.tar.gz</span>
+              <a class="btn-download secondary" href="releases/twg-app-polda-bali-linux-x86_64-v1.2.0.tar.gz" download>
+                &#8681; Unduh .TAR.GZ
+              </a>
+            </div>
+          </div>
+
+          <!-- CONTOH TAMBAH VARIAN LINUX (RPM / ARM64 — hapus komentar jika dipakai):
+          <div class="download-item">
+            <div class="download-item-top">
+              <div>
+                <div class="item-title">Fedora / RHEL / Rocky Package</div>
+                <div class="item-desc">Paket installer RPM untuk distro berbasis Fedora &amp; Red Hat.</div>
+              </div>
+              <div class="tag-group">
+                <span class="badge badge-format">.RPM</span>
+                <span class="badge badge-arch">x86_64</span>
+              </div>
+            </div>
+            <div class="download-item-bottom">
+              <span class="item-meta">twg-app-polda-bali-1.2.0-1.x86_64.rpm</span>
+              <a class="btn-download secondary" href="releases/twg-app-polda-bali-1.2.0-1.x86_64.rpm" download>
+                &#8681; Unduh .RPM
+              </a>
+            </div>
+          </div>
+
+          <div class="download-item">
+            <div class="download-item-top">
+              <div>
+                <div class="item-title">Linux ARM64 (AppImage)</div>
+                <div class="item-desc">Untuk perangkat Linux ARM64 (Jetson / Raspberry Pi / ARM workstation).</div>
+              </div>
+              <div class="tag-group">
+                <span class="badge badge-format">.AppImage</span>
+                <span class="badge badge-arch">ARM64</span>
+              </div>
+            </div>
+            <div class="download-item-bottom">
+              <span class="item-meta">TWG-3D-polda-bali-aarch64-v1.2.0.AppImage</span>
+              <a class="btn-download secondary" href="releases/TWG-3D-polda-bali-aarch64-v1.2.0.AppImage" download>
+                &#8681; Unduh ARM64
+              </a>
+            </div>
+          </div>
+          -->
+
+        </div>
+
+        <div class="platform-note">
+          Untuk AppImage jalankan: <code>chmod +x TWG-3D-*.AppImage &amp;&amp; ./TWG-3D-*.AppImage</code><br />
+          Untuk .DEB jalankan: <code>sudo apt install ./twg-app-*.deb</code>
+        </div>
+      </article>
+
+
+      <!-- =======================================================================
+           PLATFORM 3: macOS
+           Hapus atau beri komentar blok <article> ini jika tidak ingin tampil.
+           ======================================================================= -->
+      <article class="platform-card" data-platform="macos" data-label="macOS">
+        <div class="platform-header">
+          <div class="platform-title-wrap">
+            <div class="platform-icon macos" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M16.37 12.63c-.02-2.02 1.65-2.99 1.72-3.04-.94-1.37-2.4-1.56-2.92-1.58-1.24-.13-2.43.73-3.06.73-.63 0-1.6-.71-2.64-.69-1.36.02-2.61.79-3.31 2.01-1.41 2.45-.36 6.07 1.01 8.05.67.97 1.47 2.06 2.52 2.02 1.01-.04 1.4-.65 2.62-.65 1.22 0 1.57.65 2.64.63 1.09-.02 1.78-.99 2.44-1.96.77-1.12 1.09-2.21 1.11-2.27-.02-.01-2.11-.81-2.13-3.25ZM14.37 6.32c.56-.68.94-1.62.84-2.56-.81.03-1.79.54-2.37 1.22-.52.6-.98 1.56-.85 2.48.9.07 1.82-.46 2.38-1.14Z"/>
+              </svg>
+            </div>
+            <div>
+              <h2 class="platform-name">macOS</h2>
+              <p class="platform-req">macOS 12 Monterey atau lebih baru &bull; Metal 3D</p>
+            </div>
+          </div>
+          <span class="os-recommend-badge">Perangkat Anda</span>
+        </div>
+
+        <div class="download-list">
+
+          <!-- ITEM macOS 1: APPLE SILICON (M1 / M2 / M3 / M4) -->
+          <div class="download-item">
+            <div class="download-item-top">
+              <div>
+                <div class="item-title">macOS Apple Silicon</div>
+                <div class="item-desc">Optimal untuk MacBook / Mac Studio / iMac chip M1, M2, M3, M4.</div>
+              </div>
+              <div class="tag-group">
+                <span class="badge badge-primary">Disarankan</span>
+                <span class="badge badge-format">.DMG</span>
+                <span class="badge badge-arch">ARM64</span>
+              </div>
+            </div>
+            <div class="download-item-bottom">
+              <span class="item-meta">TWG-3D-polda-bali-macOS-arm64-v1.2.0.dmg</span>
+              <a class="btn-download" href="releases/TWG-3D-polda-bali-macOS-arm64-v1.2.0.dmg" download>
+                &#8681; Unduh Apple Silicon
+              </a>
+            </div>
+          </div>
+
+          <!-- ITEM macOS 2: INTEL (x86_64) -->
+          <div class="download-item">
+            <div class="download-item-top">
+              <div>
+                <div class="item-title">macOS Intel</div>
+                <div class="item-desc">Untuk MacBook Pro / iMac berbasis prosesor Intel x86_64.</div>
+              </div>
+              <div class="tag-group">
+                <span class="badge badge-format">.DMG</span>
+                <span class="badge badge-arch">Intel x64</span>
+              </div>
+            </div>
+            <div class="download-item-bottom">
+              <span class="item-meta">TWG-3D-polda-bali-macOS-x86_64-v1.2.0.dmg</span>
+              <a class="btn-download secondary" href="releases/TWG-3D-polda-bali-macOS-x86_64-v1.2.0.dmg" download>
+                &#8681; Unduh Intel
+              </a>
+            </div>
+          </div>
+
+          <!-- ITEM macOS 3: UNIVERSAL (ARM64 + INTEL) -->
+          <div class="download-item">
+            <div class="download-item-top">
+              <div>
+                <div class="item-title">macOS Universal (ARM + Intel)</div>
+                <div class="item-desc">Satu installer DMG untuk semua Mac Apple Silicon maupun Intel.</div>
+              </div>
+              <div class="tag-group">
+                <span class="badge badge-format">.DMG</span>
+                <span class="badge badge-arch">Universal</span>
+              </div>
+            </div>
+            <div class="download-item-bottom">
+              <span class="item-meta">TWG-3D-polda-bali-macOS-universal-v1.2.0.dmg</span>
+              <a class="btn-download secondary" href="releases/TWG-3D-polda-bali-macOS-universal-v1.2.0.dmg" download>
+                &#8681; Unduh Universal
+              </a>
+            </div>
+          </div>
+
+          <!-- CONTOH TAMBAH VARIAN macOS (.TAR.GZ / .APP ZIP — hapus komentar jika dipakai):
+          <div class="download-item">
+            <div class="download-item-top">
+              <div>
+                <div class="item-title">macOS Portable Bundle</div>
+                <div class="item-desc">Arsip .app siap ekstrak tanpa mount DMG.</div>
+              </div>
+              <div class="tag-group">
+                <span class="badge badge-format">.TAR.GZ</span>
+                <span class="badge badge-arch">ARM64</span>
+              </div>
+            </div>
+            <div class="download-item-bottom">
+              <span class="item-meta">TWG-3D-polda-bali-macos-arm64-v1.2.0.tar.gz</span>
+              <a class="btn-download secondary" href="releases/TWG-3D-polda-bali-macos-arm64-v1.2.0.tar.gz" download>
+                &#8681; Unduh Portable
+              </a>
+            </div>
+          </div>
+          -->
+
+        </div>
+
+        <div class="platform-note">
+          Buka file <strong>.DMG</strong> lalu seret <strong>TWG-3D.app</strong> ke folder <strong>Applications</strong>.
+          Jika muncul peringatan Gatekeeper, jalankan: <code>xattr -cr /Applications/TWG-3D.app</code>
+        </div>
+      </article>
+
+
+      <!-- =======================================================================
+           CONTOH TEMPLATE TAMBAH PLATFORM BARU
+           Copy-paste & hapus tanda komentar jika ingin menambah kartu platform lain
+           (misalnya: Server / Versi Lama / Layar Besar Khusus / dll.)
+           =======================================================================
+      <article class="platform-card" data-platform="lainnya" data-label="Lainnya">
+        <div class="platform-header">
+          <div class="platform-title-wrap">
+            <div class="platform-icon custom" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="9"></circle>
+                <path d="M12 8v8M8 12h8"></path>
+              </svg>
+            </div>
+            <div>
+              <h2 class="platform-name">Nama Platform Baru</h2>
+              <p class="platform-req">Keterangan sistem &amp; arsitektur</p>
+            </div>
+          </div>
+          <span class="os-recommend-badge">Perangkat Anda</span>
+        </div>
+
+        <div class="download-list">
+          <div class="download-item">
+            <div class="download-item-top">
+              <div>
+                <div class="item-title">Nama Paket / Varian</div>
+                <div class="item-desc">Deskripsi singkat paket ini.</div>
+              </div>
+              <div class="tag-group">
+                <span class="badge badge-format">.ZIP</span>
+                <span class="badge badge-arch">x64</span>
+              </div>
+            </div>
+            <div class="download-item-bottom">
+              <span class="item-meta">nama-file-aplikasi.zip</span>
+              <a class="btn-download" href="releases/nama-file-aplikasi.zip" download>
+                &#8681; Unduh
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <div class="platform-note">
+          Catatan instalasi singkat untuk platform ini.
+        </div>
+      </article>
+      -->
+
+    </section>
+
+    <!-- Informasi Minimum Sistem & Panduan Singkat -->
+    <section class="info-section" aria-label="Informasi Sistem">
+      <div class="info-box">
+        <h3>Kebutuhan Minimum</h3>
+        <p>CPU 64-bit 4-Core, RAM 8 GB (disarankan 16 GB), GPU mendukung Vulkan / DirectX 12 / Metal, dan ruang disk kosong 1 GB.</p>
+      </div>
+      <div class="info-box">
+        <h3>Koneksi Server &amp; Offline</h3>
+        <p>Aplikasi mendukung mode Server Taktis (realtime multi-operator &amp; Layar Besar) serta mode Preview Lokal untuk penyusunan skenario.</p>
+      </div>
+      <div class="info-box">
+        <h3>Pembaruan Otomatis</h3>
+        <p>Setelah terpasang, aplikasi dapat memeriksa pembaruan versi terbaru langsung dari server secara otomatis.</p>
+      </div>
+    </section>
+
+    <footer>
+      &copy; <span id="yearNow">2026</span> Tactical Wall Game 3D (TWG-App) &mdash; POLDA BALI &bull; Biro Ops &bull; Bid TIK
+    </footer>
+
+  </main>
+
+  <script>
+    (function () {
+      // Set tahun footer otomatis
+      var yearEl = document.getElementById("yearNow");
+      if (yearEl) yearEl.textContent = new Date().getFullYear();
+
+      // Batasi maksimal 3 logo aktif (mengabaikan logo yang diberi atribut hidden / dihapus)
+      var logoSlots = Array.prototype.slice.call(
+        document.querySelectorAll(".brand-logos > .logo-slot:not([hidden])")
+      );
+      logoSlots.forEach(function (slot, idx) {
+        if (idx >= 3) slot.style.display = "none";
+      });
+
+      // Bangun tombol filter secara dinamis dari kartu <article class="platform-card"> yang aktif
+      // (jika kartu platform dihapus atau diberi atribut hidden, tombol filternya ikut hilang otomatis)
+      var grid = document.getElementById("platformsGrid");
+      var filterBar = document.getElementById("filterBar");
+      var cards = Array.prototype.slice.call(
+        grid.querySelectorAll(".platform-card:not([hidden])")
+      );
+
+      cards.forEach(function (card) {
+        var key = card.getAttribute("data-platform");
+        var label = card.getAttribute("data-label") || key;
+        if (!key) return;
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "filter-btn";
+        btn.setAttribute("data-filter", key);
+        btn.textContent = label;
+        filterBar.appendChild(btn);
+      });
+
+      // Jika hanya tersisa 1 platform, sembunyikan bar filter agar tampilan tetap rapi
+      if (cards.length <= 1) {
+        filterBar.style.display = "none";
+      }
+
+      filterBar.addEventListener("click", function (e) {
+        var btn = e.target.closest(".filter-btn");
+        if (!btn) return;
+        var target = btn.getAttribute("data-filter");
+        filterBar.querySelectorAll(".filter-btn").forEach(function (b) {
+          b.classList.toggle("active", b === btn);
+        });
+        cards.forEach(function (card) {
+          var match = target === "all" || card.getAttribute("data-platform") === target;
+          card.classList.toggle("hidden-by-filter", !match);
+        });
+      });
+
+      // Deteksi OS pengunjung untuk memberi highlight "Perangkat Anda"
+      var ua = (navigator.userAgent || "").toLowerCase();
+      var plat = (navigator.platform || "").toLowerCase();
+      var detectedKey = null;
+      var detectedName = "";
+      if (ua.indexOf("win") !== -1 || plat.indexOf("win") !== -1) {
+        detectedKey = "windows";
+        detectedName = "Windows";
+      } else if (ua.indexOf("mac") !== -1 || plat.indexOf("mac") !== -1) {
+        detectedKey = "macos";
+        detectedName = "macOS";
+      } else if (ua.indexOf("linux") !== -1 || plat.indexOf("linux") !== -1) {
+        detectedKey = "linux";
+        detectedName = "Linux";
+      }
+
+      if (detectedKey) {
+        var matchedCard = cards.find(function (c) {
+          return c.getAttribute("data-platform") === detectedKey;
+        });
+        if (matchedCard) {
+          matchedCard.classList.add("recommended");
+          var banner = document.getElementById("detectedBanner");
+          var text = document.getElementById("detectedText");
+          if (banner && text) {
+            text.textContent = "Perangkat Anda terdeteksi menggunakan " + detectedName + " — kartu " + detectedName + " ditandai di bawah.";
+            banner.classList.add("visible");
+          }
+        }
+      }
+    })();
+  </script>
+</body>
+</html>
