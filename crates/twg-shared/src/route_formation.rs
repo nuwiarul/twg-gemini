@@ -1236,6 +1236,10 @@ pub fn anim_is_playable(anim: &Anim, markers: &[Marker]) -> bool {
     if crate::environment_anim::is_tsunami_anim(anim) {
         return crate::environment_anim::parse_tsunami_anim_config(anim).has_playable_setup(anim);
     }
+    if crate::environment_anim::is_landslide_anim(anim) {
+        return crate::environment_anim::parse_landslide_anim_config(anim)
+            .has_playable_setup(anim, markers);
+    }
     if crate::model_action_anim::is_model_action_anim(anim) {
         let cfg = crate::model_action_anim::parse_model_action_config(anim);
         return cfg.has_playable_setup()

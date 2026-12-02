@@ -123,7 +123,6 @@ pub fn playback_system(
     mut playback: ResMut<PlaybackState>,
     mut overrides: ResMut<PlaybackOverrides>,
     terrain_cache: Res<TerrainHeightCache>,
-    marker_bounds: Res<crate::scene::markers::MarkerWorldBounds>,
 ) {
     overrides.markers.clear();
     overrides.marker_tilts.clear();
@@ -170,6 +169,9 @@ pub fn playback_system(
                 | ToolMode::DrawTornadoPath
                 | ToolMode::DrawTsunamiSweep
                 | ToolMode::PickTsunamiObject
+                | ToolMode::DrawLandslidePath
+                | ToolMode::PickLandslideTerrain
+                | ToolMode::PickLandslideObject
                 | ToolMode::PickVolcanoTerrain
         );
         if !still_selected || !still_exists || editing_tool {
@@ -234,61 +236,11 @@ pub fn playback_system(
                 state.tsunami_pose_preview = None;
             }
         }
-        // Live Plot-Editor Preview for Water objects (Float / HalfSubmerged bobbing + Sink preview)
-        if let Some((preview_aid, preview_mid, elapsed_f32)) = state.water_sink_preview {
-            if state.selected == SelectedEntity::Anim(preview_aid) {
-                let target_anim = state
-                    .anim_edit
-                    .as_ref()
-                    .filter(|a| a.id == preview_aid)
-                    .or_else(|| state.anims.iter().find(|a| a.id == preview_aid));
-                if let Some(anim) = target_anim
-                    && twg_shared::environment_anim::is_water_anim(anim)
-                {
-                    let cfg = twg_shared::environment_anim::parse_water_anim_config(anim);
-                    if let Some(obj) = cfg.find_object(preview_mid) {
-                        let next_elapsed = elapsed_f32 + dt as f32;
-                        if next_elapsed as f64 > obj.sink_duration_sec + 1.0 {
-                            state.water_sink_preview = None;
-                        } else {
-                            state.water_sink_preview =
-                                Some((preview_aid, preview_mid, next_elapsed));
-                        }
-                    } else {
-                        state.water_sink_preview = None;
-                    }
-                } else {
-                    state.water_sink_preview = None;
-                }
-            } else {
-                state.water_sink_preview = None;
-            }
-        }
-        if let SelectedEntity::Anim(sel_aid) = state.selected {
-            let is_sel_water = state
-                .anim_edit
-                .as_ref()
-                .filter(|a| a.id == sel_aid)
-                .or_else(|| state.anims.iter().find(|a| a.id == sel_aid))
-                .is_some_and(twg_shared::environment_anim::is_water_anim);
-            if is_sel_water {
-                crate::scene::environment_fx::apply_water_object_interactions(
-                    &state,
-                    &mut playback,
-                    None,
-                    &marker_bounds,
-                    dt,
-                    time.elapsed_secs(),
-                    &mut overrides,
-                );
-            }
-        }
         return;
     }
 
     state.spawn_hide_preview = None;
     state.tsunami_pose_preview = None;
-    state.water_sink_preview = None;
 
     // Remove stale tracks for deleted animations
     playback
@@ -439,6 +391,30 @@ pub fn playback_system(
             track.total_length_m = if cfg.continuous { 0.0 } else { dur_sec };
             if track.status == AnimRunStatus::Playing {
                 if !cfg.has_playable_setup(anim) {
+                    track.status = AnimRunStatus::Stopped;
+                } else {
+                    track.distance_m += step_dt;
+                    if !cfg.continuous && track.distance_m >= dur_sec {
+                        track.completed_cycles = track.completed_cycles.saturating_add(1);
+                        if anim.replay {
+                            track.distance_m %= dur_sec.max(0.1);
+                        } else {
+                            track.distance_m = dur_sec;
+                            track.status = AnimRunStatus::Finished;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if twg_shared::environment_anim::is_landslide_anim(anim) {
+            let cfg = twg_shared::environment_anim::parse_landslide_anim_config(anim);
+            let path_len = twg_shared::environment_anim::LandslideAnimConfig::path_length_m(anim);
+            let dur_sec = cfg.delay_sec + cfg.finite_cycle_duration_sec(path_len);
+            let track = playback.tracks.entry(anim.id).or_default();
+            track.total_length_m = if cfg.continuous { 0.0 } else { dur_sec };
+            if track.status == AnimRunStatus::Playing {
+                if !cfg.has_playable_setup(anim, &state.markers) {
                     track.status = AnimRunStatus::Stopped;
                 } else {
                     track.distance_m += step_dt;
@@ -782,7 +758,7 @@ pub fn playback_system(
                 let cfg = parse_multi_route_config(anim);
                 let poses = sample_multi_route_poses(&anim.geom, &cfg, dist);
                 for p in poses {
-                    let (clamped_d, blocked) =
+                    let (clamped_w, blocked_w) =
                         crate::scene::environment_fx::clamp_route_distance_for_water(
                             &anim.geom,
                             dist,
@@ -791,6 +767,16 @@ pub fn playback_system(
                             &state.hidden_entity_ids,
                             &state.geo_anchor,
                         );
+                    let (clamped_d, blocked_ls) =
+                        crate::scene::landslide_fx::clamp_route_distance_for_landslide(
+                            &anim.geom,
+                            clamped_w,
+                            p.marker_id,
+                            &state,
+                            &playback,
+                            &terrain_cache,
+                        );
+                    let blocked = blocked_w || blocked_ls;
                     let eff_p = if blocked {
                         sample_multi_route_poses(&anim.geom, &cfg, clamped_d)
                             .into_iter()
@@ -825,7 +811,7 @@ pub fn playback_system(
                     }
                 }
             } else if let Some(marker_id) = anim.marker_id {
-                let (clamped_dist, blocked) =
+                let (clamped_w, blocked_w) =
                     crate::scene::environment_fx::clamp_route_distance_for_water(
                         &anim.geom,
                         dist,
@@ -834,6 +820,16 @@ pub fn playback_system(
                         &state.hidden_entity_ids,
                         &state.geo_anchor,
                     );
+                let (clamped_dist, blocked_ls) =
+                    crate::scene::landslide_fx::clamp_route_distance_for_landslide(
+                        &anim.geom,
+                        clamped_w,
+                        marker_id,
+                        &state,
+                        &playback,
+                        &terrain_cache,
+                    );
+                let blocked = blocked_w || blocked_ls;
                 let eff_moving = is_moving && !blocked;
                 if let Some(mut pose) = sample_route_at_distance(anim, clamped_dist, eff_moving) {
                     pose.altitude = apply_terrain_elevation(
@@ -890,16 +886,6 @@ pub fn playback_system(
         preview_scope.as_ref(),
         &mut overrides_mut.visibility,
         &mut overrides_mut.spawn_hide_fx_rings,
-    );
-
-    crate::scene::environment_fx::apply_water_object_interactions(
-        &state,
-        &mut playback,
-        preview_scope.as_ref(),
-        &marker_bounds,
-        step_dt,
-        time.elapsed_secs(),
-        overrides_mut,
     );
 
     crate::scene::tsunami_fx::apply_tsunami_object_sweeps(

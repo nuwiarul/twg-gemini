@@ -2,18 +2,22 @@ use bevy_egui::egui;
 use twg_shared::{
     api::CreateAnimRequest,
     environment_anim::{
-        ANIM_TYPE_EARTHQUAKE_SIM, ANIM_TYPE_RAIN_SIM, ANIM_TYPE_TSUNAMI_SIM, ANIM_TYPE_VOLCANO_SIM,
-        ANIM_TYPE_WIND_SIM, EarthquakeAnimConfig, EarthquakePreset, EarthquakeRadiusUnit,
-        RainAnimConfig, RainCoverage, RainPreset, TornadoMotion, TsunamiAnimConfig,
-        TsunamiEndBehavior, TsunamiPreset, TsunamiSweepPose, TsunamiSweptObject, TsunamiWidthUnit,
-        VolcanoAnimConfig, VolcanoPreset, WaterAnimConfig, WaterEdgeStyle, WaterFloatPose,
-        WaterObjectBehavior, WaterSimKind, WaterSinkTrigger, WaterTrackedObject, WindAnimConfig,
-        WindCoverage, WindPreset, WindSimMode, is_earthquake_anim, is_rain_anim, is_tsunami_anim,
-        is_volcano_anim, is_water_anim, is_wind_anim, parse_earthquake_anim_config,
+        ANIM_TYPE_EARTHQUAKE_SIM, ANIM_TYPE_LANDSLIDE_SIM, ANIM_TYPE_RAIN_SIM,
+        ANIM_TYPE_TSUNAMI_SIM, ANIM_TYPE_VOLCANO_SIM, ANIM_TYPE_WIND_SIM, EarthquakeAnimConfig,
+        EarthquakePreset, EarthquakeRadiusUnit, LandslideAffectedObject, LandslideAnimConfig,
+        LandslideBurialMode, LandslideEndBehavior, LandslideFallPose, LandslideObjectBehavior,
+        LandslidePreset, RainAnimConfig, RainCoverage, RainPreset, TornadoMotion,
+        TsunamiAnimConfig, TsunamiEndBehavior, TsunamiPreset, TsunamiSweepPose,
+        TsunamiSweptObject, TsunamiWidthUnit, VolcanoAnimConfig, VolcanoPreset, WaterAnimConfig,
+        WaterEdgeStyle, WaterFloatPose, WaterObjectBehavior, WaterSimKind, WaterSinkTrigger,
+        WaterTrackedObject, WindAnimConfig, WindCoverage, WindPreset, WindSimMode,
+        is_earthquake_anim, is_landslide_anim, is_rain_anim, is_tsunami_anim, is_volcano_anim,
+        is_water_anim, is_wind_anim, parse_earthquake_anim_config, parse_landslide_anim_config,
         parse_rain_anim_config, parse_tsunami_anim_config, parse_volcano_anim_config,
         parse_water_anim_config, parse_wind_anim_config, point_in_water_polygon_lnglat,
-        write_earthquake_anim_config, write_rain_anim_config, write_tsunami_anim_config,
-        write_volcano_anim_config, write_water_anim_config, write_wind_anim_config,
+        write_earthquake_anim_config, write_landslide_anim_config, write_rain_anim_config,
+        write_tsunami_anim_config, write_volcano_anim_config, write_water_anim_config,
+        write_wind_anim_config,
     },
     models::Anim,
 };
@@ -155,6 +159,21 @@ pub fn anim_summary(state: &AppState, anim: &Anim) -> String {
             cfg.formatted_width(),
             sweep_lbl,
             cfg.wave_count
+        )
+    } else if is_landslide_anim(anim) {
+        let cfg = parse_landslide_anim_config(anim);
+        let len_m = LandslideAnimConfig::path_length_m(anim);
+        let obj_note = if !cfg.affected_objects.is_empty() {
+            format!("  •  {} objek", cfg.affected_objects.len())
+        } else {
+            String::new()
+        };
+        format!(
+            "{}  •  Lebar {:.0}m  •  Luncur {:.0}m  •  Timbunan {:.1}m{obj_note}",
+            cfg.preset.compact_label(),
+            cfg.width_m,
+            len_m,
+            cfg.mound_thickness_m
         )
     } else {
         String::new()
@@ -950,6 +969,253 @@ pub fn draw_create(
                 }
             }
         });
+
+    ui.add_space(6.0);
+
+    // Card 7: Landslide Simulation (Terrain 3D only + 2-Point Slope Path + Falling/Buried 3D Objects)
+    let terrains: Vec<(Uuid, String)> = state
+        .markers
+        .iter()
+        .filter(|m| is_terrain_marker(m))
+        .map(|m| (m.id, m.name.clone()))
+        .collect();
+    if state
+        .new_landslide_terrain_id
+        .is_none_or(|tid| !terrains.iter().any(|(id, _)| *id == tid))
+    {
+        state.new_landslide_terrain_id = terrains.first().map(|(id, _)| *id);
+    }
+    let has_terrain = !terrains.is_empty();
+    let is_drawing_landslide = state.tool_mode == ToolMode::DrawLandslidePath
+        && state.redrawing_landslide_anim_id.is_none();
+    let is_picking_ls_terrain = state.tool_mode == ToolMode::PickLandslideTerrain
+        && state.picking_landslide_terrain_for_anim_id.is_none();
+
+    egui::Frame::new()
+        .fill(egui::Color32::from_rgb(36, 24, 16))
+        .stroke(egui::Stroke::new(
+            1.0,
+            if is_drawing_landslide || is_picking_ls_terrain {
+                egui::Color32::from_rgb(250, 204, 21)
+            } else {
+                egui::Color32::from_rgb(194, 110, 48)
+            },
+        ))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                egui::RichText::new("Kebencanaan — Tanah Longsor (Terrain 3D)")
+                    .size(11.5)
+                    .strong()
+                    .color(egui::Color32::from_rgb(251, 191, 128)),
+            );
+            ui.label(
+                egui::RichText::new(
+                    "Khusus di atas Terrain 3D: klik 2 titik dari lereng atas ke kaki bukit. Objek 3D terpilih akan jatuh terguling dari ketinggian atau tertimbun.",
+                )
+                .size(10.0)
+                .color(egui::Color32::from_rgb(212, 188, 168)),
+            );
+            ui.add_space(4.0);
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+                ui.spacing_mut().button_padding = egui::vec2(5.0, 2.0);
+                ui.horizontal_wrapped(|ui| {
+                    for &p in LandslidePreset::ALL {
+                        let sel = state.new_landslide_preset == p;
+                        if ui
+                            .selectable_label(sel, egui::RichText::new(p.compact_label()).size(9.5))
+                            .clicked()
+                            && !sel
+                        {
+                            state.new_landslide_preset = p;
+                            let cnt =
+                                state.anims.iter().filter(|a| is_landslide_anim(a)).count() + 1;
+                            state.new_landslide_name = p.default_name(cnt);
+                        }
+                    }
+                });
+            });
+            ui.add_space(3.0);
+
+            if !has_terrain {
+                ui.label(
+                    egui::RichText::new(
+                        "Belum ada Terrain 3D di peta. Tambahkan objek Terrain 3D terlebih dahulu di tab Objek.",
+                    )
+                    .size(9.5)
+                    .color(egui::Color32::from_rgb(251, 146, 60)),
+                );
+            } else {
+                let sel_tname = state
+                    .new_landslide_terrain_id
+                    .and_then(|tid| terrains.iter().find(|(id, _)| *id == tid))
+                    .map(|(_, n)| n.as_str())
+                    .unwrap_or("Pilih Terrain 3D...");
+                ui.horizontal(|ui| {
+                    let pick_w = 64.0_f32;
+                    let combo_w = (ui.available_width() - pick_w - ui.spacing().item_spacing.x).max(60.0);
+                    egui::ComboBox::from_id_salt("new_landslide_terrain_combo")
+                        .width(combo_w)
+                        .truncate()
+                        .selected_text(sel_tname)
+                        .show_ui(ui, |ui| {
+                            for (tid, tname) in &terrains {
+                                ui.selectable_value(
+                                    &mut state.new_landslide_terrain_id,
+                                    Some(*tid),
+                                    tname,
+                                );
+                            }
+                        });
+                    if ui
+                        .add_enabled(
+                            editable,
+                            egui::Button::new(
+                                egui::RichText::new(if is_picking_ls_terrain { "Batal" } else { "Pilih Peta" })
+                                    .size(9.5),
+                            )
+                            .min_size(egui::vec2(pick_w, 20.0)),
+                        )
+                        .clicked()
+                    {
+                        if is_picking_ls_terrain {
+                            state.tool_mode = ToolMode::Select;
+                        } else {
+                            state.picking_landslide_terrain_for_anim_id = None;
+                            state.tool_mode = ToolMode::PickLandslideTerrain;
+                            state.status_banner = Some(
+                                "Mode Pilih Terrain Tanah Longsor: Klik langsung pada Terrain 3D di peta (Esc batal)."
+                                    .into(),
+                            );
+                        }
+                    }
+                });
+            }
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Nama:").size(10.5));
+                ui.add_enabled(
+                    editable,
+                    egui::TextEdit::singleline(&mut state.new_landslide_name)
+                        .desired_width((ui.available_width() - 4.0).max(60.0)),
+                );
+            });
+            ui.add_space(5.0);
+            let full_btn_w = (ui.available_width() - 2.0).max(80.0);
+            let btn = egui::Button::new(
+                egui::RichText::new(if is_drawing_landslide {
+                    "Klik 2 Titik di Lereng... (Batal)"
+                } else {
+                    "+ Gambar Jalur Tanah Longsor (2 Titik)"
+                })
+                .size(11.0)
+                .strong()
+                .color(egui::Color32::WHITE),
+            )
+            .fill(if is_drawing_landslide {
+                egui::Color32::from_rgb(180, 83, 9)
+            } else if has_terrain {
+                egui::Color32::from_rgb(180, 83, 30)
+            } else {
+                egui::Color32::from_rgb(51, 65, 85)
+            })
+            .min_size(egui::vec2(full_btn_w, 24.0));
+            if ui.add_enabled(editable && has_terrain, btn).clicked() {
+                if is_drawing_landslide {
+                    state.draft_points_lnglat.clear();
+                    state.redrawing_landslide_anim_id = None;
+                    state.tool_mode = ToolMode::Select;
+                } else {
+                    state.draft_points_lnglat.clear();
+                    state.redrawing_landslide_anim_id = None;
+                    state.tool_mode = ToolMode::DrawLandslidePath;
+                    state.status_banner = Some(
+                        "Mode Tanah Longsor: Klik Titik #1 (Lereng Atas Terrain 3D), lalu Titik #2 (Kaki Lereng Bawah) (Esc batal)."
+                            .into(),
+                    );
+                }
+            }
+        });
+}
+
+pub fn create_landslide_anim(
+    state: &mut AppState,
+    api: &ApiClientBridge,
+    terrain_id: Uuid,
+    p_top: [f64; 3],
+    p_bot: [f64; 3],
+) {
+    let Some(sk) = state.active_skenario.clone() else {
+        return;
+    };
+    let cnt = state.anims.iter().filter(|a| is_landslide_anim(a)).count() + 1;
+    let name = if state.new_landslide_name.trim().is_empty() {
+        state.new_landslide_preset.default_name(cnt)
+    } else {
+        state.new_landslide_name.trim().to_string()
+    };
+    let mut cfg = LandslideAnimConfig::default_for(state.new_landslide_preset);
+    cfg.terrain_marker_id = Some(terrain_id);
+    let sort_order = (state.anims.len() + 1) as i32;
+    let now = chrono::Utc::now();
+    let mut anim = Anim {
+        id: Uuid::new_v4(),
+        operasi_id: sk.operasi_id,
+        skenario_id: sk.id,
+        marker_id: Some(terrain_id),
+        name: name.clone(),
+        anim_type: ANIM_TYPE_LANDSLIDE_SIM.to_string(),
+        sort_order,
+        speed: 1.0,
+        duration_sec: 0.0,
+        replay: false,
+        autoplay: false,
+        geom: vec![p_top, p_bot],
+        data: serde_json::json!({}),
+        created_by: state.current_user_id(),
+        allowed_user_ids: Vec::new(),
+        created_at: now,
+        updated_at: now,
+    };
+    write_landslide_anim_config(&mut anim, &cfg);
+
+    if state.offline_preview {
+        let aid = anim.id;
+        state.selected = SelectedEntity::Anim(aid);
+        state.anim_edit = Some(anim.clone());
+        state.marker_edit = None;
+        state.building_edit = None;
+        state.line_edit = None;
+        state.text_edit = None;
+        state.anims.push(anim);
+        state.sort_anims_by_order();
+        state.status_banner = Some(format!(
+            "Animasi Tanah Longsor '{name}' dibuat — pilih objek 3D terdampak & klik Preview di Inspector!"
+        ));
+    } else if let Some(auth) = current_auth(state) {
+        api.send(ApiCommand::CreateAnim {
+            auth,
+            req: CreateAnimRequest {
+                operasi_id: sk.operasi_id,
+                skenario_id: sk.id,
+                marker_id: Some(terrain_id),
+                name,
+                anim_type: ANIM_TYPE_LANDSLIDE_SIM.to_string(),
+                sort_order,
+                speed: 1.0,
+                duration_sec: anim.duration_sec,
+                replay: false,
+                autoplay: false,
+                geom: anim.geom,
+                data: anim.data,
+                allowed_user_ids: Vec::new(),
+            },
+        });
+    }
+    state.new_landslide_name = state.new_landslide_preset.default_name(cnt + 1);
 }
 
 pub fn create_tsunami_anim(
@@ -1397,6 +1663,673 @@ pub fn draw_inspector(
         draw_wind_inspector(ui, state, tcam, anim, editable);
     } else if is_tsunami_anim(anim) {
         draw_tsunami_inspector(ui, state, tcam, anim, editable);
+    } else if is_landslide_anim(anim) {
+        draw_landslide_inspector(ui, state, tcam, anim, editable);
+    }
+}
+
+fn draw_landslide_inspector(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    tcam: &mut TacticalCamera,
+    anim: &mut Anim,
+    editable: bool,
+) {
+    let mut cfg = parse_landslide_anim_config(anim);
+    let original = cfg.clone();
+
+    if let Some(st) = state.environment_status.get(&anim.id) {
+        egui::Frame::new()
+            .fill(egui::Color32::from_rgb(40, 26, 16))
+            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(234, 138, 60)))
+            .corner_radius(4.0)
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    egui::RichText::new(format!("Status: {st}"))
+                        .size(10.5)
+                        .strong()
+                        .color(egui::Color32::from_rgb(254, 215, 170)),
+                );
+            });
+        ui.add_space(4.0);
+    }
+
+    // Live Preview Toggle Button at top of Inspector
+    let is_previewing = state
+        .landslide_preview
+        .is_some_and(|(aid, _, _)| aid == anim.id);
+    let can_preview = cfg.has_playable_setup(anim, &state.markers);
+    let prev_btn = egui::Button::new(
+        egui::RichText::new(if is_previewing {
+            "⏹ Stop Preview Tanah Longsor"
+        } else {
+            "▶ Preview Tanah Longsor di Editor"
+        })
+        .size(11.0)
+        .strong()
+        .color(egui::Color32::WHITE),
+    )
+    .fill(if is_previewing {
+        egui::Color32::from_rgb(180, 83, 9)
+    } else if can_preview {
+        egui::Color32::from_rgb(180, 83, 30)
+    } else {
+        egui::Color32::from_rgb(51, 65, 85)
+    })
+    .min_size(egui::vec2(ui.available_width(), 26.0));
+    if ui.add_enabled(can_preview, prev_btn).clicked() {
+        if is_previewing {
+            state.landslide_preview = None;
+        } else {
+            state.landslide_preview = Some((anim.id, None, 0.0));
+        }
+    }
+    ui.add_space(4.0);
+
+    // Card 1: Preset, Linked Terrain 3D & 2-Point Slope Path
+    inspector_card(ui, "Tanah Longsor — Preset, Terrain & Jalur", true, |ui| {
+        ui.add_enabled_ui(editable, |ui| {
+            ui.label("Nama Animasi:");
+            ui.add(egui::TextEdit::singleline(&mut anim.name).desired_width(f32::INFINITY));
+            ui.add_space(5.0);
+
+            ui.label("Preset Longsor:");
+            let prev_preset = cfg.preset;
+            egui::ComboBox::from_id_salt(("ls_preset", anim.id))
+                .width(ui.available_width())
+                .truncate()
+                .selected_text(cfg.preset.label())
+                .show_ui(ui, |ui| {
+                    for &p in LandslidePreset::ALL {
+                        ui.selectable_value(&mut cfg.preset, p, p.label());
+                    }
+                });
+            if cfg.preset != prev_preset {
+                let keep_tid = cfg.terrain_marker_id;
+                let keep_objs = cfg.affected_objects.clone();
+                let keep_corr = cfg.show_corridor_in_editor;
+                let keep_block = cfg.block_roads_when_settled;
+                cfg = LandslideAnimConfig::default_for(cfg.preset);
+                cfg.terrain_marker_id = keep_tid;
+                cfg.affected_objects = keep_objs;
+                cfg.show_corridor_in_editor = keep_corr;
+                cfg.block_roads_when_settled = keep_block;
+            }
+            ui.add_space(5.0);
+
+            ui.label("Terrain 3D Terkait:");
+            let terrains: Vec<(Uuid, String)> = state
+                .markers
+                .iter()
+                .filter(|m| is_terrain_marker(m))
+                .map(|m| (m.id, m.name.clone()))
+                .collect();
+            let sel_tname = cfg
+                .terrain_marker_id
+                .and_then(|tid| terrains.iter().find(|(id, _)| *id == tid))
+                .map(|(_, n)| n.as_str())
+                .unwrap_or("(Pilih Terrain 3D)");
+            let picking_ter = state.tool_mode == ToolMode::PickLandslideTerrain
+                && state.picking_landslide_terrain_for_anim_id == Some(anim.id);
+            ui.horizontal(|ui| {
+                let pick_w = 64.0_f32;
+                let combo_w =
+                    (ui.available_width() - pick_w - ui.spacing().item_spacing.x).max(60.0);
+                egui::ComboBox::from_id_salt(("ls_terrain", anim.id))
+                    .width(combo_w)
+                    .truncate()
+                    .selected_text(sel_tname)
+                    .show_ui(ui, |ui| {
+                        for (tid, tname) in &terrains {
+                            ui.selectable_value(&mut cfg.terrain_marker_id, Some(*tid), tname);
+                        }
+                    });
+                if ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new(if picking_ter { "Batal" } else { "Pilih Peta" })
+                                .size(9.5),
+                        )
+                        .min_size(egui::vec2(pick_w, 20.0)),
+                    )
+                    .clicked()
+                {
+                    if picking_ter {
+                        state.picking_landslide_terrain_for_anim_id = None;
+                        state.tool_mode = ToolMode::Select;
+                    } else {
+                        state.picking_landslide_terrain_for_anim_id = Some(anim.id);
+                        state.tool_mode = ToolMode::PickLandslideTerrain;
+                        state.status_banner = Some(
+                            "Klik langsung objek Terrain 3D di peta untuk menautkan Tanah Longsor (Esc batal)."
+                                .into(),
+                        );
+                    }
+                }
+            });
+
+            ui.add_space(5.0);
+            let path_len = LandslideAnimConfig::path_length_m(anim);
+            let drop_m = if anim.geom.len() >= 2 {
+                (anim.geom[0][2] - anim.geom[1][2]).max(0.0)
+            } else {
+                0.0
+            };
+            let slope_deg = (drop_m / path_len.max(1.0)).atan().to_degrees();
+            ui.label(
+                egui::RichText::new(format!(
+                    "Jalur: {:.1} m  •  Tinggi Jatuh: {:.1} m  •  Lereng: {:.0}°",
+                    path_len, drop_m, slope_deg
+                ))
+                .size(10.0)
+                .color(egui::Color32::from_rgb(253, 186, 116)),
+            );
+            ui.add_space(3.0);
+
+            let redrawing = state.tool_mode == ToolMode::DrawLandslidePath
+                && state.redrawing_landslide_anim_id == Some(anim.id);
+            ui.horizontal(|ui| {
+                if ui
+                    .button(if redrawing {
+                        "Batal Gambar Ulang"
+                    } else {
+                        "Gambar Ulang 2 Titik"
+                    })
+                    .clicked()
+                {
+                    if redrawing {
+                        state.draft_points_lnglat.clear();
+                        state.redrawing_landslide_anim_id = None;
+                        state.tool_mode = ToolMode::Select;
+                    } else {
+                        state.draft_points_lnglat.clear();
+                        state.redrawing_landslide_anim_id = Some(anim.id);
+                        state.tool_mode = ToolMode::DrawLandslidePath;
+                        state.status_banner = Some(
+                            "Klik Titik #1 (Lereng Atas Terrain 3D), lalu Titik #2 (Kaki Lereng Bawah) (Esc batal)."
+                                .into(),
+                        );
+                    }
+                }
+                if anim.geom.len() >= 2 && ui.button("Fokus").clicked() {
+                    let mid_lng = (anim.geom[0][0] + anim.geom[1][0]) * 0.5;
+                    let mid_lat = (anim.geom[0][1] + anim.geom[1][1]) * 0.5;
+                    let l = state.geo_anchor.lng_lat_alt_to_local(mid_lng, mid_lat, 0.0);
+                    tcam.target_local = bevy::math::Vec2::new(l[0], l[2]);
+                }
+            });
+            ui.add_space(3.0);
+            ui.checkbox(
+                &mut cfg.show_corridor_in_editor,
+                "Tampilkan Koridor Lereng di Editor",
+            );
+        });
+    });
+
+    // Card 2: Dimensions, Material & Road Blocking
+    inspector_card(ui, "Dimensi, Kekuatan & Timbunan", true, |ui| {
+        ui.add_enabled_ui(editable, |ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 140.0).clamp(60.0, 128.0);
+            ui.horizontal(|ui| {
+                ui.label("Lebar Longsoran:");
+                numeric_spinner_w(
+                    ui,
+                    ("ls_w", anim.id),
+                    &mut cfg.width_m,
+                    86.0,
+                    SpinnerConfig {
+                        min: 5.0,
+                        max: 220.0,
+                        step: 2.0,
+                        drag_speed: 0.5,
+                        decimals: 1,
+                        suffix: " m",
+                        wrap_around: false,
+                    },
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Tebal Timbunan:");
+                numeric_spinner_w(
+                    ui,
+                    ("ls_mound", anim.id),
+                    &mut cfg.mound_thickness_m,
+                    86.0,
+                    SpinnerConfig {
+                        min: 0.8,
+                        max: 20.0,
+                        step: 0.5,
+                        drag_speed: 0.1,
+                        decimals: 1,
+                        suffix: " m",
+                        wrap_around: false,
+                    },
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Kecepatan Luncur:");
+                numeric_spinner_w(
+                    ui,
+                    ("ls_spd", anim.id),
+                    &mut cfg.slide_speed_mps,
+                    86.0,
+                    SpinnerConfig {
+                        min: 3.0,
+                        max: 40.0,
+                        step: 1.0,
+                        drag_speed: 0.2,
+                        decimals: 1,
+                        suffix: " m/s",
+                        wrap_around: false,
+                    },
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Kepadatan Batu:");
+                ui.add(egui::Slider::new(&mut cfg.boulder_density, 0.2..=2.0).fixed_decimals(2));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Awan Debu:");
+                ui.add(egui::Slider::new(&mut cfg.dust_intensity, 0.0..=1.5).fixed_decimals(2));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Getaran Kamera:");
+                ui.add(egui::Slider::new(&mut cfg.camera_shake, 0.0..=1.5).fixed_decimals(2));
+            });
+            ui.add_space(4.0);
+            ui.label("Perilaku Akhir:");
+            egui::ComboBox::from_id_salt(("ls_end", anim.id))
+                .width(ui.available_width())
+                .truncate()
+                .selected_text(cfg.end_behavior.label())
+                .show_ui(ui, |ui| {
+                    for &eb in LandslideEndBehavior::ALL {
+                        ui.selectable_value(&mut cfg.end_behavior, eb, eb.label());
+                    }
+                });
+            cfg.continuous = cfg.end_behavior == LandslideEndBehavior::LoopCycle;
+            ui.add_space(3.0);
+            ui.checkbox(
+                &mut cfg.block_roads_when_settled,
+                "Tahan Rute & RTS di Gundukan Longsor",
+            )
+            .on_hover_text(
+                "Begitu timbunan tanah terbentuk di kaki bukit, kendaraan pada Rute dan RTS akan otomatis berhenti atau memutar (jalan terputus).",
+            );
+        });
+    });
+
+    // Card 3: Curated Affected 3D Objects (Tumble Down from Height / Buried In Place)
+    inspector_card(ui, "Objek 3D Terdampak (Jatuh / Tertimbun)", true, |ui| {
+        ui.add_enabled_ui(editable, |ui| {
+            let picking_objs = state.tool_mode == ToolMode::PickLandslideObject
+                && state.picking_landslide_objects_for_anim_id == Some(anim.id);
+            let btn_w = (ui.available_width() - 2.0).max(80.0);
+            let pick_btn = egui::Button::new(
+                egui::RichText::new(if picking_objs {
+                    "Klik Objek 3D di Peta... (Selesai / Esc)"
+                } else {
+                    "+ Pilih Objek 3D di Peta"
+                })
+                .size(11.0)
+                .strong()
+                .color(egui::Color32::WHITE),
+            )
+            .fill(if picking_objs {
+                egui::Color32::from_rgb(180, 83, 9)
+            } else {
+                egui::Color32::from_rgb(194, 90, 28)
+            })
+            .min_size(egui::vec2(btn_w, 24.0));
+            if ui.add(pick_btn).clicked() {
+                if picking_objs {
+                    state.picking_landslide_objects_for_anim_id = None;
+                    state.tool_mode = ToolMode::Select;
+                } else {
+                    state.picking_landslide_objects_for_anim_id = Some(anim.id);
+                    state.tool_mode = ToolMode::PickLandslideObject;
+                    state.status_banner = Some(
+                        "Mode Pilih Objek Tanah Longsor: Klik objek 3D di peta untuk tambah/lepas — Esc selesai."
+                            .into(),
+                    );
+                }
+            }
+
+            // Dropdown quick add fallback
+            let available: Vec<(Uuid, String)> = state
+                .markers
+                .iter()
+                .filter(|m| {
+                    !is_terrain_marker(m)
+                        && !cfg.affected_objects.iter().any(|o| o.marker_id == m.id)
+                })
+                .map(|m| (m.id, m.name.clone()))
+                .collect();
+            if !available.is_empty() {
+                ui.add_space(4.0);
+                let mut add_mid: Option<Uuid> = None;
+                egui::ComboBox::from_id_salt(("ls_add_obj", anim.id))
+                    .width(ui.available_width())
+                    .truncate()
+                    .selected_text("+ Tambah Objek 3D dari Daftar...")
+                    .show_ui(ui, |ui| {
+                        for (mid, name) in &available {
+                            if ui.selectable_label(false, name).clicked() {
+                                add_mid = Some(*mid);
+                            }
+                        }
+                    });
+                if let Some(mid) = add_mid {
+                    cfg.affected_objects.push(LandslideAffectedObject::new(
+                        mid,
+                        LandslideObjectBehavior::TumbleDown,
+                    ));
+                }
+            }
+
+            ui.add_space(5.0);
+            if cfg.affected_objects.is_empty() {
+                ui.label(
+                    egui::RichText::new(
+                        "Belum ada objek 3D terpilih. Pilih rumah, pohon, kendaraan, atau personel di atas lereng agar jatuh dari ketinggian atau tertimbun longsor.",
+                    )
+                    .size(10.0)
+                    .color(egui::Color32::from_rgb(148, 163, 184)),
+                );
+            } else {
+                let mut remove_idx: Option<usize> = None;
+                let mut preview_obj: Option<Uuid> = None;
+                let active_prev = state.landslide_preview;
+
+                for (idx, item) in cfg.affected_objects.iter_mut().enumerate() {
+                    let mname = state
+                        .markers
+                        .iter()
+                        .find(|m| m.id == item.marker_id)
+                        .map(|m| m.name.as_str())
+                        .unwrap_or("(Objek Terhapus)");
+                    let border_col = match item.behavior {
+                        LandslideObjectBehavior::TumbleDown => egui::Color32::from_rgb(217, 119, 6),
+                        LandslideObjectBehavior::BuriedInPlace => {
+                            egui::Color32::from_rgb(190, 18, 60)
+                        }
+                    };
+                    egui::Frame::new()
+                        .fill(egui::Color32::from_rgb(24, 18, 15))
+                        .stroke(egui::Stroke::new(1.0, border_col))
+                        .corner_radius(5.0)
+                        .inner_margin(egui::Margin::same(6))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(mname)
+                                            .size(11.0)
+                                            .strong()
+                                            .color(egui::Color32::WHITE),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .small_button(
+                                                egui::RichText::new("×")
+                                                    .color(egui::Color32::from_rgb(248, 113, 113)),
+                                            )
+                                            .on_hover_text("Hapus dari daftar objek longsor")
+                                            .clicked()
+                                        {
+                                            remove_idx = Some(idx);
+                                        }
+                                        let is_this_prev = active_prev.is_some_and(|(aid, fm, _)| {
+                                            aid == anim.id && fm == Some(item.marker_id)
+                                        });
+                                        if ui
+                                            .small_button(if is_this_prev { "⏹" } else { "▶" })
+                                            .on_hover_text("Preview objek ini jatuh / tertimbun")
+                                            .clicked()
+                                        {
+                                            preview_obj = Some(item.marker_id);
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(3.0);
+
+                            // 2 exclusive behavior pills
+                            ui.scope(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+                                ui.spacing_mut().button_padding = egui::vec2(5.0, 2.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    for &beh in LandslideObjectBehavior::ALL {
+                                        let sel = item.behavior == beh;
+                                        let lbl = if sel {
+                                            format!("✓ {}", beh.compact_label())
+                                        } else {
+                                            beh.compact_label().to_string()
+                                        };
+                                        if ui
+                                            .selectable_label(
+                                                sel,
+                                                egui::RichText::new(lbl).size(10.0),
+                                            )
+                                            .clicked()
+                                        {
+                                            item.behavior = beh;
+                                        }
+                                    }
+                                });
+                            });
+                            ui.add_space(3.0);
+
+                            match item.behavior {
+                                LandslideObjectBehavior::TumbleDown => {
+                                    ui.label(
+                                        egui::RichText::new("Gaya Jatuh / Terguling:")
+                                            .size(10.0)
+                                            .color(egui::Color32::from_rgb(253, 186, 116)),
+                                    );
+                                    egui::ComboBox::from_id_salt((
+                                        "ls_fpose",
+                                        anim.id,
+                                        item.marker_id,
+                                    ))
+                                    .width(ui.available_width())
+                                    .truncate()
+                                    .selected_text(item.fall_pose.label())
+                                    .show_ui(ui, |ui| {
+                                        for &fp in LandslideFallPose::ALL {
+                                            ui.selectable_value(&mut item.fall_pose, fp, fp.label());
+                                        }
+                                    });
+                                    if item.fall_pose == LandslideFallPose::Custom {
+                                        ui.add_space(2.0);
+                                        for (lbl, val, salt) in [
+                                            ("Rot X:", &mut item.custom_rot_x, "rx"),
+                                            ("Rot Y:", &mut item.custom_rot_y, "ry"),
+                                            ("Rot Z:", &mut item.custom_rot_z, "rz"),
+                                        ] {
+                                            ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new(lbl).size(10.0));
+                                                numeric_spinner_w(
+                                                    ui,
+                                                    ("ls_crot", anim.id, item.marker_id, salt),
+                                                    val,
+                                                    78.0,
+                                                    SpinnerConfig {
+                                                        min: -180.0,
+                                                        max: 180.0,
+                                                        step: 10.0,
+                                                        drag_speed: 1.0,
+                                                        decimals: 0,
+                                                        suffix: "°",
+                                                        wrap_around: false,
+                                                    },
+                                                );
+                                            });
+                                        }
+                                    }
+                                    ui.add_space(2.0);
+                                    let mut dist_pct = item.slide_distance_ratio * 100.0;
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new("Jarak Jatuh:").size(10.0));
+                                        if numeric_spinner_w(
+                                            ui,
+                                            ("ls_sdist", anim.id, item.marker_id),
+                                            &mut dist_pct,
+                                            78.0,
+                                            SpinnerConfig {
+                                                min: 25.0,
+                                                max: 100.0,
+                                                step: 5.0,
+                                                drag_speed: 1.0,
+                                                decimals: 0,
+                                                suffix: " %",
+                                                wrap_around: false,
+                                            },
+                                        ) {
+                                            item.slide_distance_ratio =
+                                                (dist_pct / 100.0).clamp(0.25, 1.0);
+                                        }
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new("Pantulan:").size(10.0));
+                                        numeric_spinner_w(
+                                            ui,
+                                            ("ls_bnc", anim.id, item.marker_id),
+                                            &mut item.bounce_intensity,
+                                            78.0,
+                                            SpinnerConfig {
+                                                min: 0.0,
+                                                max: 1.5,
+                                                step: 0.1,
+                                                drag_speed: 0.05,
+                                                decimals: 2,
+                                                suffix: "x",
+                                                wrap_around: false,
+                                            },
+                                        );
+                                    });
+                                }
+                                LandslideObjectBehavior::BuriedInPlace => {
+                                    ui.label(
+                                        egui::RichText::new("Tingkat Timbunan:")
+                                            .size(10.0)
+                                            .color(egui::Color32::from_rgb(253, 164, 175)),
+                                    );
+                                    egui::ComboBox::from_id_salt((
+                                        "ls_bmode",
+                                        anim.id,
+                                        item.marker_id,
+                                    ))
+                                    .width(ui.available_width())
+                                    .truncate()
+                                    .selected_text(item.burial_mode.label())
+                                    .show_ui(ui, |ui| {
+                                        for &bm in LandslideBurialMode::ALL {
+                                            ui.selectable_value(
+                                                &mut item.burial_mode,
+                                                bm,
+                                                bm.label(),
+                                            );
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                    ui.add_space(4.0);
+                }
+
+                if let Some(rm) = remove_idx {
+                    let removed = cfg.affected_objects.remove(rm);
+                    if state
+                        .landslide_preview
+                        .is_some_and(|(aid, fm, _)| aid == anim.id && fm == Some(removed.marker_id))
+                    {
+                        state.landslide_preview = None;
+                    }
+                }
+                if let Some(mid) = preview_obj {
+                    if state
+                        .landslide_preview
+                        .is_some_and(|(aid, fm, _)| aid == anim.id && fm == Some(mid))
+                    {
+                        state.landslide_preview = None;
+                    } else {
+                        state.landslide_preview = Some((anim.id, Some(mid), 0.0));
+                    }
+                }
+            }
+        });
+    });
+
+    // Card 4: Timing
+    inspector_card(ui, "Durasi & Jeda", true, |ui| {
+        ui.add_enabled_ui(editable, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Jeda Awal:");
+                numeric_spinner_w(
+                    ui,
+                    ("ls_del", anim.id),
+                    &mut cfg.delay_sec,
+                    86.0,
+                    SpinnerConfig {
+                        min: 0.0,
+                        max: 3600.0,
+                        step: 0.5,
+                        drag_speed: 0.1,
+                        decimals: 1,
+                        suffix: " dtk",
+                        wrap_around: false,
+                    },
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Retak Awal:");
+                numeric_spinner_w(
+                    ui,
+                    ("ls_pre", anim.id),
+                    &mut cfg.precursor_sec,
+                    86.0,
+                    SpinnerConfig {
+                        min: 0.5,
+                        max: 20.0,
+                        step: 0.5,
+                        drag_speed: 0.1,
+                        decimals: 1,
+                        suffix: " dtk",
+                        wrap_around: false,
+                    },
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Debu Mereda:");
+                numeric_spinner_w(
+                    ui,
+                    ("ls_settle", anim.id),
+                    &mut cfg.settle_fade_sec,
+                    86.0,
+                    SpinnerConfig {
+                        min: 1.0,
+                        max: 30.0,
+                        step: 0.5,
+                        drag_speed: 0.2,
+                        decimals: 1,
+                        suffix: " dtk",
+                        wrap_around: false,
+                    },
+                );
+            });
+        });
+    });
+
+    if cfg != original {
+        write_landslide_anim_config(anim, &cfg);
     }
 }
 
@@ -4810,6 +5743,7 @@ pub fn draw_play_card(
     let is_quake = is_earthquake_anim(anim);
     let is_wind = is_wind_anim(anim);
     let is_tsunami = is_tsunami_anim(anim);
+    let is_landslide = is_landslide_anim(anim);
     let track = playback.tracks.get(&anim.id);
     let status = track.map(|t| t.status).unwrap_or(AnimRunStatus::Stopped);
     let playable = twg_shared::route_formation::anim_is_playable(anim, &state.markers);
@@ -4852,6 +5786,16 @@ pub fn draw_play_card(
             TsunamiPreset::Moderate => ("[TSUNAMI]", egui::Color32::from_rgb(34, 211, 238)),
             TsunamiPreset::Major => ("[TSUNAMI BESAR]", egui::Color32::from_rgb(14, 165, 233)),
             TsunamiPreset::Megatsunami => ("[MEGATSUNAMI]", egui::Color32::from_rgb(59, 130, 246)),
+        }
+    } else if is_landslide {
+        let cfg = parse_landslide_anim_config(anim);
+        match cfg.preset {
+            LandslidePreset::SoilSlide => ("[LONGSOR]", egui::Color32::from_rgb(251, 146, 60)),
+            LandslidePreset::Rockfall => ("[LONGSOR BATU]", egui::Color32::from_rgb(245, 158, 11)),
+            LandslidePreset::Mudflow => ("[LUMPUR]", egui::Color32::from_rgb(217, 119, 6)),
+            LandslidePreset::MajorLandslide => {
+                ("[LONGSOR BESAR]", egui::Color32::from_rgb(248, 113, 113))
+            }
         }
     } else {
         let cfg = parse_rain_anim_config(anim);
@@ -4899,6 +5843,8 @@ pub fn draw_play_card(
         !(cfg.mode == WindSimMode::StrongWind && cfg.coverage == WindCoverage::Global)
             && cfg.has_playable_setup(anim)
     } else if is_tsunami {
+        anim.geom.len() >= 2
+    } else if is_landslide {
         anim.geom.len() >= 2
     } else {
         parse_rain_anim_config(anim).coverage == RainCoverage::LocalArea
@@ -5040,6 +5986,20 @@ pub fn draw_play_card(
                 };
                 format!(
                     "Mode: {} ({:.0} dtk){sweep_note}",
+                    cfg.end_behavior.label(),
+                    dur
+                )
+            } else if is_landslide {
+                let cfg = parse_landslide_anim_config(anim);
+                let path_len = LandslideAnimConfig::path_length_m(anim);
+                let dur = cfg.finite_cycle_duration_sec(path_len);
+                let obj_note = if !cfg.affected_objects.is_empty() {
+                    format!("  •  {} objek terdampak", cfg.affected_objects.len())
+                } else {
+                    String::new()
+                };
+                format!(
+                    "Mode: {} ({:.0} dtk){obj_note}",
                     cfg.end_behavior.label(),
                     dur
                 )

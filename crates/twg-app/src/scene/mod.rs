@@ -6,6 +6,7 @@ pub mod buildings;
 pub mod camera_anim;
 pub mod earthquake_fx;
 pub mod environment_fx;
+pub mod landslide_fx;
 pub mod gizmo;
 pub mod lines;
 pub mod markers;
@@ -215,7 +216,10 @@ pub fn anim_primary_focus_lnglat(
         }
         return None;
     }
-    if twg_shared::environment_anim::is_tsunami_anim(anim) && anim.geom.len() >= 2 {
+    if (twg_shared::environment_anim::is_tsunami_anim(anim)
+        || twg_shared::environment_anim::is_landslide_anim(anim))
+        && anim.geom.len() >= 2
+    {
         let lng = (anim.geom[0][0] + anim.geom[1][0]) * 0.5;
         let lat = (anim.geom[0][1] + anim.geom[1][1]) * 0.5;
         return Some((lng, lat));

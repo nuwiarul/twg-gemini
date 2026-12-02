@@ -1146,6 +1146,9 @@ pub enum ToolMode {
     DrawTornadoPath,
     DrawTsunamiSweep,
     PickTsunamiObject,
+    DrawLandslidePath,
+    PickLandslideTerrain,
+    PickLandslideObject,
     PickVolcanoTerrain,
     PickRouteMarker,
     PickShootMarker,
@@ -1185,6 +1188,9 @@ impl ToolMode {
             Self::DrawTornadoPath => "Gambar Jalur Puting Beliung",
             Self::DrawTsunamiSweep => "Gambar Arah Tsunami (2 Titik)",
             Self::PickTsunamiObject => "Pilih Objek Tersapu Tsunami",
+            Self::DrawLandslidePath => "Gambar Jalur Tanah Longsor (2 Titik)",
+            Self::PickLandslideTerrain => "Pilih Terrain 3D Tanah Longsor",
+            Self::PickLandslideObject => "Pilih Objek Terdampak Longsor",
             Self::PickVolcanoTerrain => "Pilih Terrain Gunung",
             Self::PickRouteMarker => "Pilih Unit",
             Self::PickShootMarker => "Pilih Unit Shoot",
@@ -1332,7 +1338,7 @@ impl AnimCategory {
             "play_sound" | "billboard" => Self::Audio,
             "camera_static" | "camera_follow" => Self::Camera,
             "water_sim" | "rain_sim" | "volcano_sim" | "earthquake_sim" | "wind_sim"
-            | "tsunami_sim" => Self::Environment,
+            | "tsunami_sim" | "landslide_sim" => Self::Environment,
             "model_action" | "dialog" | "tactical_arrow" | "hud_banner" => Self::Other,
             "route" | "single_route" | "route_multi" | "convoy_route" => Self::Route,
             s if s == "traffic_flow" || s.starts_with("traffic_") => Self::Route,
@@ -1813,6 +1819,11 @@ impl PlaybackState {
                 twg_shared::environment_anim::parse_wind_anim_config(a).has_playable_setup(a)
             } else if twg_shared::environment_anim::is_tsunami_anim(a) {
                 twg_shared::environment_anim::parse_tsunami_anim_config(a).has_playable_setup(a)
+            } else if twg_shared::environment_anim::is_landslide_anim(a) {
+                twg_shared::environment_anim::parse_landslide_anim_config(a)
+                    .terrain_marker_id
+                    .is_some()
+                    && a.geom.len() >= 2
             } else if twg_shared::particle_anim::is_particle_anim(a) {
                 !a.geom.is_empty()
             } else if twg_shared::traffic_anim::is_traffic_flow_or_signal(a) {
@@ -2160,6 +2171,14 @@ pub struct AppState {
     pub picking_water_objects_for_anim_id: Option<Uuid>,
     /// Live Plot-Editor sinking preview `(water_anim_id, marker_id, elapsed_sec)` for a `Sink` object.
     pub water_sink_preview: Option<(Uuid, Uuid, f32)>,
+    pub new_landslide_preset: twg_shared::environment_anim::LandslidePreset,
+    pub new_landslide_name: String,
+    pub new_landslide_terrain_id: Option<Uuid>,
+    pub redrawing_landslide_anim_id: Option<Uuid>,
+    pub picking_landslide_terrain_for_anim_id: Option<Uuid>,
+    pub picking_landslide_objects_for_anim_id: Option<Uuid>,
+    /// Live Plot-Editor landslide preview `(landslide_anim_id, optional_focus_marker_id, elapsed_sec)`.
+    pub landslide_preview: Option<(Uuid, Option<Uuid>, f32)>,
     pub environment_status: HashMap<Uuid, String>,
     pub new_shoot_kind: twg_shared::shoot_anim::ShootAnimKind,
     pub new_shoot_name: String,
@@ -2458,6 +2477,13 @@ impl AppState {
             tsunami_pose_preview: None,
             picking_water_objects_for_anim_id: None,
             water_sink_preview: None,
+            new_landslide_preset: twg_shared::environment_anim::LandslidePreset::SoilSlide,
+            new_landslide_name: "Tanah Longsor 1".to_string(),
+            new_landslide_terrain_id: None,
+            redrawing_landslide_anim_id: None,
+            picking_landslide_terrain_for_anim_id: None,
+            picking_landslide_objects_for_anim_id: None,
+            landslide_preview: None,
             environment_status: HashMap::new(),
             drawing_traffic_queue_target: None,
             drawing_traffic_queue_is_gridlock: false,

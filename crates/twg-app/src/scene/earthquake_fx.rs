@@ -591,11 +591,12 @@ pub fn earthquake_fx_visual_system(
     mut commands: Commands,
     time: Res<Time>,
     mut state: ResMut<AppState>,
-    (playback, terrain_cache, wind_pool, tsunami_pool): (
+    (playback, terrain_cache, wind_pool, tsunami_pool, landslide_pool): (
         Res<PlaybackState>,
         Res<TerrainHeightCache>,
         Res<WindFxPool>,
         Res<TsunamiFxPool>,
+        Res<crate::scene::landslide_fx::LandslideFxPool>,
     ),
     mut pool: ResMut<EarthquakeFxPool>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -649,8 +650,11 @@ pub fn earthquake_fx_visual_system(
         .collect();
 
     let mut active_ids = HashSet::new();
-    let mut total_shake_offset = wind_pool.shake_offset_local + tsunami_pool.shake_offset_local;
-    let mut total_shake_roll = wind_pool.shake_roll_rad + tsunami_pool.shake_roll_rad;
+    let mut total_shake_offset = wind_pool.shake_offset_local
+        + tsunami_pool.shake_offset_local
+        + landslide_pool.shake_offset_local;
+    let mut total_shake_roll =
+        wind_pool.shake_roll_rad + tsunami_pool.shake_roll_rad + landslide_pool.shake_roll_rad;
 
     for anim in &quake_anims {
         let hidden = state.hidden_entity_ids.contains(&anim.id);

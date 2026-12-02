@@ -389,6 +389,9 @@ pub fn anim_is_continuous_unbounded(anim: &Anim) -> bool {
     if crate::environment_anim::is_tsunami_anim(anim) {
         return crate::environment_anim::parse_tsunami_anim_config(anim).continuous;
     }
+    if crate::environment_anim::is_landslide_anim(anim) {
+        return crate::environment_anim::parse_landslide_anim_config(anim).continuous;
+    }
     if crate::tactical_arrow_anim::is_tactical_arrow_anim(anim) {
         return crate::tactical_arrow_anim::parse_tactical_arrow_config(anim).continuous;
     }

@@ -69,6 +69,9 @@ use crate::{
         terrain::TerrainHeightCache,
         terrain_sculpt::{TerrainSculptState, terrain_sculpt_system},
         traffic::{TrafficVisualPool, traffic_visual_system},
+        landslide_fx::{
+            LandslideFxPool, landslide_fx_visual_system, landslide_object_interactions_system,
+        },
         tsunami_fx::{TsunamiFxPool, tsunami_fx_visual_system},
         video_recorder::{VideoRecorderState, video_recorder_system},
         viewport_shading::{setup_viewport_shading_system, sync_viewport_shading_system},
@@ -359,6 +362,7 @@ fn main() {
         .init_resource::<EarthquakeFxPool>()
         .init_resource::<WindFxPool>()
         .init_resource::<TsunamiFxPool>()
+        .init_resource::<LandslideFxPool>()
         .insert_resource(ApiClientBridge::start())
         .insert_resource(WsClientBridge::start())
         .insert_resource(sync_bridge)
@@ -415,6 +419,8 @@ fn main() {
                     playback_system,
                     scenario_audio_system,
                     play_rts_movement_system,
+                    crate::scene::environment_fx::water_object_interactions_system,
+                    landslide_object_interactions_system,
                     camera_anim_system,
                     sync_markers_system,
                     animate_markers_system,
@@ -435,6 +441,7 @@ fn main() {
                     volcano_fx_visual_system,
                     wind_fx_visual_system,
                     tsunami_fx_visual_system,
+                    landslide_fx_visual_system,
                     earthquake_fx_visual_system,
                     environment_fx_visual_system,
                     video_recorder_system,

@@ -674,6 +674,7 @@ pub fn draw_lines_and_routes_system(
             } else {
                 Color::srgba(0.15, 0.85, 0.95, 0.82)
             };
+            let mut pt_over_water: Vec<bool> = Vec::with_capacity(anim.geom.len());
             let pts: Vec<Vec3> = anim
                 .geom
                 .iter()
@@ -682,41 +683,98 @@ pub fn draw_lines_and_routes_system(
                         p[2],
                         terrain_cache.sample_height_at_lnglat(&state.geo_anchor, p[0], p[1]),
                     );
-                    Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(
-                        p[0],
-                        p[1],
-                        base_alt.max(0.45) + if base_alt > 0.1 { 0.35 } else { 0.0 },
-                    ))
+                    let water_y =
+                        crate::scene::environment_fx::sample_editor_water_top_y(&state, p[0], p[1]);
+                    pt_over_water.push(water_y.is_some());
+                    let mut draw_alt = base_alt.max(0.45) + if base_alt > 0.1 { 0.35 } else { 0.0 };
+                    if let Some(wy) = water_y {
+                        draw_alt = draw_alt.max(wy + 0.65);
+                    }
+                    Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(p[0], p[1], draw_alt))
                 })
                 .collect();
+            let any_over_water = pt_over_water.iter().any(|&w| w);
+            // High-contrast color when a route passes over blue water preview so it never blends in
+            let water_seg_color = if is_grp_focused {
+                Color::srgb(1.0, 0.95, 0.20)
+            } else if is_grp_member {
+                color
+            } else if is_selected {
+                Color::srgb(1.0, 0.92, 0.16)
+            } else if is_hovered {
+                Color::srgb(1.0, 0.85, 0.18)
+            } else {
+                Color::srgb(1.0, 0.58, 0.08)
+            };
             let has_terrains = !terrain_cache.entries.is_empty();
-            for w in pts.windows(2) {
+            for (seg_idx, w) in pts.windows(2).enumerate() {
+                let p0_geo = anim.geom[seg_idx];
+                let p1_geo = anim.geom[seg_idx + 1];
+                let mid_over_water = crate::scene::environment_fx::sample_editor_water_top_y(
+                    &state,
+                    (p0_geo[0] + p1_geo[0]) * 0.5,
+                    (p0_geo[1] + p1_geo[1]) * 0.5,
+                );
+                let seg_over_water = pt_over_water[seg_idx]
+                    || pt_over_water[seg_idx + 1]
+                    || mid_over_water.is_some();
+                let seg_col = if seg_over_water {
+                    water_seg_color
+                } else {
+                    color
+                };
+                let mut a = w[0];
+                let mut b = w[1];
+                if let Some(wy) = mid_over_water {
+                    let min_y = (wy + 0.65) as f32;
+                    a.y = a.y.max(min_y);
+                    b.y = b.y.max(min_y);
+                }
+
                 if has_terrains {
-                    let seg_len = Vec2::new(w[1].x - w[0].x, w[1].z - w[0].z).length();
+                    let seg_len = Vec2::new(b.x - a.x, b.z - a.z).length();
                     let sub_steps = ((seg_len / 4.0).ceil() as usize).clamp(1, 32);
-                    let mut prev = w[0];
+                    let mut prev = a;
                     for k in 1..=sub_steps {
                         let t = k as f32 / sub_steps as f32;
-                        let mut curr = w[0].lerp(w[1], t);
+                        let mut curr = a.lerp(b, t);
                         if let Some(th) = terrain_cache.sample_height_at_world_xz(curr.x, curr.z) {
                             curr.y = curr.y.max(th + 0.35);
                         }
-                        gizmos.line(prev, curr, color);
-                        if is_hovered || is_selected || is_grp_member {
-                            gizmos.line(prev + Vec3::Y * 0.10, curr + Vec3::Y * 0.10, color);
+                        gizmos.line(prev, curr, seg_col);
+                        if is_hovered || is_selected || is_grp_member || seg_over_water {
+                            gizmos.line(prev + Vec3::Y * 0.12, curr + Vec3::Y * 0.12, seg_col);
                         }
-                        if is_grp_focused {
-                            gizmos.line(prev + Vec3::Y * 0.22, curr + Vec3::Y * 0.22, color);
+                        if is_grp_focused || (seg_over_water && is_selected) {
+                            gizmos.line(prev + Vec3::Y * 0.24, curr + Vec3::Y * 0.24, seg_col);
                         }
                         prev = curr;
                     }
                 } else {
-                    gizmos.line(w[0], w[1], color);
-                    if is_hovered || is_selected || is_grp_member {
-                        gizmos.line(w[0] + Vec3::Y * 0.10, w[1] + Vec3::Y * 0.10, color);
+                    gizmos.line(a, b, seg_col);
+                    if is_hovered || is_selected || is_grp_member || seg_over_water {
+                        gizmos.line(a + Vec3::Y * 0.12, b + Vec3::Y * 0.12, seg_col);
                     }
-                    if is_grp_focused {
-                        gizmos.line(w[0] + Vec3::Y * 0.22, w[1] + Vec3::Y * 0.22, color);
+                    if is_grp_focused || (seg_over_water && is_selected) {
+                        gizmos.line(a + Vec3::Y * 0.24, b + Vec3::Y * 0.24, seg_col);
+                    }
+                }
+
+                // Draw crisp directional chevrons on segments crossing water so route heading stands out
+                if seg_over_water {
+                    let seg = b - a;
+                    let seg_len = Vec2::new(seg.x, seg.z).length();
+                    if seg_len >= 5.0 {
+                        let fwd = Vec3::new(seg.x, 0.0, seg.z).normalize_or_zero();
+                        let right = Vec3::new(-fwd.z, 0.0, fwd.x);
+                        let arrow_count = ((seg_len / 28.0).floor() as usize).clamp(1, 8);
+                        for k in 0..arrow_count {
+                            let t = (k as f32 + 0.5) / arrow_count as f32;
+                            let tip = a.lerp(b, t) + fwd * 1.1;
+                            let wing_back = tip - fwd * 2.2;
+                            gizmos.line(tip, wing_back + right * 1.15, seg_col);
+                            gizmos.line(tip, wing_back - right * 1.15, seg_col);
+                        }
                     }
                 }
             }
@@ -726,11 +784,27 @@ pub fn draw_lines_and_routes_system(
                     0.95
                 } else if is_hovered || is_grp_member {
                     0.82
+                } else if any_over_water {
+                    0.72
                 } else {
                     0.55
                 };
-                for (pt_geo, p) in anim.geom.iter().zip(pts.iter()) {
-                    gizmos.sphere(Isometry3d::from_translation(*p), sphere_r, color);
+                let flat_rot = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+                for ((pt_geo, p), &over_w) in anim
+                    .geom
+                    .iter()
+                    .zip(pts.iter())
+                    .zip(pt_over_water.iter())
+                {
+                    let pt_col = if over_w { water_seg_color } else { color };
+                    gizmos.sphere(Isometry3d::from_translation(*p), sphere_r, pt_col);
+                    if over_w {
+                        gizmos.circle(
+                            Isometry3d::new(*p, flat_rot),
+                            sphere_r * 1.85,
+                            Color::srgba(1.0, 0.96, 0.85, 0.92),
+                        );
+                    }
                     if pt_geo[2] > 0.5 {
                         let ground = Vec3::new(p.x, 0.05, p.z);
                         gizmos.line(ground, *p, Color::srgba(0.20, 0.88, 0.62, 0.45));
@@ -870,20 +944,56 @@ pub fn draw_lines_and_routes_system(
         let pts: Vec<Vec3> = state
             .draft_points_lnglat
             .iter()
-            .map(|p| Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(p[0], p[1], 0.55)))
+            .map(|p| {
+                let mut alt = 0.55_f64;
+                if state.tool_mode == ToolMode::DrawRoute
+                    && let Some(wy) =
+                        crate::scene::environment_fx::sample_editor_water_top_y(&state, p[0], p[1])
+                {
+                    alt = alt.max(wy + 0.65);
+                }
+                Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(p[0], p[1], alt))
+            })
             .collect();
+        let draw_col = if state.tool_mode == ToolMode::DrawRoute
+            && state.draft_points_lnglat.iter().any(|p| {
+                crate::scene::environment_fx::sample_editor_water_top_y(&state, p[0], p[1])
+                    .is_some()
+            }) {
+            Color::srgb(1.0, 0.62, 0.10)
+        } else {
+            color
+        };
         for p in &pts {
-            gizmos.sphere(Isometry3d::from_translation(*p), 1.1, color);
+            gizmos.sphere(Isometry3d::from_translation(*p), 1.1, draw_col);
         }
         for w in pts.windows(2) {
-            gizmos.line(w[0], w[1], color);
+            gizmos.line(w[0], w[1], draw_col);
+            if state.tool_mode == ToolMode::DrawRoute {
+                gizmos.line(w[0] + Vec3::Y * 0.12, w[1] + Vec3::Y * 0.12, draw_col);
+            }
         }
         if state.tool_mode == ToolMode::DrawWaterPolygon && pts.len() >= 3 {
             gizmos.line(*pts.last().unwrap(), pts[0], Color::srgba(0.12, 0.78, 0.98, 0.55));
         }
         if let (Some(&last_pt), Some([clng, clat])) = (pts.last(), state.cursor_lnglat) {
-            let cur = Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(clng, clat, 0.55));
-            gizmos.line(last_pt, cur, Color::srgba(0.25, 0.96, 0.68, 0.72));
+            let mut cur_alt = 0.55_f64;
+            if state.tool_mode == ToolMode::DrawRoute
+                && let Some(wy) =
+                    crate::scene::environment_fx::sample_editor_water_top_y(&state, clng, clat)
+            {
+                cur_alt = cur_alt.max(wy + 0.65);
+            }
+            let cur = Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(clng, clat, cur_alt));
+            gizmos.line(
+                last_pt,
+                cur,
+                if state.tool_mode == ToolMode::DrawRoute && cur_alt > 0.6 {
+                    Color::srgba(1.0, 0.78, 0.22, 0.90)
+                } else {
+                    Color::srgba(0.25, 0.96, 0.68, 0.72)
+                },
+            );
         }
     }
 
@@ -1075,6 +1185,79 @@ pub fn draw_lines_and_routes_system(
         } else {
             let flat_rot = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
             gizmos.circle(Isometry3d::new(Vec3::from_array(p_cur_arr), flat_rot), 12.0, col_sea);
+        }
+    }
+
+    // Active DrawLandslidePath live 2-point terrain-hugging slope corridor preview
+    if state.tool_mode == ToolMode::DrawLandslidePath
+        && let Some([clng, clat]) = state.cursor_lnglat
+    {
+        let cur_alt = terrain_cache
+            .sample_height_at_lnglat(&state.geo_anchor, clng, clat)
+            .unwrap_or(0.0) as f64;
+        let p_cur_arr = state
+            .geo_anchor
+            .lng_lat_alt_to_local(clng, clat, cur_alt + 0.55);
+        let p_cur = Vec2::new(p_cur_arr[0], p_cur_arr[2]);
+        let half_w = state
+            .redrawing_landslide_anim_id
+            .and_then(|aid| state.anims.iter().find(|a| a.id == aid))
+            .map(|a| twg_shared::environment_anim::parse_landslide_anim_config(a).width_m as f32 * 0.5)
+            .unwrap_or_else(|| {
+                twg_shared::environment_anim::LandslideAnimConfig::default_for(
+                    state.new_landslide_preset,
+                )
+                .width_m as f32
+                    * 0.5
+            });
+        let col_top = Color::srgb(0.96, 0.34, 0.22);
+        let col_bot = Color::srgb(0.98, 0.72, 0.18);
+        if let Some(p0_ll) = state.draft_points_lnglat.first() {
+            let p0_alt = terrain_cache
+                .sample_height_at_lnglat(&state.geo_anchor, p0_ll[0], p0_ll[1])
+                .unwrap_or(0.0) as f64;
+            let p0_arr = state
+                .geo_anchor
+                .lng_lat_alt_to_local(p0_ll[0], p0_ll[1], p0_alt + 0.55);
+            let p0 = Vec2::new(p0_arr[0], p0_arr[2]);
+            let v = p_cur - p0;
+            let len = v.length().max(1.0);
+            let fwd = v / len;
+            let right = Vec2::new(-fwd.y, fwd.x);
+            let steps = 10usize;
+            for side in [-1.0_f32, 0.0, 1.0] {
+                let col = if side == 0.0 { col_bot } else { col_top };
+                let mut prev = {
+                    let xz = p0 + right * (side * half_w);
+                    let gy = terrain_cache
+                        .sample_height_at_world_xz(xz.x, xz.y)
+                        .unwrap_or(0.0);
+                    Vec3::new(xz.x, gy + 0.55, xz.y)
+                };
+                for s in 1..=steps {
+                    let u = s as f32 / steps as f32;
+                    let xz = p0 + fwd * (u * len) + right * (side * half_w);
+                    let gy = terrain_cache
+                        .sample_height_at_world_xz(xz.x, xz.y)
+                        .unwrap_or(0.0);
+                    let curr = Vec3::new(xz.x, gy + 0.55, xz.y);
+                    gizmos.line(prev, curr, col);
+                    prev = curr;
+                }
+            }
+            let flat_rot = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+            gizmos.circle(
+                Isometry3d::new(Vec3::from_array(p_cur_arr), flat_rot),
+                half_w * 0.85,
+                col_bot,
+            );
+        } else {
+            let flat_rot = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+            gizmos.circle(
+                Isometry3d::new(Vec3::from_array(p_cur_arr), flat_rot),
+                half_w * 0.65,
+                col_top,
+            );
         }
     }
 

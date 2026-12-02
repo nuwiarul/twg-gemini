@@ -73,12 +73,15 @@ impl TsunamiRig {
     }
 }
 
+const HUD_FINISH_LINGER_SEC: f32 = 4.0;
+
 #[derive(Resource, Default)]
 pub struct TsunamiFxPool {
     rigs: HashMap<Uuid, TsunamiRig>,
     pub shake_offset_local: Vec3,
     pub shake_roll_rad: f32,
     pub active_hud_alerts: Vec<TsunamiHudAlert>,
+    finished_hud_elapsed: HashMap<Uuid, f32>,
 }
 
 #[inline]
@@ -985,6 +988,7 @@ pub fn tsunami_fx_visual_system(
     pool.active_hud_alerts.clear();
 
     if !state.is_3d_map_screen() {
+        pool.finished_hud_elapsed.clear();
         for (_, rig) in pool.rigs.drain() {
             rig.despawn(&mut commands, &mut meshes, &mut materials);
         }
@@ -997,6 +1001,7 @@ pub fn tsunami_fx_visual_system(
     let cam_pos = cam_gtf.translation();
     let cam_dist = tcam.smooth_distance.max(20.0);
     let wall_t = time.elapsed_secs();
+    let dt_hud = time.delta_secs().min(0.1);
 
     let is_editor_preview =
         !playback.play_test_mode && playback.editor_preview_anim_id.is_some();
@@ -1062,6 +1067,15 @@ pub fn tsunami_fx_visual_system(
         let track_finished = in_scope
             && track.is_some_and(|tr| tr.status == AnimRunStatus::Finished);
 
+        let hud_visible_for_track = if playback.play_test_mode && track_finished {
+            let linger = pool.finished_hud_elapsed.entry(anim.id).or_insert(0.0);
+            *linger += dt_hud;
+            *linger < HUD_FINISH_LINGER_SEC
+        } else {
+            pool.finished_hud_elapsed.remove(&anim.id);
+            true
+        };
+
         let (should_show, allow_shake, show_hud, sim_t, eval, status_txt) =
             if playback.play_test_mode {
                 if track_active || track_finished {
@@ -1081,7 +1095,7 @@ pub fn tsunami_fx_visual_system(
                         (
                             true,
                             track_playing,
-                            true,
+                            hud_visible_for_track,
                             el as f32,
                             ev,
                             format!(

@@ -1328,6 +1328,56 @@ fn draw_tool_settings(ui: &mut egui::Ui, state: &mut AppState, api: &ApiClientBr
                 }
             });
         }
+        ToolMode::PickLandslideTerrain => {
+            inspector_card(ui, "Pilih Terrain 3D — Tanah Longsor", true, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Klik langsung pada objek Terrain 3D (bukit/tebing/gunung) di peta untuk menautkan animasi Tanah Longsor.",
+                    )
+                    .size(10.5)
+                    .color(egui::Color32::from_rgb(203, 213, 225)),
+                );
+                ui.add_space(6.0);
+                if ui.small_button("Batal (Esc)").clicked() {
+                    state.picking_landslide_terrain_for_anim_id = None;
+                    state.tool_mode = ToolMode::Select;
+                }
+            });
+        }
+        ToolMode::PickLandslideObject => {
+            let target_anim = state
+                .picking_landslide_objects_for_anim_id
+                .and_then(|aid| state.anims.iter().find(|a| a.id == aid))
+                .cloned();
+            inspector_card(ui, "Pilih Objek 3D Terdampak Longsor", true, |ui| {
+                if let Some(la) = &target_anim {
+                    let cfg = twg_shared::environment_anim::parse_landslide_anim_config(la);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Animasi: {}  ({} objek dipilih)",
+                            la.name,
+                            cfg.affected_objects.len()
+                        ))
+                        .size(11.5)
+                        .strong()
+                        .color(egui::Color32::from_rgb(251, 146, 60)),
+                    );
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Klik objek 3D di atas lereng / kaki bukit untuk menambah atau melepasnya dari daftar objek terdampak longsor.",
+                    )
+                    .size(10.5)
+                    .color(egui::Color32::from_rgb(203, 213, 225)),
+                );
+                ui.add_space(6.0);
+                if ui.small_button("Selesai Pilih (Esc)").clicked() {
+                    state.picking_landslide_objects_for_anim_id = None;
+                    state.tool_mode = ToolMode::Select;
+                }
+            });
+        }
         ToolMode::PickPointerMarker => {
             let rebinding_anim = state
                 .picking_pointer_for_anim_id
@@ -3579,6 +3629,9 @@ fn draw_editor_preview_card(
             .into()
     } else if twg_shared::environment_anim::is_tsunami_anim(a) {
         "Gambar 2 titik arah sapuan Tsunami (Laut -> Darat) di peta terlebih dahulu".into()
+    } else if twg_shared::environment_anim::is_landslide_anim(a) {
+        "Pilih Terrain 3D dan gambar 2 titik jalur Tanah Longsor (Atas -> Bawah) terlebih dahulu"
+            .into()
     } else if twg_shared::model_action_anim::is_model_action_anim(a) {
         "Pilih 1 Objek 3D (model Animasi) & klip aksi tambahan di Inspector terlebih dahulu".into()
     } else if twg_shared::dialog_anim::is_dialog_anim(a) {
@@ -5880,6 +5933,8 @@ fn draw_anim_inspector(
             "Tentukan lokasi atau gambar jalur lintasan angin / puting beliung di peta terlebih dahulu"
         } else if twg_shared::environment_anim::is_tsunami_anim(&a) {
             "Gambar 2 titik arah sapuan Tsunami (Laut -> Darat) di peta terlebih dahulu"
+        } else if twg_shared::environment_anim::is_landslide_anim(&a) {
+            "Pilih Terrain 3D dan gambar 2 titik jalur Tanah Longsor (Atas -> Bawah) terlebih dahulu"
         } else if is_particle_anim(&a) {
             "Tentukan posisi partikel di peta terlebih dahulu"
         } else if is_traffic_flow_or_signal(&a) {
@@ -9658,6 +9713,10 @@ fn short_anim_badge_for_picker(a: &twg_shared::models::Anim) -> &'static str {
             .short_tag()
     } else if twg_shared::environment_anim::is_tsunami_anim(a) {
         twg_shared::environment_anim::parse_tsunami_anim_config(a)
+            .preset
+            .short_tag()
+    } else if twg_shared::environment_anim::is_landslide_anim(a) {
+        twg_shared::environment_anim::parse_landslide_anim_config(a)
             .preset
             .short_tag()
     } else if is_traffic_signal_anim(a) {

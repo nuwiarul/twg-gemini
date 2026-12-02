@@ -36,7 +36,8 @@ use crate::{
         wind_fx::WindFxPool,
     },
     state::{
-        AnimRunStatus, AppState, PlaybackState, SelectedEntity, SkyboxPreset, WaterSinkRunState,
+        AnimRunStatus, AppState, PlaybackState, SelectedEntity, SkyboxPreset, ToolMode,
+        WaterSinkRunState,
     },
 };
 
@@ -1600,6 +1601,138 @@ pub fn apply_water_object_interactions(
     }
 }
 
+/// Returns the approximate upper water surface elevation (meters) if `(lng, lat)` falls inside
+/// any visible Water (Ocean/River/Flood) animation currently previewed in Plot Editor.
+/// Used by route & waypoint gizmos so lines over water elevate cleanly above waves with high-contrast styling.
+pub fn sample_editor_water_top_y(state: &AppState, lng: f64, lat: f64) -> Option<f64> {
+    let mut best: Option<f64> = None;
+    for a in &state.anims {
+        if !is_water_anim(a) || state.hidden_entity_ids.contains(&a.id) || a.geom.len() < 3 {
+            continue;
+        }
+        let anim_ref = state
+            .anim_edit
+            .as_ref()
+            .filter(|e| e.id == a.id)
+            .unwrap_or(a);
+        let cfg = parse_water_anim_config(anim_ref);
+        let is_sel = state.selected == SelectedEntity::Anim(a.id);
+        if !cfg.always_preview_in_editor && !is_sel {
+            continue;
+        }
+        if !point_in_water_polygon_lnglat(lng, lat, &anim_ref.geom) {
+            continue;
+        }
+        let lvl = if cfg.kind == WaterSimKind::Flood {
+            cfg.target_level_m
+        } else {
+            cfg.start_level_m
+        };
+        let top_y = cfg.base_altitude_m + lvl.max(0.0) + cfg.wave_height_m * 0.45;
+        best = Some(best.map_or(top_y, |cur| cur.max(top_y)));
+    }
+    best
+}
+
+/// Runs right after `playback_system` and `play_rts_movement_system` (and before `sync_markers_system`)
+/// so both scripted Route animations and interactive Play Skenario / Tactical RTS unit moves compose
+/// seamlessly with Water buoyancy (`Float`), `HalfSubmerged`, and `Sink` + auto-hide.
+pub fn water_object_interactions_system(
+    time: Res<Time>,
+    mut state: ResMut<AppState>,
+    mut playback: ResMut<PlaybackState>,
+    marker_bounds: Res<MarkerWorldBounds>,
+    mut overrides: ResMut<PlaybackOverrides>,
+) {
+    if !state.is_3d_map_screen() {
+        state.water_sink_preview = None;
+        return;
+    }
+
+    let dt = time.delta_secs().min(0.1) as f64;
+    let wall_t = time.elapsed_secs();
+
+    if !playback.is_playback_active() {
+        // Live Plot-Editor Sink Preview timer
+        if let Some((preview_aid, preview_mid, elapsed_f32)) = state.water_sink_preview {
+            if state.selected == SelectedEntity::Anim(preview_aid) {
+                let target_anim = state
+                    .anim_edit
+                    .as_ref()
+                    .filter(|a| a.id == preview_aid)
+                    .or_else(|| state.anims.iter().find(|a| a.id == preview_aid));
+                if let Some(anim) = target_anim
+                    && is_water_anim(anim)
+                {
+                    let cfg = parse_water_anim_config(anim);
+                    if let Some(obj) = cfg.find_object(preview_mid) {
+                        let next_elapsed = elapsed_f32 + dt as f32;
+                        if next_elapsed as f64 > obj.sink_duration_sec + 1.0 {
+                            state.water_sink_preview = None;
+                        } else {
+                            state.water_sink_preview =
+                                Some((preview_aid, preview_mid, next_elapsed));
+                        }
+                    } else {
+                        state.water_sink_preview = None;
+                    }
+                } else {
+                    state.water_sink_preview = None;
+                }
+            } else {
+                state.water_sink_preview = None;
+            }
+        }
+        if let SelectedEntity::Anim(sel_aid) = state.selected {
+            let is_sel_water = state
+                .anim_edit
+                .as_ref()
+                .filter(|a| a.id == sel_aid)
+                .or_else(|| state.anims.iter().find(|a| a.id == sel_aid))
+                .is_some_and(is_water_anim);
+            if is_sel_water {
+                apply_water_object_interactions(
+                    &state,
+                    &mut playback,
+                    None,
+                    &marker_bounds,
+                    dt,
+                    wall_t,
+                    &mut overrides,
+                );
+            }
+        }
+        return;
+    }
+
+    state.water_sink_preview = None;
+    let speed_mult = playback.speed_multiplier.max(0.1) as f64;
+    let step_dt = dt * speed_mult;
+    let is_editor_preview_active =
+        !playback.play_test_mode && playback.editor_preview_anim_id.is_some();
+    let preview_scope: Option<HashSet<Uuid>> = if is_editor_preview_active {
+        playback.editor_preview_anim_id.map(|pid| {
+            let mut set: HashSet<Uuid> = collect_group_descendant_ids(pid, &state.anims)
+                .into_iter()
+                .collect();
+            set.insert(pid);
+            set
+        })
+    } else {
+        None
+    };
+
+    apply_water_object_interactions(
+        &state,
+        &mut playback,
+        preview_scope.as_ref(),
+        &marker_bounds,
+        step_dt,
+        wall_t,
+        &mut overrides,
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn environment_fx_visual_system(
     mut commands: Commands,
@@ -1815,7 +1948,24 @@ pub fn environment_fx_visual_system(
             }
 
             if let Some(rig) = pool.water_rigs.get(&anim.id) {
-                let updated_mesh = build_animated_water_mesh(rig, &cfg, level_m, sim_t);
+                // In Plot Editor, gently soften water preview opacity when the user is editing
+                // markers or routes so 3D boats/units/routes stay crisp even with continuous preview on.
+                let mut render_cfg = cfg.clone();
+                let editing_other_in_editor = !playback.play_test_mode
+                    && !is_selected
+                    && (matches!(
+                        state.tool_mode,
+                        ToolMode::DrawRoute
+                            | ToolMode::PickWaterObject
+                            | ToolMode::MoveMarker
+                            | ToolMode::RotateMarker
+                            | ToolMode::ScaleMarker
+                    ) || !matches!(state.selected, SelectedEntity::None));
+                if editing_other_in_editor {
+                    render_cfg.opacity = (cfg.opacity * 0.74).clamp(0.36, 0.66);
+                }
+
+                let updated_mesh = build_animated_water_mesh(rig, &render_cfg, level_m, sim_t);
                 if let Some(mut m) = meshes.get_mut(&rig.mesh) {
                     *m = updated_mesh;
                 }
@@ -1826,15 +1976,17 @@ pub fn environment_fx_visual_system(
                         WaterSimKind::Flood => 0.28,
                     };
                 }
-                // Show polygon outline gizmo & registered object rings in Plot Editor when selected
+
+                let base_alt = cfg.base_altitude_m as f32;
+                let y_line = if cfg.effective_edge_style() == WaterEdgeStyle::NaturalShore {
+                    base_alt + 0.18
+                } else {
+                    base_alt + (level_m + 0.15).max(0.2)
+                };
+
+                // Show polygon outline gizmo in Plot Editor when selected
                 if !playback.play_test_mode && is_selected && rig.skirt_xz.len() >= 3 {
                     let outline_col = Color::srgb(0.22, 0.88, 0.98);
-                    let base_alt = cfg.base_altitude_m as f32;
-                    let y_line = if cfg.effective_edge_style() == WaterEdgeStyle::NaturalShore {
-                        base_alt + 0.18
-                    } else {
-                        base_alt + (level_m + 0.15).max(0.2)
-                    };
                     for i in 0..rig.skirt_xz.len() {
                         let a = rig.skirt_xz[i];
                         let b = rig.skirt_xz[(i + 1) % rig.skirt_xz.len()];
@@ -1844,23 +1996,93 @@ pub fn environment_fx_visual_system(
                             outline_col,
                         );
                     }
-                    for item in &cfg.water_objects {
-                        if let Some(m) = state.markers.iter().find(|mk| mk.id == item.marker_id) {
-                            let ml = state
-                                .geo_anchor
-                                .lng_lat_alt_to_local(m.lng, m.lat, (y_line + 0.12) as f64);
-                            let col = match item.behavior {
-                                WaterObjectBehavior::Float => Color::srgb(0.22, 0.86, 0.98),
-                                WaterObjectBehavior::HalfSubmerged => Color::srgb(0.98, 0.78, 0.22),
-                                WaterObjectBehavior::Sink => Color::srgb(0.98, 0.34, 0.45),
-                            };
-                            let iso = Isometry3d::new(
-                                Vec3::new(ml[0], ml[1], ml[2]),
-                                Quat::from_rotation_x(FRAC_PI_2),
+                }
+
+                // Always highlight 3D objects placed inside visible Water polygons in Plot Editor
+                // so boats, swimmers, victims, and unlisted units stand out sharply above blue water!
+                if !playback.play_test_mode && state.show_gizmos {
+                    let y_ring = (base_alt
+                        + level_m.max(0.0)
+                        + (cfg.wave_height_m as f32) * 0.42
+                        + 0.35)
+                        .max(y_line + 0.18);
+                    let air_alt_max = (base_alt + level_m.max(0.0)) as f64 + 3.0;
+                    let pulse = 1.0 + 0.08 * (wall_t * 3.8).sin();
+
+                    for m in &state.markers {
+                        if is_terrain_marker(m)
+                            || state.hidden_entity_ids.contains(&m.id)
+                            || !m.is_spawn
+                            || m.altitude > air_alt_max
+                        {
+                            continue;
+                        }
+                        if !point_in_water_polygon_lnglat(m.lng, m.lat, &anim.geom) {
+                            continue;
+                        }
+                        let is_marker_sel = state.selected == SelectedEntity::Marker(m.id);
+                        let tracked = cfg.find_object(m.id);
+                        let (ring_col, inner_col) = if is_marker_sel {
+                            (
+                                Color::srgb(1.0, 0.92, 0.14),
+                                Color::srgba(1.0, 0.96, 0.55, 0.88),
+                            )
+                        } else if let Some(item) = tracked {
+                            match item.behavior {
+                                WaterObjectBehavior::Float => (
+                                    Color::srgb(0.18, 0.98, 0.48),
+                                    Color::srgba(0.55, 1.0, 0.72, 0.75),
+                                ),
+                                WaterObjectBehavior::HalfSubmerged => (
+                                    Color::srgb(1.0, 0.66, 0.12),
+                                    Color::srgba(1.0, 0.84, 0.45, 0.78),
+                                ),
+                                WaterObjectBehavior::Sink => (
+                                    Color::srgb(1.0, 0.26, 0.38),
+                                    Color::srgba(1.0, 0.58, 0.65, 0.80),
+                                ),
+                            }
+                        } else {
+                            // Unlisted 3D object inside water: crisp bright white + warm accent ring
+                            (
+                                Color::srgba(1.0, 1.0, 1.0, 0.92),
+                                Color::srgba(1.0, 0.72, 0.20, 0.75),
+                            )
+                        };
+
+                        let ml = state
+                            .geo_anchor
+                            .lng_lat_alt_to_local(m.lng, m.lat, y_ring as f64);
+                        let center = Vec3::new(ml[0], ml[1], ml[2]);
+                        let base_rad = (m.scale_x.abs().max(m.scale_z.abs()) as f32 * 5.2)
+                            .clamp(1.8, 11.0);
+                        let rad = if is_marker_sel {
+                            base_rad * pulse
+                        } else {
+                            base_rad
+                        };
+                        let iso = Isometry3d::new(center, Quat::from_rotation_x(FRAC_PI_2));
+                        let iso_hi = Isometry3d::new(
+                            center + Vec3::Y * 0.10,
+                            Quat::from_rotation_x(FRAC_PI_2),
+                        );
+
+                        // Outer & slightly lifted ring so it stays crisp from both high & low camera angles
+                        gizmos.circle(iso, rad, ring_col);
+                        gizmos.circle(iso_hi, rad * 0.82, inner_col);
+
+                        // 4 high-contrast compass ticks around the ring so small boats/people pop immediately
+                        let tick_in = rad * 1.02;
+                        let tick_out = rad * 1.32;
+                        for (dx, dz) in [(1.0_f32, 0.0_f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                            gizmos.line(
+                                center + Vec3::new(dx * tick_in, 0.04, dz * tick_in),
+                                center + Vec3::new(dx * tick_out, 0.04, dz * tick_out),
+                                ring_col,
                             );
-                            let rad = (m.scale_x.abs().max(m.scale_z.abs()) as f32 * 5.0)
-                                .clamp(1.6, 10.0);
-                            gizmos.circle(iso, rad, col);
+                        }
+                        if is_marker_sel {
+                            gizmos.line(center, center + Vec3::Y * 3.2, ring_col);
                         }
                     }
                 }

@@ -9,6 +9,7 @@ pub const ANIM_TYPE_VOLCANO_SIM: &str = "volcano_sim";
 pub const ANIM_TYPE_EARTHQUAKE_SIM: &str = "earthquake_sim";
 pub const ANIM_TYPE_WIND_SIM: &str = "wind_sim";
 pub const ANIM_TYPE_TSUNAMI_SIM: &str = "tsunami_sim";
+pub const ANIM_TYPE_LANDSLIDE_SIM: &str = "landslide_sim";
 
 pub fn is_water_anim(anim: &Anim) -> bool {
     anim.anim_type == ANIM_TYPE_WATER_SIM
@@ -34,6 +35,10 @@ pub fn is_tsunami_anim(anim: &Anim) -> bool {
     anim.anim_type == ANIM_TYPE_TSUNAMI_SIM
 }
 
+pub fn is_landslide_anim(anim: &Anim) -> bool {
+    anim.anim_type == ANIM_TYPE_LANDSLIDE_SIM
+}
+
 pub fn is_environment_anim(anim: &Anim) -> bool {
     is_water_anim(anim)
         || is_rain_anim(anim)
@@ -41,6 +46,7 @@ pub fn is_environment_anim(anim: &Anim) -> bool {
         || is_earthquake_anim(anim)
         || is_wind_anim(anim)
         || is_tsunami_anim(anim)
+        || is_landslide_anim(anim)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -3123,6 +3129,629 @@ pub fn write_tsunami_anim_config(anim: &mut Anim, cfg: &TsunamiAnimConfig) {
         0.0
     } else {
         clean.delay_sec + clean.finite_cycle_duration_sec(sweep_len)
+    };
+}
+
+// ============================================================================
+// Landslide (Tanah Longsor di Atas Terrain 3D)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LandslidePreset {
+    #[default]
+    SoilSlide,
+    Rockfall,
+    Mudflow,
+    MajorLandslide,
+}
+
+impl LandslidePreset {
+    pub const ALL: &'static [Self] = &[
+        Self::SoilSlide,
+        Self::Rockfall,
+        Self::Mudflow,
+        Self::MajorLandslide,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SoilSlide => "Longsor Tanah (Lereng)",
+            Self::Rockfall => "Longsor Batu (Tebing Terjal)",
+            Self::Mudflow => "Banjir Lumpur / Debris",
+            Self::MajorLandslide => "Longsor Besar / Masif",
+        }
+    }
+
+    pub fn compact_label(self) -> &'static str {
+        match self {
+            Self::SoilSlide => "Longsor Tanah",
+            Self::Rockfall => "Longsor Batu",
+            Self::Mudflow => "Banjir Lumpur",
+            Self::MajorLandslide => "Longsor Besar",
+        }
+    }
+
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            Self::SoilSlide => "LONGSOR",
+            Self::Rockfall => "LONGSOR BATU",
+            Self::Mudflow => "LUMPUR",
+            Self::MajorLandslide => "LONGSOR BESAR",
+        }
+    }
+
+    pub fn default_name(self, idx: usize) -> String {
+        match self {
+            Self::SoilSlide => format!("Tanah Longsor {idx}"),
+            Self::Rockfall => format!("Longsor Batu {idx}"),
+            Self::Mudflow => format!("Banjir Lumpur {idx}"),
+            Self::MajorLandslide => format!("Longsor Besar {idx}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LandslideEndBehavior {
+    /// Mound & fallen/buried objects remain settled at the slope toe until Stop (great for SAR follow-up).
+    #[default]
+    SettledMound,
+    /// Loops the full landslide cycle repeatedly for continuous demo/briefing.
+    LoopCycle,
+}
+
+impl LandslideEndBehavior {
+    pub const ALL: &'static [Self] = &[Self::SettledMound, Self::LoopCycle];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SettledMound => "Timbunan Menetap (Cocok Lanjut SAR)",
+            Self::LoopCycle => "Ulang Siklus Terus (Demo)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LandslideObjectBehavior {
+    /// Detached from slope height and tumbles/bounces down the Terrain 3D slope into the deposit zone.
+    #[default]
+    TumbleDown,
+    /// Stays near its original location at the slope toe and gets buried by the advancing slide mound.
+    BuriedInPlace,
+}
+
+impl LandslideObjectBehavior {
+    pub const ALL: &'static [Self] = &[Self::TumbleDown, Self::BuriedInPlace];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TumbleDown => "Jatuh & Terguling dari Ketinggian",
+            Self::BuriedInPlace => "Tertimbun di Tempat",
+        }
+    }
+
+    pub fn compact_label(self) -> &'static str {
+        match self {
+            Self::TumbleDown => "Jatuh dari Atas",
+            Self::BuriedInPlace => "Tertimbun",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LandslideFallPose {
+    /// Dynamic tumbling rotation while sliding down, settling at an organic crooked angle.
+    #[default]
+    FreeTumble,
+    /// Rolls upside-down / heavily tilted sideways (great for vehicles or roofs).
+    Overturned,
+    /// Falls flat on back/side while carried by earth/mud (great for people/trees/poles).
+    ReclineSlide,
+    /// Slides down roughly upright with moderate tilt (great for houses carried intact on soil).
+    UprightSlide,
+    /// User-defined final X/Y/Z rotation angles (degrees).
+    Custom,
+}
+
+impl LandslideFallPose {
+    pub const ALL: &'static [Self] = &[
+        Self::FreeTumble,
+        Self::Overturned,
+        Self::ReclineSlide,
+        Self::UprightSlide,
+        Self::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FreeTumble => "Terguling Bebas (Dinamis)",
+            Self::Overturned => "Terbalik / Miring Berat",
+            Self::ReclineSlide => "Rebah Terbawa Tanah / Lumpur",
+            Self::UprightSlide => "Tegak Meluncur (Bangunan)",
+            Self::Custom => "Custom Rotasi X / Y / Z",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LandslideBurialMode {
+    /// Partially covered (~45%) so roof/body remains visible for SAR evacuation scenarios.
+    #[default]
+    HalfBuried,
+    /// Completely buried under the mound and automatically hidden (`visible = false`).
+    FullBuriedHide,
+}
+
+impl LandslideBurialMode {
+    pub const ALL: &'static [Self] = &[Self::HalfBuried, Self::FullBuriedHide];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::HalfBuried => "Setengah Tertimbun (Terlihat untuk SAR)",
+            Self::FullBuriedHide => "Tertimbun Penuh (Otomatis Hilang)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LandslideAffectedObject {
+    pub marker_id: Uuid,
+    #[serde(default)]
+    pub behavior: LandslideObjectBehavior,
+    #[serde(default)]
+    pub fall_pose: LandslideFallPose,
+    #[serde(default)]
+    pub custom_rot_x: f64,
+    #[serde(default)]
+    pub custom_rot_y: f64,
+    #[serde(default)]
+    pub custom_rot_z: f64,
+    /// Fraction of remaining landslide corridor the falling object slides down (`0.25..=1.0`).
+    #[serde(default = "default_ls_slide_ratio")]
+    pub slide_distance_ratio: f64,
+    /// Bounce height multiplier while tumbling down steep terrain (`0.0..=1.5`).
+    #[serde(default = "default_ls_bounce")]
+    pub bounce_intensity: f64,
+    #[serde(default)]
+    pub burial_mode: LandslideBurialMode,
+}
+
+fn default_ls_slide_ratio() -> f64 {
+    0.88
+}
+fn default_ls_bounce() -> f64 {
+    0.65
+}
+
+impl LandslideAffectedObject {
+    pub fn new(marker_id: Uuid, behavior: LandslideObjectBehavior) -> Self {
+        Self {
+            marker_id,
+            behavior,
+            fall_pose: LandslideFallPose::FreeTumble,
+            custom_rot_x: 0.0,
+            custom_rot_y: 0.0,
+            custom_rot_z: 0.0,
+            slide_distance_ratio: default_ls_slide_ratio(),
+            bounce_intensity: default_ls_bounce(),
+            burial_mode: LandslideBurialMode::HalfBuried,
+        }
+    }
+
+    pub fn sanitized(mut self) -> Self {
+        let clamp_f = |v: f64, lo: f64, hi: f64, def: f64| {
+            if v.is_finite() { v.clamp(lo, hi) } else { def }
+        };
+        self.custom_rot_x = clamp_f(self.custom_rot_x, -180.0, 180.0, 0.0);
+        self.custom_rot_y = clamp_f(self.custom_rot_y, -180.0, 180.0, 0.0);
+        self.custom_rot_z = clamp_f(self.custom_rot_z, -180.0, 180.0, 0.0);
+        self.slide_distance_ratio = clamp_f(self.slide_distance_ratio, 0.25, 1.0, 0.88);
+        self.bounce_intensity = clamp_f(self.bounce_intensity, 0.0, 1.5, 0.65);
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LandslidePhase {
+    Standby,
+    Precursor,
+    MainSlide,
+    Deposition,
+    Settled,
+}
+
+impl LandslidePhase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standby => "Siap",
+            Self::Precursor => "Retakan & Guguran Awal",
+            Self::MainSlide => "Longsor Utama Meluncur",
+            Self::Deposition => "Penimbunan Kaki Lereng",
+            Self::Settled => "Timbunan Menetap",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LandslideEval {
+    pub phase: LandslidePhase,
+    /// Leading edge of the sliding mass along corridor `[0.0 .. 1.0]`.
+    pub slide_front_u: f32,
+    /// Deposit mound thickness progress at the toe `[0.0 .. 1.0]`.
+    pub mound_build: f32,
+    /// Upper cliff scarp opening progress `[0.0 .. 1.0]`.
+    pub scarp_open: f32,
+    /// Rolling brown/gray dust plume intensity `[0.0 .. 1.0]`.
+    pub dust_intensity: f32,
+    /// Local ground rumble / camera shake factor `[0.0 .. 1.0]`.
+    pub rumble_intensity: f32,
+    /// Continuous animation clock for boulder rolling & dust billowing.
+    pub cycle_t: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LandslideAnimConfig {
+    #[serde(default)]
+    pub preset: LandslidePreset,
+    /// Required linked Terrain 3D marker ID (landslides only apply on Terrain 3D).
+    #[serde(default)]
+    pub terrain_marker_id: Option<Uuid>,
+    /// Corridor width across the slope in meters (`5.0..=220.0`).
+    #[serde(default = "default_ls_width")]
+    pub width_m: f64,
+    /// Peak deposit mound thickness at the toe in meters (`0.8..=20.0`).
+    #[serde(default = "default_ls_mound")]
+    pub mound_thickness_m: f64,
+    /// Downslope slide speed in m/s (`3.0..=40.0`).
+    #[serde(default = "default_ls_speed")]
+    pub slide_speed_mps: f64,
+    /// Density multiplier for falling boulders & earth clods (`0.2..=2.0`).
+    #[serde(default = "default_ls_boulders")]
+    pub boulder_density: f64,
+    /// Rolling dust cloud intensity (`0.0..=1.5`).
+    #[serde(default = "default_ls_dust")]
+    pub dust_intensity: f64,
+    /// Local camera rumble intensity (`0.0..=1.5`).
+    #[serde(default = "default_ls_shake")]
+    pub camera_shake: f64,
+    /// Precursor crack & pebble-drop warning phase duration in seconds (`0.5..=20.0`).
+    #[serde(default = "default_ls_precursor")]
+    pub precursor_sec: f64,
+    /// Dust settling duration after deposition (`1.0..=30.0`).
+    #[serde(default = "default_ls_settle")]
+    pub settle_fade_sec: f64,
+    #[serde(default)]
+    pub end_behavior: LandslideEndBehavior,
+    /// When true, once the deposit mound settles, surface Routes & RTS units stop before the mound.
+    #[serde(default = "default_true")]
+    pub block_roads_when_settled: bool,
+    /// Curated 3D objects that tumble down from height or get buried in place.
+    #[serde(default)]
+    pub affected_objects: Vec<LandslideAffectedObject>,
+    /// If true (especially with `LoopCycle`), runs continuously until stopped.
+    #[serde(default)]
+    pub continuous: bool,
+    /// Optional start delay in seconds.
+    #[serde(default)]
+    pub delay_sec: f64,
+    /// Draw slope corridor guide in Plot Editor when selected.
+    #[serde(default = "default_true")]
+    pub show_corridor_in_editor: bool,
+    #[serde(default = "default_ls_soil_hex")]
+    pub soil_color_hex: String,
+    #[serde(default = "default_ls_rock_hex")]
+    pub rock_color_hex: String,
+}
+
+fn default_ls_width() -> f64 {
+    28.0
+}
+fn default_ls_mound() -> f64 {
+    4.5
+}
+fn default_ls_speed() -> f64 {
+    12.0
+}
+fn default_ls_boulders() -> f64 {
+    1.0
+}
+fn default_ls_dust() -> f64 {
+    1.0
+}
+fn default_ls_shake() -> f64 {
+    0.75
+}
+fn default_ls_precursor() -> f64 {
+    2.5
+}
+fn default_ls_settle() -> f64 {
+    6.0
+}
+fn default_ls_soil_hex() -> String {
+    "#6b4b2a".to_string()
+}
+fn default_ls_rock_hex() -> String {
+    "#57534e".to_string()
+}
+
+impl Default for LandslideAnimConfig {
+    fn default() -> Self {
+        Self::default_for(LandslidePreset::SoilSlide)
+    }
+}
+
+impl LandslideAnimConfig {
+    pub fn default_for(preset: LandslidePreset) -> Self {
+        match preset {
+            LandslidePreset::SoilSlide => Self {
+                preset,
+                terrain_marker_id: None,
+                width_m: 28.0,
+                mound_thickness_m: 4.5,
+                slide_speed_mps: 11.5,
+                boulder_density: 0.9,
+                dust_intensity: 0.95,
+                camera_shake: 0.65,
+                precursor_sec: 2.5,
+                settle_fade_sec: 6.0,
+                end_behavior: LandslideEndBehavior::SettledMound,
+                block_roads_when_settled: true,
+                affected_objects: Vec::new(),
+                continuous: false,
+                delay_sec: 0.0,
+                show_corridor_in_editor: true,
+                soil_color_hex: "#6b4b2a".to_string(),
+                rock_color_hex: "#57534e".to_string(),
+            },
+            LandslidePreset::Rockfall => Self {
+                preset,
+                terrain_marker_id: None,
+                width_m: 22.0,
+                mound_thickness_m: 3.8,
+                slide_speed_mps: 18.0,
+                boulder_density: 1.65,
+                dust_intensity: 0.85,
+                camera_shake: 0.95,
+                precursor_sec: 2.0,
+                settle_fade_sec: 5.5,
+                end_behavior: LandslideEndBehavior::SettledMound,
+                block_roads_when_settled: true,
+                affected_objects: Vec::new(),
+                continuous: false,
+                delay_sec: 0.0,
+                show_corridor_in_editor: true,
+                soil_color_hex: "#5c5346".to_string(),
+                rock_color_hex: "#44403c".to_string(),
+            },
+            LandslidePreset::Mudflow => Self {
+                preset,
+                terrain_marker_id: None,
+                width_m: 36.0,
+                mound_thickness_m: 3.2,
+                slide_speed_mps: 15.0,
+                boulder_density: 0.65,
+                dust_intensity: 0.65,
+                camera_shake: 0.60,
+                precursor_sec: 2.0,
+                settle_fade_sec: 5.0,
+                end_behavior: LandslideEndBehavior::SettledMound,
+                block_roads_when_settled: true,
+                affected_objects: Vec::new(),
+                continuous: false,
+                delay_sec: 0.0,
+                show_corridor_in_editor: true,
+                soil_color_hex: "#4a3723".to_string(),
+                rock_color_hex: "#3f3224".to_string(),
+            },
+            LandslidePreset::MajorLandslide => Self {
+                preset,
+                terrain_marker_id: None,
+                width_m: 58.0,
+                mound_thickness_m: 8.5,
+                slide_speed_mps: 16.5,
+                boulder_density: 1.55,
+                dust_intensity: 1.35,
+                camera_shake: 1.25,
+                precursor_sec: 3.0,
+                settle_fade_sec: 8.0,
+                end_behavior: LandslideEndBehavior::SettledMound,
+                block_roads_when_settled: true,
+                affected_objects: Vec::new(),
+                continuous: false,
+                delay_sec: 0.0,
+                show_corridor_in_editor: true,
+                soil_color_hex: "#5e4124".to_string(),
+                rock_color_hex: "#4b4640".to_string(),
+            },
+        }
+    }
+
+    pub fn sanitized(mut self) -> Self {
+        let clamp_f = |v: f64, lo: f64, hi: f64, def: f64| {
+            if v.is_finite() { v.clamp(lo, hi) } else { def }
+        };
+        self.width_m = clamp_f(self.width_m, 5.0, 220.0, 28.0);
+        self.mound_thickness_m = clamp_f(self.mound_thickness_m, 0.8, 20.0, 4.5);
+        self.slide_speed_mps = clamp_f(self.slide_speed_mps, 3.0, 40.0, 12.0);
+        self.boulder_density = clamp_f(self.boulder_density, 0.2, 2.0, 1.0);
+        self.dust_intensity = clamp_f(self.dust_intensity, 0.0, 1.5, 1.0);
+        self.camera_shake = clamp_f(self.camera_shake, 0.0, 1.5, 0.75);
+        self.precursor_sec = clamp_f(self.precursor_sec, 0.5, 20.0, 2.5);
+        self.settle_fade_sec = clamp_f(self.settle_fade_sec, 1.0, 30.0, 6.0);
+        self.delay_sec = clamp_f(self.delay_sec, 0.0, 3600.0, 0.0);
+        if self.soil_color_hex.trim().is_empty() {
+            self.soil_color_hex = default_ls_soil_hex();
+        }
+        if self.rock_color_hex.trim().is_empty() {
+            self.rock_color_hex = default_ls_rock_hex();
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.affected_objects.retain(|o| seen.insert(o.marker_id));
+        for obj in &mut self.affected_objects {
+            *obj = obj.clone().sanitized();
+        }
+        self
+    }
+
+    pub fn path_length_m(anim: &Anim) -> f64 {
+        if anim.geom.len() < 2 {
+            return 45.0;
+        }
+        let a = anim.geom[0];
+        let b = anim.geom[1];
+        crate::geo::haversine_distance_m(a[0], a[1], b[0], b[1]).max(8.0)
+    }
+
+    pub fn has_playable_setup(&self, anim: &Anim, markers: &[Marker]) -> bool {
+        anim.geom.len() >= 2
+            && self
+                .terrain_marker_id
+                .is_some_and(|tid| markers.iter().any(|m| m.id == tid))
+    }
+
+    pub fn find_object(&self, marker_id: Uuid) -> Option<&LandslideAffectedObject> {
+        self.affected_objects
+            .iter()
+            .find(|o| o.marker_id == marker_id)
+    }
+
+    pub fn main_slide_duration_sec(&self, path_len_m: f64) -> f64 {
+        (path_len_m.max(8.0) / self.slide_speed_mps.max(3.0)).clamp(2.5, 40.0)
+    }
+
+    pub fn deposition_duration_sec(&self, path_len_m: f64) -> f64 {
+        (self.main_slide_duration_sec(path_len_m) * 0.45).clamp(2.0, 12.0)
+    }
+
+    pub fn finite_cycle_duration_sec(&self, path_len_m: f64) -> f64 {
+        self.precursor_sec
+            + self.main_slide_duration_sec(path_len_m)
+            + self.deposition_duration_sec(path_len_m)
+            + self.settle_fade_sec
+    }
+
+    pub fn evaluate_at(&self, elapsed_after_delay_sec: f64, path_len_m: f64) -> LandslideEval {
+        if elapsed_after_delay_sec <= 0.0 {
+            return LandslideEval {
+                phase: LandslidePhase::Standby,
+                slide_front_u: 0.0,
+                mound_build: 0.0,
+                scarp_open: 0.0,
+                dust_intensity: 0.0,
+                rumble_intensity: 0.0,
+                cycle_t: 0.0,
+            };
+        }
+
+        let total = self.finite_cycle_duration_sec(path_len_m).max(1.0);
+        let t = if self.end_behavior == LandslideEndBehavior::LoopCycle || self.continuous {
+            elapsed_after_delay_sec % total
+        } else {
+            elapsed_after_delay_sec.min(total)
+        };
+
+        let t_pre = self.precursor_sec;
+        let d_main = self.main_slide_duration_sec(path_len_m);
+        let d_dep = self.deposition_duration_sec(path_len_m);
+        let t_main_end = t_pre + d_main;
+        let t_dep_end = t_main_end + d_dep;
+        let smooth = |x: f64| -> f32 {
+            let u = x.clamp(0.0, 1.0);
+            (u * u * (3.0 - 2.0 * u)) as f32
+        };
+
+        if t < t_pre {
+            let u = smooth(t / t_pre.max(0.1));
+            LandslideEval {
+                phase: LandslidePhase::Precursor,
+                slide_front_u: u * 0.08,
+                mound_build: 0.0,
+                scarp_open: u * 0.55,
+                dust_intensity: u * 0.32,
+                rumble_intensity: u * 0.38,
+                cycle_t: t as f32,
+            }
+        } else if t < t_main_end {
+            let u_lin = ((t - t_pre) / d_main.max(0.1)).clamp(0.0, 1.0);
+            // Gravity-biased S-curve: accelerates rapidly down steep slope then decelerates at toe
+            let u_grav = (u_lin.powf(1.35) * (1.0 - 0.35 * u_lin) + u_lin * 0.35).clamp(0.0, 1.0);
+            let front = (0.08 + 0.92 * u_grav) as f32;
+            let mound = if front > 0.55 {
+                smooth(((front as f64) - 0.55) / 0.45) * 0.72
+            } else {
+                0.0
+            };
+            LandslideEval {
+                phase: LandslidePhase::MainSlide,
+                slide_front_u: front,
+                mound_build: mound,
+                scarp_open: (0.55 + 0.45 * smooth(u_lin * 1.4)).min(1.0),
+                dust_intensity: 0.32 + 0.68 * smooth(u_lin * 1.25),
+                rumble_intensity: 0.38 + 0.62 * (1.0 - (u_lin as f32 - 0.6).abs().min(0.6) * 0.4),
+                cycle_t: t as f32,
+            }
+        } else if t < t_dep_end {
+            let u = ((t - t_main_end) / d_dep.max(0.1)).clamp(0.0, 1.0);
+            let su = smooth(u);
+            LandslideEval {
+                phase: LandslidePhase::Deposition,
+                slide_front_u: 1.0,
+                mound_build: 0.72 + 0.28 * su,
+                scarp_open: 1.0,
+                dust_intensity: 1.0 - 0.28 * su,
+                rumble_intensity: (1.0 - su) * 0.85 + 0.15,
+                cycle_t: t as f32,
+            }
+        } else {
+            let u = ((t - t_dep_end) / self.settle_fade_sec.max(0.1)).clamp(0.0, 1.0);
+            let su = smooth(u);
+            LandslideEval {
+                phase: LandslidePhase::Settled,
+                slide_front_u: 1.0,
+                mound_build: 1.0,
+                scarp_open: 1.0,
+                dust_intensity: (0.72 * (1.0 - su)).max(0.0),
+                rumble_intensity: (0.15 * (1.0 - su * 2.0)).max(0.0),
+                cycle_t: t as f32,
+            }
+        }
+    }
+}
+
+pub fn parse_landslide_anim_config(anim: &Anim) -> LandslideAnimConfig {
+    let mut cfg = anim
+        .data
+        .get("landslide_sim")
+        .and_then(|v| serde_json::from_value::<LandslideAnimConfig>(v.clone()).ok())
+        .unwrap_or_default()
+        .sanitized();
+    if cfg.terrain_marker_id.is_none() && anim.marker_id.is_some() {
+        cfg.terrain_marker_id = anim.marker_id;
+    }
+    cfg
+}
+
+pub fn write_landslide_anim_config(anim: &mut Anim, cfg: &LandslideAnimConfig) {
+    let clean = cfg.clone().sanitized();
+    anim.marker_id = clean.terrain_marker_id;
+    if !anim.data.is_object() {
+        anim.data = serde_json::json!({});
+    }
+    if let Some(obj) = anim.data.as_object_mut() {
+        obj.insert(
+            "landslide_sim".to_string(),
+            serde_json::to_value(&clean).unwrap_or_else(|_| serde_json::json!({})),
+        );
+    }
+    let path_len = LandslideAnimConfig::path_length_m(anim);
+    anim.duration_sec = if clean.continuous {
+        0.0
+    } else {
+        clean.delay_sec + clean.finite_cycle_duration_sec(path_len)
     };
 }
 

@@ -178,6 +178,121 @@ pub fn segment_is_clear(
     true
 }
 
+fn segment_intersection_param(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> Option<f64> {
+    let r = [b[0] - a[0], b[1] - a[1]];
+    let s = [d[0] - c[0], d[1] - c[1]];
+    let denom = r[0] * s[1] - r[1] * s[0];
+    if denom.abs() <= 1e-10 {
+        return None;
+    }
+    let qp = [c[0] - a[0], c[1] - a[1]];
+    let t = (qp[0] * s[1] - qp[1] * s[0]) / denom;
+    let u = (qp[0] * r[1] - qp[1] * r[0]) / denom;
+    if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
+        Some(t)
+    } else {
+        None
+    }
+}
+
+/// If `goal_xz` falls inside (or within `clearance` of) any obstacle in `blocking_obstacles`
+/// (e.g. a large Ocean/River polygon), returns a clean shoreline stop point on the approach
+/// side from `start_xz -> goal_xz` backed off outside the obstacle by `clearance + 0.55 m`.
+/// Returns `None` if `goal_xz` is already clear of `blocking_obstacles`.
+pub fn clamp_goal_outside_water_toward_start(
+    start_xz: [f64; 2],
+    goal_xz: [f64; 2],
+    clearance: f64,
+    blocking_obstacles: &[ObstacleShape],
+) -> Option<[f64; 2]> {
+    if blocking_obstacles.is_empty() || !point_blocked(goal_xz, clearance, blocking_obstacles) {
+        return None;
+    }
+
+    let dx = goal_xz[0] - start_xz[0];
+    let dz = goal_xz[1] - start_xz[1];
+    let seg_len = dx.hypot(dz);
+    let backoff = clearance + 0.55;
+
+    // 1. Find earliest intersection along start -> goal against blocking polygon edges
+    if seg_len > 1e-4 {
+        let ux = dx / seg_len;
+        let uz = dz / seg_len;
+        let mut earliest_t: Option<f64> = None;
+        for obs in blocking_obstacles {
+            if let ObstacleShape::Polygon { verts } = obs
+                && verts.len() >= 3
+            {
+                for i in 0..verts.len() {
+                    let va = verts[i];
+                    let vb = verts[(i + 1) % verts.len()];
+                    if let Some(t) = segment_intersection_param(start_xz, goal_xz, va, vb) {
+                        earliest_t = Some(earliest_t.map_or(t, |cur| cur.min(t)));
+                    }
+                }
+            }
+        }
+        if let Some(t_hit) = earliest_t {
+            let hit_dist = (seg_len * t_hit - backoff).max(0.0);
+            let cand = [start_xz[0] + ux * hit_dist, start_xz[1] + uz * hit_dist];
+            if !point_blocked(cand, clearance * 0.85, blocking_obstacles) {
+                return Some(cand);
+            }
+            // Step back slightly further if polygon edge was grazed at an acute angle
+            for extra in [1.0_f64, 2.5, 5.0, 9.0] {
+                let d2 = (hit_dist - extra).max(0.0);
+                let c2 = [start_xz[0] + ux * d2, start_xz[1] + uz * d2];
+                if !point_blocked(c2, clearance * 0.85, blocking_obstacles) {
+                    return Some(c2);
+                }
+            }
+            return Some(start_xz);
+        }
+    }
+
+    // 2. Fallback: project onto nearest polygon edge and push outward outside the polygon
+    let mut best_edge_pt: Option<([f64; 2], f64)> = None;
+    for obs in blocking_obstacles {
+        if let ObstacleShape::Polygon { verts } = obs
+            && verts.len() >= 3
+        {
+            for i in 0..verts.len() {
+                let va = verts[i];
+                let vb = verts[(i + 1) % verts.len()];
+                let abx = vb[0] - va[0];
+                let abz = vb[1] - va[1];
+                let len_sq = abx * abx + abz * abz;
+                let t = if len_sq > 1e-10 {
+                    (((goal_xz[0] - va[0]) * abx + (goal_xz[1] - va[1]) * abz) / len_sq)
+                        .clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let proj = [va[0] + abx * t, va[1] + abz * t];
+                let d2 = dist_sq(goal_xz, proj);
+                if best_edge_pt.is_none_or(|b| d2 < b.1) {
+                    best_edge_pt = Some((proj, d2));
+                }
+            }
+        }
+    }
+    if let Some((proj, _)) = best_edge_pt {
+        let out_x = proj[0] - goal_xz[0];
+        let out_z = proj[1] - goal_xz[1];
+        let olen = out_x.hypot(out_z);
+        if olen > 1e-4 {
+            let cand = [
+                proj[0] + (out_x / olen) * backoff,
+                proj[1] + (out_z / olen) * backoff,
+            ];
+            if !point_blocked(cand, clearance * 0.85, blocking_obstacles) {
+                return Some(cand);
+            }
+        }
+    }
+    Some(start_xz)
+}
+
 /// Nudges `p` outward in concentric rings until it is clear of all `obstacles` and `claimed` slots.
 pub fn nudge_point_to_free_space(
     p: [f64; 2],
@@ -373,7 +488,13 @@ pub fn find_obstacle_avoiding_path(
     obstacles: &[ObstacleShape],
 ) -> Vec<[f64; 2]> {
     let clearance = (agent_radius + 0.35).clamp(0.6, 8.0);
-    let goal = nudge_point_to_free_space(goal_xz, clearance, obstacles, &[], 0.0);
+    let mut goal = nudge_point_to_free_space(goal_xz, clearance, obstacles, &[], 0.0);
+    if point_blocked(goal, clearance * 0.85, obstacles)
+        && let Some(clamped) =
+            clamp_goal_outside_water_toward_start(start_xz, goal_xz, clearance, obstacles)
+    {
+        goal = clamped;
+    }
 
     if dist_sq(start_xz, goal) < 0.04 {
         return vec![start_xz, goal];
@@ -384,15 +505,32 @@ pub fn find_obstacle_avoiding_path(
     }
 
     let dist = dist_sq(start_xz, goal).sqrt();
-    let margin = (dist * 0.45).clamp(20.0, 90.0);
-    let min_x = start_xz[0].min(goal[0]) - margin;
-    let max_x = start_xz[0].max(goal[0]) + margin;
-    let min_z = start_xz[1].min(goal[1]) - margin;
-    let max_z = start_xz[1].max(goal[1]) + margin;
+    let margin = (dist * 0.45).clamp(24.0, 110.0);
+    let mut min_x = start_xz[0].min(goal[0]) - margin;
+    let mut max_x = start_xz[0].max(goal[0]) + margin;
+    let mut min_z = start_xz[1].min(goal[1]) - margin;
+    let mut max_z = start_xz[1].max(goal[1]) + margin;
+
+    // Expand A* search window around any large polygon obstacle (e.g. Lake/River/Bay) that
+    // intersects the direct start->goal segment so the unit can route around its shoreline!
+    let base_cx = (start_xz[0] + goal[0]) * 0.5;
+    let base_cz = (start_xz[1] + goal[1]) * 0.5;
+    let max_expand = (dist * 1.5).clamp(220.0, 600.0);
+    for obs in obstacles {
+        if matches!(obs, ObstacleShape::Polygon { .. })
+            && !segment_is_clear(start_xz, goal, clearance, std::slice::from_ref(obs))
+        {
+            let (ox0, ox1, oz0, oz1) = obs.aabb(clearance + 20.0);
+            min_x = min_x.min(ox0.max(base_cx - max_expand));
+            max_x = max_x.max(ox1.min(base_cx + max_expand));
+            min_z = min_z.min(oz0.max(base_cz - max_expand));
+            max_z = max_z.max(oz1.min(base_cz + max_expand));
+        }
+    }
 
     let span_x = (max_x - min_x).max(4.0);
     let span_z = (max_z - min_z).max(4.0);
-    let max_dim = 88usize;
+    let max_dim = 112usize;
     let base_cell = (clearance * 0.9).clamp(1.25, 4.0);
     let cell = base_cell
         .max(span_x / (max_dim as f64 - 2.0))
@@ -440,9 +578,12 @@ pub fn find_obstacle_avoiding_path(
     let start_idx = sr * cols + sc;
     let goal_idx = gr * cols + gc;
 
-    // Ensure start & goal cells are traversable so tightly parked units can escape cleanly
+    // Ensure start cell is traversable so tightly parked units can escape cleanly;
+    // only mark goal traversable when the goal itself is actually in free space.
     blocked[start_idx] = false;
-    blocked[goal_idx] = false;
+    if !point_blocked(goal, clearance * 0.85, obstacles) {
+        blocked[goal_idx] = false;
+    }
 
     let octile = |c: usize, r: usize| -> f64 {
         let dx = (c as f64 - gc as f64).abs();

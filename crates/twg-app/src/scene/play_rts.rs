@@ -2,9 +2,11 @@ use std::collections::{HashMap, HashSet};
 
 use bevy::{prelude::*, window::PrimaryWindow};
 use twg_shared::{
+    environment_anim::{is_water_anim, parse_water_anim_config},
     models::{CategoryPlayBehavior, Marker},
     rts_nav::{
-        ObstacleShape, compute_formation_targets, find_obstacle_avoiding_path, point_blocked,
+        ObstacleShape, clamp_goal_outside_water_toward_start, compute_formation_targets,
+        find_obstacle_avoiding_path, nudge_point_to_free_space, point_blocked,
     },
     ws::TacticalCommand,
 };
@@ -242,6 +244,96 @@ fn rts_unit_speed_mps(marker: &Marker) -> f64 {
     }
 }
 
+/// Builds polygon obstacles for every visible Water (Ocean/River/Flood) animation that blocks
+/// `marker_id` (i.e. `effective_block_unlisted_routes() == true`, `marker_id` is NOT registered in
+/// `water_objects`, and `unit_alt` is not flying above the water surface).
+pub(crate) fn build_water_obstacles_for_unit(
+    state: &AppState,
+    marker_id: Uuid,
+    unit_alt: f64,
+) -> Vec<ObstacleShape> {
+    let mut water_obs = Vec::new();
+    for anim in &state.anims {
+        if !is_water_anim(anim)
+            || state.hidden_entity_ids.contains(&anim.id)
+            || anim.geom.len() < 3
+        {
+            continue;
+        }
+        let cfg = parse_water_anim_config(anim);
+        if !cfg.effective_block_unlisted_routes() || cfg.find_object(marker_id).is_some() {
+            continue;
+        }
+        let air_threshold =
+            cfg.base_altitude_m + cfg.start_level_m.max(cfg.target_level_m).max(0.0) + 2.5;
+        if unit_alt > air_threshold {
+            continue;
+        }
+        let verts: Vec<[f64; 2]> = anim
+            .geom
+            .iter()
+            .map(|p| {
+                let loc = state.geo_anchor.lng_lat_alt_to_local(p[0], p[1], 0.0);
+                [loc[0] as f64, loc[2] as f64]
+            })
+            .collect();
+        water_obs.push(ObstacleShape::Polygon { verts });
+    }
+    water_obs
+}
+
+/// Plans an RTS movement path for `marker_id` from `start_xz` to `raw_target_xz`:
+/// - Units NOT registered in blocking Ocean/River polygons stop right at the shoreline when clicked
+///   inside water, or automatically detour around the water polygon when clicked on dry land across it.
+/// - Registered water objects & airborne units pass freely over water.
+pub(crate) fn plan_rts_unit_path_with_water(
+    state: &AppState,
+    marker_id: Uuid,
+    unit_alt: f64,
+    start_xz: [f64; 2],
+    raw_target_xz: [f64; 2],
+    agent_radius_m: f64,
+    base_obstacles: &[ObstacleShape],
+    claimed_shore_slots: &mut Vec<[f64; 2]>,
+) -> Vec<[f64; 2]> {
+    let water_obs = build_water_obstacles_for_unit(state, marker_id, unit_alt);
+    if water_obs.is_empty() {
+        return find_obstacle_avoiding_path(start_xz, raw_target_xz, agent_radius_m, base_obstacles);
+    }
+
+    let clearance = (agent_radius_m + 0.35).clamp(0.6, 8.0);
+    let mut unit_obs = Vec::with_capacity(base_obstacles.len() + water_obs.len());
+    unit_obs.extend_from_slice(base_obstacles);
+    unit_obs.extend_from_slice(&water_obs);
+
+    let target_xz = if let Some(shore_pt) = clamp_goal_outside_water_toward_start(
+        start_xz,
+        raw_target_xz,
+        clearance,
+        &water_obs,
+    ) {
+        let spaced = nudge_point_to_free_space(
+            shore_pt,
+            clearance,
+            &unit_obs,
+            claimed_shore_slots,
+            (agent_radius_m * 2.2).clamp(1.8, 8.0),
+        );
+        // Ensure spacing nudge never slips back into water
+        let safe = if point_blocked(spaced, clearance * 0.8, &water_obs) {
+            shore_pt
+        } else {
+            spaced
+        };
+        claimed_shore_slots.push(safe);
+        safe
+    } else {
+        raw_target_xz
+    };
+
+    find_obstacle_avoiding_path(start_xz, target_xz, agent_radius_m, &unit_obs)
+}
+
 fn build_play_obstacles(
     state: &AppState,
     overrides: &PlaybackOverrides,
@@ -473,9 +565,10 @@ pub fn play_rts_interaction_system(
     ui_state: Res<UiPointerState>,
     mut state: ResMut<AppState>,
     playback: Res<PlaybackState>,
-    (overrides, marker_bounds, ws): (
+    (overrides, marker_bounds, terrain_cache, ws): (
         Res<PlaybackOverrides>,
         Res<MarkerWorldBounds>,
+        Res<TerrainHeightCache>,
         Res<WsClientBridge>,
     ),
     mut gizmo_state: ResMut<TransformGizmoState>,
@@ -906,7 +999,8 @@ pub fn play_rts_interaction_system(
                 );
 
                 let mut ws_units_payload: Vec<serde_json::Value> = Vec::new();
-                for (uid, target_xz, facing_deg) in formation {
+                let mut claimed_shore_slots: Vec<[f64; 2]> = Vec::new();
+                for (uid, raw_target_xz, facing_deg) in formation {
                     let Some(&start_xz) = start_map.get(&uid) else {
                         continue;
                     };
@@ -914,17 +1008,44 @@ pub fn play_rts_interaction_system(
                     else {
                         continue;
                     };
-                    let waypoints_xz = find_obstacle_avoiding_path(
+                    let mut unit_base_obs = obstacles.clone();
+                    let ls_obs =
+                        crate::scene::landslide_fx::build_landslide_mound_obstacles_for_unit(
+                            &state,
+                            &playback,
+                            &terrain_cache,
+                            uid,
+                            alt,
+                        );
+                    unit_base_obs.extend(ls_obs);
+                    let waypoints_xz = plan_rts_unit_path_with_water(
+                        &state,
+                        uid,
+                        alt,
                         start_xz,
-                        target_xz,
+                        raw_target_xz,
                         agent_radius_m,
-                        &obstacles,
+                        &unit_base_obs,
+                        &mut claimed_shore_slots,
                     );
+                    let final_goal_xz = waypoints_xz.last().copied().unwrap_or(start_xz);
+                    let eff_facing_deg = if waypoints_xz.len() >= 2 {
+                        let prev = waypoints_xz[waypoints_xz.len() - 2];
+                        let fdx = final_goal_xz[0] - prev[0];
+                        let fdz = final_goal_xz[1] - prev[1];
+                        if fdx.hypot(fdz) > 0.1 {
+                            fdx.atan2(fdz).to_degrees().rem_euclid(360.0)
+                        } else {
+                            facing_deg
+                        }
+                    } else {
+                        facing_deg
+                    };
                     if state.is_tactical_live() && !state.offline_preview {
                         ws_units_payload.push(serde_json::json!({
                             "id": uid,
                             "waypoints_xz": &waypoints_xz,
-                            "final_rot_y": facing_deg,
+                            "final_rot_y": eff_facing_deg,
                             "speed_mps": speed_mps,
                             "agent_radius_m": agent_radius_m,
                         }));
@@ -934,7 +1055,8 @@ pub fn play_rts_interaction_system(
                             .geo_anchor
                             .local_to_lng_lat_alt([start_xz[0] as f32, alt as f32, start_xz[1] as f32]);
                     let wp_idx = if waypoints_xz.len() > 1 { 1 } else { 0 };
-                    let dist_to_goal = (target_xz[0] - start_xz[0]).hypot(target_xz[1] - start_xz[1]);
+                    let dist_to_goal =
+                        (final_goal_xz[0] - start_xz[0]).hypot(final_goal_xz[1] - start_xz[1]);
                     play_rts.unit_orders.insert(
                         uid,
                         RtsUnitOrder {
@@ -944,7 +1066,7 @@ pub fn play_rts_interaction_system(
                             rot_y: cur_rot_y,
                             waypoints_xz,
                             waypoint_idx: wp_idx,
-                            final_rot_y: facing_deg,
+                            final_rot_y: eff_facing_deg,
                             speed_mps,
                             agent_radius_m,
                             moving: dist_to_goal > 0.25,
@@ -1085,7 +1207,31 @@ pub fn play_rts_movement_system(
             continue;
         };
 
+        let is_sinking_or_sunk = playback.water_sink_runs.iter().any(|(&(_, mid), run)| {
+            mid == uid
+                && matches!(
+                    run.state,
+                    crate::state::WaterSinkRunState::Sinking | crate::state::WaterSinkRunState::Sunk
+                )
+        });
+        if is_sinking_or_sunk {
+            order.moving = false;
+        }
+
         if order.moving {
+            let water_obs = build_water_obstacles_for_unit(&state, uid, order.altitude);
+            let ls_obs = crate::scene::landslide_fx::build_landslide_mound_obstacles_for_unit(
+                &state,
+                &playback,
+                &terrain_cache,
+                uid,
+                order.altitude,
+            );
+            let is_blocked_for_unit = |p: [f64; 2], clr: f64| -> bool {
+                point_blocked(p, clr, &static_obstacles)
+                    || (!water_obs.is_empty() && point_blocked(p, clr, &water_obs))
+                    || (!ls_obs.is_empty() && point_blocked(p, clr, &ls_obs))
+            };
             let loc = state
                 .geo_anchor
                 .lng_lat_alt_to_local(order.lng, order.lat, order.altitude);
@@ -1169,9 +1315,9 @@ pub fn play_rts_movement_system(
                 let move_step = if is_last_wp { step_max.min(dist) } else { step_max };
                 let mut next_xz = [cur_xz[0] + dir_x * move_step, cur_xz[1] + dir_z * move_step];
 
-                // Ensure local separation never pushes a unit inside a static obstacle
+                // Ensure local separation never pushes a unit inside a static or blocking water obstacle
                 let obs_clr = order.agent_radius_m * 0.78;
-                if point_blocked(next_xz, obs_clr, &static_obstacles) {
+                if is_blocked_for_unit(next_xz, obs_clr) {
                     // Try steering left/right around obstacle corner
                     let mut found_clear = false;
                     for deg in [35.0_f64, -35.0, 70.0, -70.0, 110.0, -110.0] {
@@ -1179,7 +1325,7 @@ pub fn play_rts_movement_system(
                         let rx = dir_x * rad.cos() - dir_z * rad.sin();
                         let rz = dir_x * rad.sin() + dir_z * rad.cos();
                         let cand = [cur_xz[0] + rx * move_step, cur_xz[1] + rz * move_step];
-                        if !point_blocked(cand, obs_clr, &static_obstacles) {
+                        if !is_blocked_for_unit(cand, obs_clr) {
                             next_xz = cand;
                             found_clear = true;
                             break;
@@ -1193,7 +1339,7 @@ pub fn play_rts_movement_system(
                             cur_xz[0] + raw_x * move_step,
                             cur_xz[1] + raw_z * move_step,
                         ];
-                        if !point_blocked(cand, obs_clr * 0.5, &static_obstacles) {
+                        if !is_blocked_for_unit(cand, obs_clr * 0.5) {
                             next_xz = cand;
                         } else {
                             next_xz = cur_xz;
@@ -1238,5 +1384,162 @@ pub fn play_rts_movement_system(
                 move_anim: Default::default(),
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use twg_shared::{
+        environment_anim::{
+            ANIM_TYPE_WATER_SIM, WaterAnimConfig, WaterObjectBehavior, WaterSimKind,
+            WaterTrackedObject, write_water_anim_config,
+        },
+        geo::GeoAnchor,
+        models::Anim,
+        rts_nav::segment_is_clear,
+    };
+
+    fn make_ocean_anim(
+        anchor: &GeoAnchor,
+        local_ring: &[[f32; 2]],
+        listed_ids: &[Uuid],
+    ) -> Anim {
+        let now = Utc::now();
+        let geom = local_ring
+            .iter()
+            .map(|&[x, z]| {
+                let (lng, lat, _) = anchor.local_to_lng_lat_alt([x, 0.0, z]);
+                [lng, lat, 0.0]
+            })
+            .collect();
+        let mut cfg = WaterAnimConfig::default_for(WaterSimKind::Ocean);
+        for &id in listed_ids {
+            cfg.water_objects
+                .push(WaterTrackedObject::new(id, WaterObjectBehavior::Float));
+        }
+        let mut anim = Anim {
+            id: Uuid::new_v4(),
+            operasi_id: Uuid::new_v4(),
+            skenario_id: Uuid::new_v4(),
+            marker_id: None,
+            name: "Laut RTS Test".into(),
+            anim_type: ANIM_TYPE_WATER_SIM.into(),
+            sort_order: 0,
+            speed: 1.0,
+            duration_sec: 30.0,
+            replay: false,
+            autoplay: false,
+            geom,
+            data: serde_json::json!({}),
+            allowed_user_ids: Vec::new(),
+            created_by: None,
+            created_at: now,
+            updated_at: now,
+        };
+        write_water_anim_config(&mut anim, &cfg);
+        anim
+    }
+
+    #[test]
+    fn rts_click_inside_water_stops_unlisted_unit_at_shoreline_while_listed_enters() {
+        let mut state = AppState::new(std::path::PathBuf::new());
+        state.geo_anchor = GeoAnchor::new(115.2, -8.65);
+
+        let boat_id = Uuid::new_v4();
+        let car_id = Uuid::new_v4();
+        let ocean = make_ocean_anim(
+            &state.geo_anchor,
+            &[[20.0, -60.0], [160.0, -60.0], [160.0, 60.0], [20.0, 60.0]],
+            &[boat_id],
+        );
+        state.anims.push(ocean);
+
+        let mut claimed = Vec::new();
+        let car_path = plan_rts_unit_path_with_water(
+            &state,
+            car_id,
+            0.0,
+            [0.0, 0.0],
+            [90.0, 0.0],
+            1.0,
+            &[],
+            &mut claimed,
+        );
+        let car_end = *car_path.last().unwrap();
+        assert!(
+            car_end[0] < 20.0 && car_end[0] > 15.0,
+            "unlisted unit clicked in mid-ocean must stop at shoreline (<20m), got {:?}",
+            car_end
+        );
+
+        let mut claimed2 = Vec::new();
+        let boat_path = plan_rts_unit_path_with_water(
+            &state,
+            boat_id,
+            0.0,
+            [0.0, 0.0],
+            [90.0, 0.0],
+            1.0,
+            &[],
+            &mut claimed2,
+        );
+        let boat_end = *boat_path.last().unwrap();
+        assert!(
+            (boat_end[0] - 90.0).abs() < 1e-3,
+            "listed boat must move freely into ocean, got {:?}",
+            boat_end
+        );
+    }
+
+    #[test]
+    fn rts_click_across_water_detours_around_shoreline_without_entering_water() {
+        let mut state = AppState::new(std::path::PathBuf::new());
+        state.geo_anchor = GeoAnchor::new(115.2, -8.65);
+
+        let car_id = Uuid::new_v4();
+        // Water body blocking direct path between (0, 0) and (80, 0)
+        let river = make_ocean_anim(
+            &state.geo_anchor,
+            &[[20.0, -35.0], [60.0, -35.0], [60.0, 35.0], [20.0, 35.0]],
+            &[],
+        );
+        state.anims.push(river);
+
+        let water_obs = build_water_obstacles_for_unit(&state, car_id, 0.0);
+        assert_eq!(water_obs.len(), 1);
+
+        let mut claimed = Vec::new();
+        let path = plan_rts_unit_path_with_water(
+            &state,
+            car_id,
+            0.0,
+            [0.0, 0.0],
+            [80.0, 0.0],
+            1.0,
+            &[],
+            &mut claimed,
+        );
+
+        assert!(
+            path.len() >= 3,
+            "expected detour path around water polygon, got {:?}",
+            path
+        );
+        let end = *path.last().unwrap();
+        assert!(
+            (end[0] - 80.0).abs() < 1e-3 && end[1].abs() < 1e-3,
+            "detour should reach dry land goal (80, 0), got {:?}",
+            end
+        );
+        for seg in path.windows(2) {
+            assert!(
+                segment_is_clear(seg[0], seg[1], 0.9, &water_obs),
+                "detour segment {:?} -> {:?} crossed into water polygon",
+                seg[0],
+                seg[1]
+            );
+        }
     }
 }

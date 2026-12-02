@@ -3012,6 +3012,21 @@ fn draw_layers_tab(
                                 ("[MEGATSUNAMI]", egui::Color32::from_rgb(59, 130, 246))
                             }
                         }
+                    } else if twg_shared::environment_anim::is_landslide_anim(a) {
+                        match twg_shared::environment_anim::parse_landslide_anim_config(a).preset {
+                            twg_shared::environment_anim::LandslidePreset::SoilSlide => {
+                                ("[LONGSOR]", egui::Color32::from_rgb(251, 146, 60))
+                            }
+                            twg_shared::environment_anim::LandslidePreset::Rockfall => {
+                                ("[LONGSOR BATU]", egui::Color32::from_rgb(245, 158, 11))
+                            }
+                            twg_shared::environment_anim::LandslidePreset::Mudflow => {
+                                ("[LUMPUR]", egui::Color32::from_rgb(217, 119, 6))
+                            }
+                            twg_shared::environment_anim::LandslidePreset::MajorLandslide => {
+                                ("[LONGSOR BESAR]", egui::Color32::from_rgb(248, 113, 113))
+                            }
+                        }
                     } else {
                         match twg_shared::environment_anim::parse_rain_anim_config(a).preset {
                             twg_shared::environment_anim::RainPreset::Storm => {
@@ -5998,6 +6013,23 @@ fn draw_ordered_animation_list(
                                 }
                                 twg_shared::environment_anim::TsunamiPreset::Megatsunami => {
                                     ("MEGATSUNAMI", egui::Color32::from_rgb(29, 78, 216))
+                                }
+                            }
+                        } else if twg_shared::environment_anim::is_landslide_anim(a) {
+                            match twg_shared::environment_anim::parse_landslide_anim_config(a)
+                                .preset
+                            {
+                                twg_shared::environment_anim::LandslidePreset::SoilSlide => {
+                                    ("LONGSOR", egui::Color32::from_rgb(194, 90, 28))
+                                }
+                                twg_shared::environment_anim::LandslidePreset::Rockfall => {
+                                    ("LONGSOR BATU", egui::Color32::from_rgb(180, 83, 9))
+                                }
+                                twg_shared::environment_anim::LandslidePreset::Mudflow => {
+                                    ("LUMPUR", egui::Color32::from_rgb(146, 64, 14))
+                                }
+                                twg_shared::environment_anim::LandslidePreset::MajorLandslide => {
+                                    ("LONGSOR BESAR", egui::Color32::from_rgb(185, 28, 28))
                                 }
                             }
                         } else {

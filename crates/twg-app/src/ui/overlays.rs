@@ -461,6 +461,27 @@ pub fn draw_projected_labels(
                 "Mode Pilih Objek Tersapu Tsunami: Klik objek 3D di dalam koridor sapuan untuk tambah/lepas - Esc selesai"
                     .to_string()
             }
+            ToolMode::DrawLandslidePath => {
+                if state.draft_points_lnglat.is_empty() {
+                    format!(
+                        "Mode Tanah Longsor ({}): Klik Titik #1 (Puncak / Lereng Atas Terrain 3D) - Esc batal",
+                        state.new_landslide_name
+                    )
+                } else {
+                    format!(
+                        "Mode Tanah Longsor ({}): Klik Titik #2 (Kaki Lereng / Area Timbunan Bawah) - Esc batal",
+                        state.new_landslide_name
+                    )
+                }
+            }
+            ToolMode::PickLandslideTerrain => {
+                "Mode Pilih Terrain 3D (Tanah Longsor): Klik langsung objek Terrain 3D di peta - Esc batal"
+                    .to_string()
+            }
+            ToolMode::PickLandslideObject => {
+                "Mode Pilih Objek Terdampak Longsor: Klik objek 3D di peta untuk tambah/lepas (Jatuh / Tertimbun) - Esc selesai"
+                    .to_string()
+            }
             ToolMode::PickWaterObject => {
                 "Mode Pilih Objek Perairan: Klik objek 3D di peta untuk tambah/lepas dari daftar Laut/Sungai - Esc selesai"
                     .to_string()
@@ -1826,7 +1847,6 @@ pub fn draw_earthquake_hud(
         });
 }
 
-
 /// Renders a sleek severe-weather HUD alert badge during Play / Preview for Strong Wind & Tornado animations.
 pub fn draw_wind_hud(
     ctx: &egui::Context,
@@ -2012,6 +2032,106 @@ pub fn draw_tsunami_hud(
                                     );
                                     let fill_w =
                                         (bar_w * alert.surge_intensity.clamp(0.0, 1.0)).max(2.0);
+                                    p.rect_filled(
+                                        egui::Rect::from_min_size(
+                                            bar_rect.min,
+                                            egui::vec2(fill_w, 4.0),
+                                        ),
+                                        2.0,
+                                        border_col,
+                                    );
+                                });
+                            });
+                        });
+                    ui.add_space(4.0);
+                }
+            });
+        });
+}
+
+/// Top-center tactical status HUD for active Landslide animations during Play Skenario.
+pub fn draw_landslide_hud(
+    ctx: &egui::Context,
+    center_rect: egui::Rect,
+    landslide_pool: &crate::scene::landslide_fx::LandslideFxPool,
+    prior_hud_slots: usize,
+    wall_t: f32,
+) {
+    if landslide_pool.active_hud_alerts.is_empty() {
+        return;
+    }
+    let pulse = 0.5 + 0.5 * (wall_t * 5.8).sin();
+    let area_y = center_rect.top() + 14.0 + (prior_hud_slots as f32) * 70.0;
+
+    egui::Area::new(egui::Id::new("landslide_warning_hud"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(center_rect.center().x - 195.0, area_y))
+        .interactable(false)
+        .show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                for alert in &landslide_pool.active_hud_alerts {
+                    let g = (110.0 + 42.0 * pulse) as u8;
+                    let border_col = egui::Color32::from_rgb(234, g, 42);
+                    egui::Frame::new()
+                        .fill(egui::Color32::from_rgba_unmultiplied(38, 22, 12, 236))
+                        .stroke(egui::Stroke::new(1.6, border_col))
+                        .corner_radius(8.0)
+                        .inner_margin(egui::Margin::symmetric(14, 7))
+                        .show(ui, |ui| {
+                            ui.set_min_width(350.0);
+                            ui.horizontal(|ui| {
+                                egui::Frame::new()
+                                    .fill(border_col)
+                                    .corner_radius(4.0)
+                                    .inner_margin(egui::Margin::symmetric(6, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{:.0} m",
+                                                alert.drop_height_m
+                                            ))
+                                            .size(13.0)
+                                            .strong()
+                                            .color(egui::Color32::WHITE),
+                                        );
+                                    });
+                                ui.add_space(4.0);
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "TANAH LONGSOR  •  {} ({})",
+                                            alert.name, alert.preset_label
+                                        ))
+                                        .size(11.0)
+                                        .strong()
+                                        .color(egui::Color32::from_rgb(254, 215, 170)),
+                                    );
+                                    let obj_str = if alert.affected_count > 0 {
+                                        format!("  •  {} objek terdampak", alert.affected_count)
+                                    } else {
+                                        String::new()
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{}  •  Timbunan {:.1}m{obj_str}",
+                                            alert.phase_label, alert.mound_thickness_m
+                                        ))
+                                        .size(10.0)
+                                        .color(egui::Color32::from_rgb(253, 186, 116)),
+                                    );
+                                    let bar_w = 246.0_f32;
+                                    let (bar_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(bar_w, 4.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    let p = ui.painter();
+                                    p.rect_filled(
+                                        bar_rect,
+                                        2.0,
+                                        egui::Color32::from_rgba_unmultiplied(68, 36, 18, 185),
+                                    );
+                                    let fill_w =
+                                        (bar_w * alert.intensity.clamp(0.0, 1.0)).max(2.0);
                                     p.rect_filled(
                                         egui::Rect::from_min_size(
                                             bar_rect.min,

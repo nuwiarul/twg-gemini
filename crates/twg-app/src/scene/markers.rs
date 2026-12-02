@@ -4195,6 +4195,8 @@ pub fn selection_gizmo_system(
                 | ToolMode::PickVolcanoTerrain
                 | ToolMode::PickTsunamiObject
                 | ToolMode::PickWaterObject
+                | ToolMode::PickLandslideTerrain
+                | ToolMode::PickLandslideObject
         );
 
     // Resolve active Animation whose bound marker(s) should be highlighted in Warm Amber/Gold
@@ -4240,6 +4242,14 @@ pub fn selection_gizmo_system(
     } else if !playback.play_test_mode && state.tool_mode == ToolMode::PickWaterObject {
         state
             .picking_water_objects_for_anim_id
+            .and_then(|aid| state.anims.iter().find(|a| a.id == aid))
+    } else if !playback.play_test_mode && state.tool_mode == ToolMode::PickLandslideTerrain {
+        state
+            .picking_landslide_terrain_for_anim_id
+            .and_then(|aid| state.anims.iter().find(|a| a.id == aid))
+    } else if !playback.play_test_mode && state.tool_mode == ToolMode::PickLandslideObject {
+        state
+            .picking_landslide_objects_for_anim_id
             .and_then(|aid| state.anims.iter().find(|a| a.id == aid))
     } else if !playback.play_test_mode
         && let SelectedEntity::Anim(aid) = state.selected
@@ -4934,6 +4944,25 @@ pub fn map_interaction_system(
                 state.status_banner = Some("Selesai memilih objek 3D di perairan.".into());
                 return;
             }
+            if state.tool_mode == ToolMode::DrawLandslidePath {
+                state.draft_points_lnglat.clear();
+                state.redrawing_landslide_anim_id = None;
+                state.tool_mode = ToolMode::Select;
+                state.status_banner = Some("Penggambaran jalur Tanah Longsor dibatalkan.".into());
+                return;
+            }
+            if state.tool_mode == ToolMode::PickLandslideTerrain {
+                state.picking_landslide_terrain_for_anim_id = None;
+                state.tool_mode = ToolMode::Select;
+                state.status_banner = Some("Pemilihan Terrain 3D Tanah Longsor dibatalkan.".into());
+                return;
+            }
+            if state.tool_mode == ToolMode::PickLandslideObject {
+                state.picking_landslide_objects_for_anim_id = None;
+                state.tool_mode = ToolMode::Select;
+                state.status_banner = Some("Selesai memilih objek terdampak Tanah Longsor.".into());
+                return;
+            }
             if state.tool_mode == ToolMode::PickModelActionMarker {
                 state.picking_model_action_for_anim_id = None;
                 state.tool_mode = ToolMode::Select;
@@ -5498,10 +5527,15 @@ pub fn map_interaction_system(
                     | ToolMode::PickVolcanoTerrain
                     | ToolMode::PickTsunamiObject
                     | ToolMode::PickWaterObject
+                    | ToolMode::PickLandslideTerrain
+                    | ToolMode::PickLandslideObject
             ))
         && gizmo_state.hovered_handle.is_none()
     {
-        if state.tool_mode == ToolMode::PickVolcanoTerrain {
+        if matches!(
+            state.tool_mode,
+            ToolMode::PickVolcanoTerrain | ToolMode::PickLandslideTerrain
+        ) {
             // Exact 3D heightfield raycast against all visible Terrain 3D meshes first,
             // with fallback to marker bounds filtered strictly to Terrain 3D markers.
             let terrain_hit = camera
@@ -5555,12 +5589,15 @@ pub fn map_interaction_system(
                     | ToolMode::PickDialogSpeaker
                     | ToolMode::PickTsunamiObject
                     | ToolMode::PickWaterObject
+                    | ToolMode::PickLandslideObject
             ) {
                 match picked {
                     Some(SelectedEntity::Marker(mid)) => {
                         if matches!(
                             state.tool_mode,
-                            ToolMode::PickTsunamiObject | ToolMode::PickWaterObject
+                            ToolMode::PickTsunamiObject
+                                | ToolMode::PickWaterObject
+                                | ToolMode::PickLandslideObject
                         ) && state
                             .markers
                             .iter()
@@ -6626,6 +6663,110 @@ pub fn map_interaction_system(
             }
             gizmo_state.suppress_camera_pan = true;
         }
+        ToolMode::DrawLandslidePath => {
+            if playback.play_test_mode {
+                return;
+            }
+            let terrain_hit = camera
+                .viewport_to_world(cam_gtf, cursor_px)
+                .ok()
+                .and_then(|ray| terrain_cache.raycast_any(ray));
+            if state.draft_points_lnglat.is_empty() {
+                let Some((hit_tid, hit_pos)) = terrain_hit else {
+                    state.status_banner = Some(
+                        "Tanah Longsor hanya dapat dipasang di atas Terrain 3D — klik Titik #1 langsung pada lereng atas Terrain 3D (Esc batal)."
+                            .into(),
+                    );
+                    return;
+                };
+                if state.redrawing_landslide_anim_id.is_none() {
+                    state.new_landslide_terrain_id = Some(hit_tid);
+                }
+                let (lng, lat, _) =
+                    state
+                        .geo_anchor
+                        .local_to_lng_lat_alt([hit_pos.x, hit_pos.y, hit_pos.z]);
+                state.draft_points_lnglat.push([lng, lat]);
+                state.status_banner = Some(
+                    "Titik #1 (Mahkota Lereng Atas) ditetapkan — klik Titik #2 (Kaki Lereng / Area Timbunan Bawah) untuk menyelesaikan Tanah Longsor (Esc batal)."
+                        .into(),
+                );
+            } else {
+                let Some(hit_pos) = terrain_hit.map(|(_, p)| p).or(hit_opt) else {
+                    return;
+                };
+                let p_top_ll = state.draft_points_lnglat[0];
+                let top_alt = terrain_cache
+                    .sample_height_at_lnglat(&state.geo_anchor, p_top_ll[0], p_top_ll[1])
+                    .unwrap_or(0.0) as f64;
+                let (lng2, lat2, _) =
+                    state
+                        .geo_anchor
+                        .local_to_lng_lat_alt([hit_pos.x, hit_pos.y, hit_pos.z]);
+                let bot_alt = terrain_cache
+                    .sample_height_at_lnglat(&state.geo_anchor, lng2, lat2)
+                    .unwrap_or(hit_pos.y.max(0.0) as f64);
+                let p_top = [p_top_ll[0], p_top_ll[1], top_alt];
+                let p_bot = [lng2, lat2, bot_alt];
+                state.draft_points_lnglat.clear();
+
+                if let Some(anim_id) = state.redrawing_landslide_anim_id.take() {
+                    if let Some(anim) = state.anims.iter_mut().find(|a| a.id == anim_id) {
+                        anim.geom = vec![p_top, p_bot];
+                        let cfg = twg_shared::environment_anim::parse_landslide_anim_config(anim);
+                        twg_shared::environment_anim::write_landslide_anim_config(anim, &cfg);
+                        let updated = anim.clone();
+                        state.selected = SelectedEntity::Anim(anim_id);
+                        state.anim_edit = Some(updated.clone());
+                        state.dirty_anim_ids.insert(anim_id);
+                        if !state.offline_preview
+                            && let Some(auth) = current_auth(&state)
+                        {
+                            api.send(ApiCommand::UpdateAnim {
+                                auth,
+                                id: anim_id,
+                                req: UpdateAnimRequest {
+                                    marker_id: updated.marker_id,
+                                    name: updated.name.clone(),
+                                    anim_type: updated.anim_type,
+                                    sort_order: updated.sort_order,
+                                    speed: updated.speed,
+                                    duration_sec: updated.duration_sec,
+                                    replay: updated.replay,
+                                    autoplay: updated.autoplay,
+                                    geom: updated.geom,
+                                    data: updated.data,
+                                    allowed_user_ids: None,
+                                },
+                            });
+                        }
+                        state.status_banner = Some(format!(
+                            "Jalur Tanah Longsor '{}' diperbarui.",
+                            updated.name
+                        ));
+                    }
+                } else {
+                    let tid = state.new_landslide_terrain_id.or_else(|| {
+                        state
+                            .markers
+                            .iter()
+                            .find(|m| is_terrain_marker(m))
+                            .map(|m| m.id)
+                    });
+                    if let Some(terrain_id) = tid {
+                        crate::ui::environment_anim::create_landslide_anim(
+                            &mut state,
+                            &api,
+                            terrain_id,
+                            p_top,
+                            p_bot,
+                        );
+                    }
+                }
+                state.tool_mode = ToolMode::Select;
+            }
+            gizmo_state.suppress_camera_pan = true;
+        }
         ToolMode::PlaceText => {
             if playback.play_test_mode {
                 return;
@@ -7488,6 +7629,187 @@ pub fn map_interaction_system(
             } else {
                 state.status_banner = Some(
                     "Klik langsung pada objek 3D di peta untuk menambah/menghapus dari daftar perairan (Esc selesai)."
+                        .into(),
+                );
+            }
+        }
+        ToolMode::PickLandslideTerrain => {
+            if playback.play_test_mode {
+                return;
+            }
+            let picked_terrain = match gizmo_state.hovered_entity {
+                Some(SelectedEntity::Marker(mid)) => state
+                    .markers
+                    .iter()
+                    .find(|m| m.id == mid && is_terrain_marker(m))
+                    .map(|m| (m.id, m.name.clone())),
+                _ => None,
+            };
+            if let Some((terrain_id, terrain_name)) = picked_terrain {
+                if let Some(anim_id) = state.picking_landslide_terrain_for_anim_id.take() {
+                    if let Some(anim) = state.anims.iter_mut().find(|a| a.id == anim_id) {
+                        let mut cfg =
+                            twg_shared::environment_anim::parse_landslide_anim_config(anim);
+                        cfg.terrain_marker_id = Some(terrain_id);
+                        twg_shared::environment_anim::write_landslide_anim_config(anim, &cfg);
+                        let updated = anim.clone();
+                        state.selected = SelectedEntity::Anim(anim_id);
+                        state.anim_edit = Some(updated.clone());
+                        state.dirty_anim_ids.insert(anim_id);
+                        if !state.offline_preview
+                            && let Some(auth) = current_auth(&state)
+                        {
+                            api.send(ApiCommand::UpdateAnim {
+                                auth,
+                                id: anim_id,
+                                req: UpdateAnimRequest {
+                                    marker_id: updated.marker_id,
+                                    name: updated.name.clone(),
+                                    anim_type: updated.anim_type,
+                                    sort_order: updated.sort_order,
+                                    speed: updated.speed,
+                                    duration_sec: updated.duration_sec,
+                                    replay: updated.replay,
+                                    autoplay: updated.autoplay,
+                                    geom: updated.geom,
+                                    data: updated.data,
+                                    allowed_user_ids: None,
+                                },
+                            });
+                        }
+                        state.status_banner = Some(format!(
+                            "Tanah Longsor '{}' sekarang terhubung ke Terrain '{terrain_name}'.",
+                            updated.name
+                        ));
+                    }
+                } else {
+                    state.new_landslide_terrain_id = Some(terrain_id);
+                    state.status_banner = Some(format!(
+                        "Terrain 3D '{terrain_name}' dipilih — klik '+ Gambar Jalur Tanah Longsor (2 Titik)' di panel kiri!"
+                    ));
+                }
+                state.tool_mode = ToolMode::Select;
+                gizmo_state.suppress_camera_pan = true;
+            } else {
+                state.status_banner = Some(
+                    "Objek yang diklik bukan Terrain 3D — klik langsung pada objek Terrain 3D di peta (Esc batal)."
+                        .into(),
+                );
+            }
+        }
+        ToolMode::PickLandslideObject => {
+            if playback.play_test_mode {
+                return;
+            }
+            let Some(anim_id) = state.picking_landslide_objects_for_anim_id else {
+                state.tool_mode = ToolMode::Select;
+                return;
+            };
+            if let Some(SelectedEntity::Marker(marker_id)) = gizmo_state.hovered_entity
+                && let Some(marker) = state.markers.iter().find(|m| m.id == marker_id).cloned()
+            {
+                if is_terrain_marker(&marker) {
+                    state.status_banner = Some(
+                        "Terrain 3D tidak dapat dijadikan objek jatuh — pilih objek 3D lain di atas lereng atau kaki bukit."
+                            .into(),
+                    );
+                    return;
+                }
+                let Some(anim_snapshot) = state.anims.iter().find(|a| a.id == anim_id).cloned()
+                else {
+                    state.picking_landslide_objects_for_anim_id = None;
+                    state.tool_mode = ToolMode::Select;
+                    return;
+                };
+                let mut cfg =
+                    twg_shared::environment_anim::parse_landslide_anim_config(&anim_snapshot);
+                if let Some(pos) = cfg
+                    .affected_objects
+                    .iter()
+                    .position(|o| o.marker_id == marker_id)
+                {
+                    cfg.affected_objects.remove(pos);
+                    if let Some(anim) = state.anims.iter_mut().find(|a| a.id == anim_id) {
+                        twg_shared::environment_anim::write_landslide_anim_config(anim, &cfg);
+                        let updated = anim.clone();
+                        state.selected = SelectedEntity::Anim(anim_id);
+                        state.anim_edit = Some(updated.clone());
+                        state.dirty_anim_ids.insert(anim_id);
+                        if !state.offline_preview
+                            && let Some(auth) = current_auth(&state)
+                        {
+                            api.send(ApiCommand::UpdateAnim {
+                                auth,
+                                id: anim_id,
+                                req: UpdateAnimRequest {
+                                    marker_id: updated.marker_id,
+                                    name: updated.name.clone(),
+                                    anim_type: updated.anim_type,
+                                    sort_order: updated.sort_order,
+                                    speed: updated.speed,
+                                    duration_sec: updated.duration_sec,
+                                    replay: updated.replay,
+                                    autoplay: updated.autoplay,
+                                    geom: updated.geom,
+                                    data: updated.data,
+                                    allowed_user_ids: None,
+                                },
+                            });
+                        }
+                    }
+                    state.status_banner = Some(format!(
+                        "'{}' dihapus dari daftar objek terdampak longsor (klik objek lain atau Esc selesai).",
+                        marker.name
+                    ));
+                } else {
+                    let beh = crate::scene::landslide_fx::default_landslide_behavior_for_marker(
+                        &state,
+                        &anim_snapshot,
+                        &marker,
+                        &terrain_cache,
+                    );
+                    cfg.affected_objects
+                        .push(twg_shared::environment_anim::LandslideAffectedObject::new(
+                            marker_id, beh,
+                        ));
+                    if let Some(anim) = state.anims.iter_mut().find(|a| a.id == anim_id) {
+                        twg_shared::environment_anim::write_landslide_anim_config(anim, &cfg);
+                        let updated = anim.clone();
+                        state.selected = SelectedEntity::Anim(anim_id);
+                        state.anim_edit = Some(updated.clone());
+                        state.dirty_anim_ids.insert(anim_id);
+                        if !state.offline_preview
+                            && let Some(auth) = current_auth(&state)
+                        {
+                            api.send(ApiCommand::UpdateAnim {
+                                auth,
+                                id: anim_id,
+                                req: UpdateAnimRequest {
+                                    marker_id: updated.marker_id,
+                                    name: updated.name.clone(),
+                                    anim_type: updated.anim_type,
+                                    sort_order: updated.sort_order,
+                                    speed: updated.speed,
+                                    duration_sec: updated.duration_sec,
+                                    replay: updated.replay,
+                                    autoplay: updated.autoplay,
+                                    geom: updated.geom,
+                                    data: updated.data,
+                                    allowed_user_ids: None,
+                                },
+                            });
+                        }
+                    }
+                    state.status_banner = Some(format!(
+                        "'{}' ditambahkan ({}) — klik objek lain atau Esc selesai.",
+                        marker.name,
+                        beh.label()
+                    ));
+                }
+                gizmo_state.suppress_camera_pan = true;
+            } else {
+                state.status_banner = Some(
+                    "Klik langsung pada objek 3D di peta untuk menambah/melepas dari daftar Tanah Longsor (Esc selesai)."
                         .into(),
                 );
             }

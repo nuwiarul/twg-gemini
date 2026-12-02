@@ -65,6 +65,7 @@ use crate::{
         tactical_arrow::TacticalArrowVisualPool,
         terrain::{TerrainConfig, TerrainHeightCache},
         terrain_sculpt::TerrainSculptState,
+        landslide_fx::LandslideFxPool,
         tsunami_fx::TsunamiFxPool,
         video_recorder::VideoRecorderState,
         wind_fx::WindFxPool,
@@ -93,6 +94,7 @@ pub fn egui_root_system(
         earthquake_pool,
         wind_pool,
         tsunami_pool,
+        landslide_pool,
     ): (
         Res<PlaybackOverrides>,
         Res<MarkerWorldBounds>,
@@ -102,6 +104,7 @@ pub fn egui_root_system(
         Res<EarthquakeFxPool>,
         Res<WindFxPool>,
         Res<TsunamiFxPool>,
+        Res<LandslideFxPool>,
     ),
     gizmo_state: Res<TransformGizmoState>,
     (mut poly_edit, plot_line_edit, mut route_edit, mut terrain_sculpt): (
@@ -627,6 +630,15 @@ pub fn egui_root_system(
         prior_hud_slots,
         time.elapsed_secs(),
     );
+    let prior_ls_slots =
+        prior_hud_slots + (!tsunami_pool.active_hud_alerts.is_empty() as usize);
+    overlays::draw_landslide_hud(
+        ctx,
+        center_rect,
+        &landslide_pool,
+        prior_ls_slots,
+        time.elapsed_secs(),
+    );
 
     if state.is_tactical_live() && playback.play_test_mode {
         overlays::draw_compass_and_telemetry_hud(
@@ -898,6 +910,9 @@ pub fn egui_root_system(
                 | ToolMode::DrawTornadoPath
                 | ToolMode::DrawTsunamiSweep
                 | ToolMode::PickTsunamiObject
+                | ToolMode::DrawLandslidePath
+                | ToolMode::PickLandslideTerrain
+                | ToolMode::PickLandslideObject
                 | ToolMode::PickVolcanoTerrain
         )
     {
