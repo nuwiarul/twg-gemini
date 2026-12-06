@@ -1505,6 +1505,8 @@ fn process_net_events_system(
                 let is_traffic_manual = twg_shared::traffic_queue::is_traffic_manual_anim(&a);
                 let is_traffic_diversion =
                     twg_shared::traffic_diversion::is_traffic_diversion_anim(&a);
+                let is_traffic_staging =
+                    twg_shared::traffic_staging::is_traffic_staging_anim(&a);
                 let is_shoot = twg_shared::shoot_anim::is_shoot_anim(&a);
                 let is_pointer = twg_shared::pointer_anim::is_pointer_arrow_anim(&a);
                 let is_model_action = twg_shared::model_action_anim::is_model_action_anim(&a);
@@ -1527,6 +1529,7 @@ fn process_net_events_system(
                     && !is_traffic_signal
                     && !is_traffic_queue
                     && !is_traffic_diversion
+                    && !is_traffic_staging
                     && !is_shoot
                     && !is_pointer
                     && !is_model_action
@@ -1607,6 +1610,10 @@ fn process_net_events_system(
                 } else if is_traffic_diversion {
                     state.status_banner = Some(format!(
                         "Pengalihan Arus '{anim_name}' dibuat — sekarang gambar Jalur Utama & Jalur Alternatif di Inspector!"
+                    ));
+                } else if is_traffic_staging {
+                    state.status_banner = Some(format!(
+                        "Antrean Berantai '{anim_name}' dibuat — lanjutkan menggambar Jalur 2-3, Pasangan 4-5 & 5-6, dan Jalur 6-7 di Inspector!"
                     ));
                 } else if is_shoot {
                     let kind_label = twg_shared::shoot_anim::shoot_anim_kind(

@@ -932,6 +932,7 @@ pub fn egui_root_system(
                 | ToolMode::DrawTrafficLane
                 | ToolMode::DrawTrafficQueueLane
                 | ToolMode::DrawTrafficDiversionLane
+                | ToolMode::DrawTrafficStagingLane
                 | ToolMode::PickRouteMarker
                 | ToolMode::PickShootMarker
                 | ToolMode::PickPointerMarker

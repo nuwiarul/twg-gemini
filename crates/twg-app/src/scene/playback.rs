@@ -20,6 +20,7 @@ use twg_shared::{
     traffic_anim::{is_traffic_flow_or_signal, parse_traffic_anim_config},
     traffic_diversion::{is_traffic_diversion_anim, parse_traffic_diversion_config},
     traffic_queue::{is_traffic_queue_anim, parse_traffic_queue_config},
+    traffic_staging::{is_traffic_staging_anim, parse_traffic_staging_config},
 };
 use uuid::Uuid;
 
@@ -163,6 +164,7 @@ pub fn playback_system(
                 | ToolMode::DrawTrafficLane
                 | ToolMode::DrawTrafficQueueLane
                 | ToolMode::DrawTrafficDiversionLane
+                | ToolMode::DrawTrafficStagingLane
                 | ToolMode::DrawTacticalArrow
                 | ToolMode::PickRouteMarker
                 | ToolMode::PickShootMarker
@@ -512,6 +514,22 @@ pub fn playback_system(
         // Pengalihan Arus (`traffic_diversion`) tracks elapsed seconds continuously
         if is_traffic_diversion_anim(anim) {
             let cfg = parse_traffic_diversion_config(anim);
+            let track = playback.tracks.entry(anim.id).or_default();
+            track.total_length_m = 0.0;
+
+            if track.status == AnimRunStatus::Playing {
+                if !cfg.has_playable_setup() {
+                    track.status = AnimRunStatus::Stopped;
+                } else {
+                    track.distance_m += step_dt;
+                }
+            }
+            continue;
+        }
+
+        // Antrean Berantai (`traffic_staging`) tracks elapsed seconds continuously
+        if is_traffic_staging_anim(anim) {
+            let cfg = parse_traffic_staging_config(anim);
             let track = playback.tracks.entry(anim.id).or_default();
             track.total_length_m = 0.0;
 

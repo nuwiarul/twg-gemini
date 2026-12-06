@@ -24,6 +24,7 @@ use twg_shared::{
         QueueManualAction, is_traffic_gridlock_anim, is_traffic_manual_anim,
         is_traffic_queue_anim, parse_traffic_queue_config,
     },
+    traffic_staging::{is_traffic_staging_anim, parse_traffic_staging_config},
 };
 use uuid::Uuid;
 
@@ -910,6 +911,7 @@ pub fn draw_play_animation_panel(
                         let is_traffic_manual = is_traffic_manual_anim(anim);
                         let is_traffic_queue = is_traffic_queue_anim(anim);
                         let is_traffic_diversion = is_traffic_diversion_anim(anim);
+                        let is_traffic_staging = is_traffic_staging_anim(anim);
                         let is_pointer = is_pointer_arrow_anim(anim);
                         let is_spawn_hide = is_spawn_hide_anim(anim);
                         let is_group = is_group_anim(anim);
@@ -946,6 +948,11 @@ pub fn draw_play_animation_panel(
                         };
                         let td_live = if is_traffic_diversion {
                             state.traffic_diversion_live_status.get(&anim.id).cloned()
+                        } else {
+                            None
+                        };
+                        let tst_live = if is_traffic_staging {
+                            state.traffic_staging_live_status.get(&anim.id).cloned()
                         } else {
                             None
                         };
@@ -1269,6 +1276,31 @@ pub fn draw_play_animation_panel(
                                             egui::Color32::from_rgb(14, 165, 233),
                                         )
                                     }
+                                } else if is_traffic_staging {
+                                    if let Some(ref st) = tst_live {
+                                        if st.exit_is_draining {
+                                            (
+                                                "GATE 7 BUKA",
+                                                egui::Color32::from_rgb(6, 78, 59),
+                                                egui::Color32::from_rgb(110, 231, 183),
+                                                egui::Color32::from_rgb(16, 185, 129),
+                                            )
+                                        } else {
+                                            (
+                                                "GATE 7 TAHAN",
+                                                egui::Color32::from_rgb(120, 53, 15),
+                                                egui::Color32::from_rgb(253, 230, 138),
+                                                egui::Color32::from_rgb(245, 158, 11),
+                                            )
+                                        }
+                                    } else {
+                                        (
+                                            "ANTREAN BERANTAI",
+                                            egui::Color32::from_rgb(88, 28, 135),
+                                            egui::Color32::from_rgb(233, 213, 255),
+                                            egui::Color32::from_rgb(168, 85, 247),
+                                        )
+                                    }
                                 } else if is_pointer {
                                     (
                                         "MENUNJUK",
@@ -1455,6 +1487,8 @@ pub fn draw_play_animation_panel(
                                         ("[URAI SIMPANG]", egui::Color32::from_rgb(45, 212, 191))
                                     } else if is_traffic_diversion {
                                         ("[ALIH ARUS]", egui::Color32::from_rgb(56, 189, 248))
+                                    } else if is_traffic_staging {
+                                        ("[ANTREAN BERANTAI]", egui::Color32::from_rgb(216, 180, 254))
                                     } else if is_multi {
                                         if parse_multi_route_config(anim).formation
                                             == RouteFormationKind::Patwal
@@ -2362,6 +2396,69 @@ pub fn draw_play_animation_panel(
                                                 action_diversion_toggle = Some((anim.id, !is_div));
                                             }
                                             ui.add_space(4.0);
+                                        } else if is_traffic_staging
+                                            && let Some(ref st) = tst_live
+                                        {
+                                            let gate_txt = if st.exit_is_draining {
+                                                format!(
+                                                    "Gate 7 BUKA ({}/{} keluar • Total: {})",
+                                                    st.exit_batch_done,
+                                                    st.exit_batch_target,
+                                                    st.total_exited
+                                                )
+                                            } else if st.exit_waiting_first_vehicle {
+                                                format!(
+                                                    "Gate 7 TAHAN (menunggu mobil tiba • Total: {})",
+                                                    st.total_exited
+                                                )
+                                            } else {
+                                                format!(
+                                                    "Gate 7 TAHAN ({:.1}s lagi • Total: {})",
+                                                    st.exit_pause_remaining_sec, st.total_exited
+                                                )
+                                            };
+                                            ui.label(
+                                                egui::RichText::new(gate_txt)
+                                                    .size(10.0)
+                                                    .strong()
+                                                    .color(if st.exit_is_draining {
+                                                        egui::Color32::from_rgb(110, 231, 183)
+                                                    } else {
+                                                        egui::Color32::from_rgb(253, 230, 138)
+                                                    }),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "Giliran 2-3: {} ({}/{})  •  5-6: {} ({}/{})",
+                                                    st.rr_23_lane_name,
+                                                    st.rr_23_sent_in_turn,
+                                                    st.rr_23_batch_size,
+                                                    st.rr_56_lane_name,
+                                                    st.rr_56_sent_in_turn,
+                                                    st.rr_56_batch_size
+                                                ))
+                                                .size(9.5)
+                                                .color(egui::Color32::from_rgb(216, 180, 254)),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "1-2:{} | 2-3:{} | 3-4:{} | 4-5:{} | 5-6:{} | 6-7:{}{}",
+                                                    st.count_12,
+                                                    st.count_23,
+                                                    st.count_34_crossing,
+                                                    st.count_45,
+                                                    st.count_56,
+                                                    st.count_67,
+                                                    if st.spawn_blocked_backpressure {
+                                                        "  [SPAWN TAHAN]"
+                                                    } else {
+                                                        ""
+                                                    }
+                                                ))
+                                                .size(9.0)
+                                                .color(egui::Color32::from_rgb(148, 163, 184)),
+                                            );
+                                            ui.add_space(4.0);
                                         }
                                         ui.columns(2, |cols| {
                                             let pause_btn = egui::Button::new(
@@ -2960,6 +3057,15 @@ fn anim_matches_play_search(
             haystack.push(' ');
             haystack.push_str(&c.name);
         }
+        for v in &cfg.vehicle_pool {
+            haystack.push(' ');
+            haystack.push_str(&v.name);
+        }
+    } else if is_traffic_staging_anim(anim) {
+        let cfg = parse_traffic_staging_config(anim);
+        haystack.push_str(
+            " antrean berantai kemacetan pelabuhan bottleneck staging round robin gate titik traffic ",
+        );
         for v in &cfg.vehicle_pool {
             haystack.push(' ');
             haystack.push_str(&v.name);

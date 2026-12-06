@@ -20,5 +20,6 @@ pub mod tactical_arrow_anim;
 pub mod traffic_anim;
 pub mod traffic_diversion;
 pub mod traffic_queue;
+pub mod traffic_staging;
 pub mod updates;
 pub mod ws;

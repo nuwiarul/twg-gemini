@@ -1268,6 +1268,9 @@ pub fn anim_is_playable(anim: &Anim, markers: &[Marker]) -> bool {
     if crate::traffic_diversion::is_traffic_diversion_anim(anim) {
         return crate::traffic_diversion::parse_traffic_diversion_config(anim).has_playable_setup();
     }
+    if crate::traffic_staging::is_traffic_staging_anim(anim) {
+        return crate::traffic_staging::parse_traffic_staging_config(anim).has_playable_setup();
+    }
     if crate::shoot_anim::is_shoot_anim(anim) || crate::pointer_anim::is_pointer_arrow_anim(anim) {
         return anim
             .marker_id

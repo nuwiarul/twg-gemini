@@ -18,6 +18,9 @@ use twg_shared::{
     traffic_queue::{
         is_traffic_queue_anim, parse_traffic_queue_config, write_traffic_queue_config,
     },
+    traffic_staging::{
+        is_traffic_staging_anim, parse_traffic_staging_config, write_traffic_staging_config,
+    },
 };
 use uuid::Uuid;
 
@@ -1188,10 +1191,13 @@ pub fn update_gizmo_drag(
                 a.id == anim_id
                     && (is_traffic_flow_or_signal(a)
                         || is_traffic_queue_anim(a)
-                        || is_traffic_diversion_anim(a))
+                        || is_traffic_diversion_anim(a)
+                        || is_traffic_staging_anim(a))
             })
             .and_then(|a| {
-                let pool = if is_traffic_diversion_anim(a) {
+                let pool = if is_traffic_staging_anim(a) {
+                    parse_traffic_staging_config(a).vehicle_pool
+                } else if is_traffic_diversion_anim(a) {
                     parse_traffic_diversion_config(a).vehicle_pool
                 } else if is_traffic_queue_anim(a) {
                     parse_traffic_queue_config(a).vehicle_pool
@@ -1206,9 +1212,22 @@ pub fn update_gizmo_drag(
             a.id == anim_id
                 && (is_traffic_flow_or_signal(a)
                     || is_traffic_queue_anim(a)
-                    || is_traffic_diversion_anim(a))
+                    || is_traffic_diversion_anim(a)
+                    || is_traffic_staging_anim(a))
         }) {
-            let updated_entry = if is_traffic_diversion_anim(anim) {
+            let updated_entry = if is_traffic_staging_anim(anim) {
+                let mut cfg = parse_traffic_staging_config(anim);
+                if let Some(entry) = cfg.vehicle_pool.get_mut(pool_idx) {
+                    entry.scale = new_scale;
+                    if let Some(ml) = synced_len {
+                        entry.length_m = ml;
+                    }
+                    write_traffic_staging_config(anim, &cfg);
+                    true
+                } else {
+                    false
+                }
+            } else if is_traffic_diversion_anim(anim) {
                 let mut cfg = parse_traffic_diversion_config(anim);
                 if let Some(entry) = cfg.vehicle_pool.get_mut(pool_idx) {
                     entry.scale = new_scale;

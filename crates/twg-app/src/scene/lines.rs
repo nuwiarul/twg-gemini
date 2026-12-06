@@ -12,6 +12,10 @@ use twg_shared::{
     },
     traffic_diversion::{is_traffic_diversion_anim, parse_traffic_diversion_config},
     traffic_queue::{is_traffic_queue_anim, parse_traffic_queue_config},
+    traffic_staging::{
+        StagingLaneRef, is_traffic_staging_anim, parse_traffic_staging_config,
+        preview_auto_56_67_bridges, preview_auto_zone34_bridges,
+    },
 };
 use uuid::Uuid;
 
@@ -27,7 +31,7 @@ use crate::{
         terrain::{TerrainHeightCache, apply_terrain_elevation},
         traffic::resolve_traffic_scale_preview_poses,
     },
-    state::{AppState, PlaybackState, SelectedEntity, ToolMode},
+    state::{AppState, DrawingStagingKind, PlaybackState, SelectedEntity, ToolMode},
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -649,6 +653,192 @@ pub fn draw_lines_and_routes_system(
                 }
                 continue;
             }
+            if is_traffic_staging_anim(anim) {
+                let cfg = parse_traffic_staging_config(anim);
+                let is_selected =
+                    matches!(state.selected, SelectedEntity::Anim(id) if id == anim.id);
+                let editing_encoded = if route_edit.is_editing(anim.id) {
+                    route_edit.traffic_lane_idx
+                } else {
+                    None
+                };
+                let is_hovered = matches!(
+                    gizmo_state.hovered_entity,
+                    Some(SelectedEntity::Anim(id)) if id == anim.id
+                );
+                let flat_rot = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+
+                let draw_stage_poly =
+                    |gizmos: &mut Gizmos,
+                     geom: &[[f64; 3]],
+                     enabled: bool,
+                     encoded: usize,
+                     base_col: Color,
+                     end_ring_col: Option<Color>| {
+                        if geom.len() < 2 {
+                            return;
+                        }
+                        let is_editing_part = editing_encoded == Some(encoded);
+                        let col = if !enabled {
+                            Color::srgba(0.45, 0.50, 0.58, 0.45)
+                        } else if is_editing_part {
+                            Color::srgb(0.20, 0.98, 0.68)
+                        } else if is_hovered {
+                            Color::srgb(1.0, 0.86, 0.28)
+                        } else {
+                            base_col
+                        };
+                        let pts: Vec<Vec3> = geom
+                            .iter()
+                            .map(|p| {
+                                Vec3::from_array(
+                                    state
+                                        .geo_anchor
+                                        .lng_lat_alt_to_local(p[0], p[1], p[2].max(0.45)),
+                                )
+                            })
+                            .collect();
+                        for w in pts.windows(2) {
+                            gizmos.line(w[0], w[1], col);
+                            if is_selected || is_hovered || is_editing_part {
+                                gizmos.line(w[0] + Vec3::Y * 0.12, w[1] + Vec3::Y * 0.12, col);
+                            }
+                            let seg = w[1] - w[0];
+                            let seg_len = Vec2::new(seg.x, seg.z).length();
+                            if seg_len >= 4.0 {
+                                let fwd = Vec3::new(seg.x, 0.0, seg.z).normalize_or_zero();
+                                let right = Vec3::new(-fwd.z, 0.0, fwd.x);
+                                let arrow_count = ((seg_len / 22.0).floor() as usize).clamp(1, 10);
+                                for k in 0..arrow_count {
+                                    let t = (k as f32 + 0.5) / arrow_count as f32;
+                                    let tip = w[0].lerp(w[1], t) + fwd * 0.85;
+                                    let wing_back = tip - fwd * 1.8;
+                                    gizmos.line(tip, wing_back + right * 0.9, col);
+                                    gizmos.line(tip, wing_back - right * 0.9, col);
+                                }
+                            }
+                        }
+                        if !is_editing_part
+                            && let Some(rc) = end_ring_col
+                            && let Some(&end_p) = pts.last()
+                        {
+                            gizmos.circle(
+                                Isometry3d::new(end_p, flat_rot),
+                                if is_selected { 1.7 } else { 1.25 },
+                                rc,
+                            );
+                        }
+                    };
+
+                // Stage 1-2: Pink (Feeder / Spawn)
+                for (i, l) in cfg.stage_12_lanes.iter().enumerate() {
+                    draw_stage_poly(
+                        &mut gizmos,
+                        &l.geom,
+                        l.enabled,
+                        StagingLaneRef::Stage12(i).encode(),
+                        Color::srgb(0.98, 0.56, 0.72),
+                        None,
+                    );
+                }
+                // Stage 2-3: Blue (Buffer D-G)
+                for (i, l) in cfg.stage_23_lanes.iter().enumerate() {
+                    draw_stage_poly(
+                        &mut gizmos,
+                        &l.geom,
+                        l.enabled,
+                        StagingLaneRef::Stage23(i).encode(),
+                        Color::srgb(0.24, 0.54, 0.98),
+                        Some(Color::srgb(0.56, 0.78, 1.0)),
+                    );
+                }
+                // Auto Zone 3-4 preview bridges: Soft lavender curves (only visible in Plot Editor)
+                let auto_bridges = preview_auto_zone34_bridges(&cfg, state.geo_anchor);
+                let bridge_col = if is_selected {
+                    Color::srgba(0.76, 0.66, 0.98, 0.65)
+                } else {
+                    Color::srgba(0.76, 0.66, 0.98, 0.32)
+                };
+                for br in &auto_bridges {
+                    for w in br.windows(2) {
+                        gizmos.line(Vec3::from_array(w[0]), Vec3::from_array(w[1]), bridge_col);
+                    }
+                }
+                // Stage 4-5 (Red) & 5-6 (Warm Brown/Amber) paired 1-to-1
+                for (i, l) in cfg.stage_456_lanes.iter().enumerate() {
+                    draw_stage_poly(
+                        &mut gizmos,
+                        &l.stage_45_geom,
+                        l.enabled,
+                        StagingLaneRef::Stage45(i).encode(),
+                        Color::srgb(0.95, 0.26, 0.28),
+                        None,
+                    );
+                    draw_stage_poly(
+                        &mut gizmos,
+                        &l.stage_56_geom,
+                        l.enabled,
+                        StagingLaneRef::Stage56(i).encode(),
+                        Color::srgb(0.84, 0.54, 0.28),
+                        Some(Color::srgb(0.98, 0.78, 0.25)),
+                    );
+                }
+                // Stage 6-7: Purple (Final exit gate -> Point 7)
+                for (i, l) in cfg.stage_67_lanes.iter().enumerate() {
+                    draw_stage_poly(
+                        &mut gizmos,
+                        &l.geom,
+                        l.enabled,
+                        StagingLaneRef::Stage67(i).encode(),
+                        Color::srgb(0.72, 0.28, 0.92),
+                        Some(Color::srgb(0.98, 0.25, 0.45)),
+                    );
+                }
+                // Auto Stage 5-6 -> Stage 6-7 T-junction merge preview curves & join rings
+                let merge_previews = preview_auto_56_67_bridges(&cfg, state.geo_anchor);
+                let merge_line_col = if is_selected {
+                    Color::srgba(0.98, 0.78, 0.28, 0.78)
+                } else {
+                    Color::srgba(0.98, 0.78, 0.28, 0.38)
+                };
+                for (curve, merge_pt) in &merge_previews {
+                    for w in curve.windows(2) {
+                        gizmos.line(Vec3::from_array(w[0]), Vec3::from_array(w[1]), merge_line_col);
+                    }
+                    gizmos.circle(
+                        Isometry3d::new(Vec3::from_array(*merge_pt), flat_rot),
+                        if is_selected { 1.35 } else { 0.95 },
+                        Color::srgb(0.98, 0.82, 0.22),
+                    );
+                }
+
+                // Draw on-map vehicle footprint guides for up to 2 preview models
+                for sp in resolve_traffic_scale_preview_poses(&state) {
+                    if sp.anim_id != anim.id {
+                        continue;
+                    }
+                    let yaw = sp.road_yaw_deg.to_radians();
+                    let fwd = Vec3::new(yaw.sin(), 0.0, yaw.cos());
+                    let right = Vec3::new(-fwd.z, 0.0, fwd.x);
+                    let half_l = (sp.visual_length_m * 0.5).max(0.75);
+                    let half_w = (sp.visual_width_m * 0.5).max(0.6);
+                    let base = Vec3::new(sp.world_pos.x, sp.world_pos.y + 0.14, sp.world_pos.z);
+                    let fl = base + fwd * half_l - right * half_w;
+                    let fr = base + fwd * half_l + right * half_w;
+                    let br = base - fwd * half_l + right * half_w;
+                    let bl = base - fwd * half_l - right * half_w;
+                    let box_col = if sp.is_active_gizmo {
+                        Color::srgb(0.22, 0.92, 0.98)
+                    } else {
+                        Color::srgb(0.98, 0.68, 0.16)
+                    };
+                    gizmos.line(fl, fr, box_col);
+                    gizmos.line(fr, br, box_col);
+                    gizmos.line(br, bl, box_col);
+                    gizmos.line(bl, fl, box_col);
+                }
+                continue;
+            }
             if anim.geom.len() < 2 {
                 continue;
             }
@@ -908,6 +1098,7 @@ pub fn draw_lines_and_routes_system(
             | ToolMode::DrawTrafficLane
             | ToolMode::DrawTrafficQueueLane
             | ToolMode::DrawTrafficDiversionLane
+            | ToolMode::DrawTrafficStagingLane
             | ToolMode::DrawWaterPolygon
             | ToolMode::DrawTacticalArrow
             | ToolMode::DrawTornadoPath
@@ -920,6 +1111,14 @@ pub fn draw_lines_and_routes_system(
         } else if state.tool_mode == ToolMode::DrawTacticalArrow {
             let (hex, _) = state.new_tactical_arrow_preset.default_colors();
             parse_hex_color(hex, 1.0)
+        } else if state.tool_mode == ToolMode::DrawTrafficStagingLane {
+            match state.drawing_staging_target {
+                Some((_, DrawingStagingKind::Stage23)) => Color::srgb(0.24, 0.54, 0.98),
+                Some((_, DrawingStagingKind::Stage45New)) => Color::srgb(0.95, 0.26, 0.28),
+                Some((_, DrawingStagingKind::Stage56For(_))) => Color::srgb(0.84, 0.54, 0.28),
+                Some((_, DrawingStagingKind::Stage67)) => Color::srgb(0.72, 0.28, 0.92),
+                _ => Color::srgb(0.98, 0.56, 0.72),
+            }
         } else if state.tool_mode == ToolMode::DrawTrafficDiversionLane {
             match state.drawing_diversion_target {
                 Some((_, Some((_, 1)))) => Color::srgb(0.08, 0.92, 0.58),

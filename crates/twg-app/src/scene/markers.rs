@@ -51,6 +51,10 @@ use twg_shared::{
         is_traffic_manual_anim, is_traffic_queue_anim, parse_traffic_queue_config,
         write_traffic_queue_config,
     },
+    traffic_staging::{
+        StagingLane, StagingPairedLane, TRAFFIC_STAGING_ANIM_TYPE, TrafficStagingConfig,
+        is_traffic_staging_anim, parse_traffic_staging_config, write_traffic_staging_config,
+    },
 };
 use uuid::Uuid;
 
@@ -107,7 +111,10 @@ use crate::{
         },
         viewport_shading::IgnoreViewportShading,
     },
-    state::{AppScreen, AppState, PlaybackState, SelectedEntity, ToolMode, UiPointerState},
+    state::{
+        AppScreen, AppState, DrawingStagingKind, PlaybackState, SelectedEntity, ToolMode,
+        UiPointerState,
+    },
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -4912,6 +4919,7 @@ pub fn map_interaction_system(
                 !is_traffic_flow_or_signal(a)
                     && !is_traffic_queue_anim(a)
                     && !is_traffic_diversion_anim(a)
+                    && !is_traffic_staging_anim(a)
                     && a.geom.len() >= 2
             })
         && route_edit.editing_anim_id != Some(sel_id)
@@ -5061,6 +5069,7 @@ pub fn map_interaction_system(
                     | ToolMode::DrawTrafficLane
                     | ToolMode::DrawTrafficQueueLane
                     | ToolMode::DrawTrafficDiversionLane
+                    | ToolMode::DrawTrafficStagingLane
             )
             && !state.draft_points_lnglat.is_empty()
         {
@@ -5106,7 +5115,15 @@ pub fn map_interaction_system(
                 state.draft_points_lnglat.clear();
                 state.drawing_diversion_target = None;
                 state.tool_mode = ToolMode::Select;
-                state.status_banner = Some("Penggambaran Jalur Pengalihan Arus dibatalkan.".into());
+                state.status_banner = Some("Pengalihan Arus: Penggambaran dibatalkan.".into());
+                return;
+            }
+            if state.tool_mode == ToolMode::DrawTrafficStagingLane {
+                state.draft_points_lnglat.clear();
+                state.drawing_staging_target = None;
+                state.tool_mode = ToolMode::Select;
+                state.status_banner =
+                    Some("Penggambaran Jalur Antrean Berantai dibatalkan.".into());
                 return;
             }
             if state.tool_mode == ToolMode::PickShootMarker {
@@ -6420,12 +6437,14 @@ pub fn map_interaction_system(
                 !is_traffic_flow_or_signal(a)
                     && !is_traffic_queue_anim(a)
                     && !is_traffic_diversion_anim(a)
+                    && !is_traffic_staging_anim(a)
                     && a.geom.len() >= 2
             });
                     let clicked_traffic_lane = clicked_anim.as_ref().and_then(|a| {
                         if is_traffic_flow_or_signal(a)
                             || is_traffic_queue_anim(a)
                             || is_traffic_diversion_anim(a)
+                            || is_traffic_staging_anim(a)
                         {
                             hit_test_traffic_lane_index(cursor_px, &state, a, camera, cam_gtf)
                                 .or(Some(0))
@@ -6485,7 +6504,8 @@ pub fn map_interaction_system(
         | ToolMode::DrawRoute
         | ToolMode::DrawTrafficLane
         | ToolMode::DrawTrafficQueueLane
-        | ToolMode::DrawTrafficDiversionLane => {
+        | ToolMode::DrawTrafficDiversionLane
+        | ToolMode::DrawTrafficStagingLane => {
             if playback.play_test_mode {
                 return;
             }
@@ -9573,6 +9593,215 @@ pub fn finish_active_draft(state: &mut AppState, api: &ApiClientBridge) {
             }
             state.tool_mode = ToolMode::Select;
             state.new_traffic_diversion_name = format!("Pengalihan Arus {}", div_cnt + 1);
+        }
+        ToolMode::DrawTrafficStagingLane => {
+            if pts.len() < 2 {
+                state.status_banner =
+                    Some("Jalur Antrean Berantai butuh minimal 2 titik waypoint.".into());
+                return;
+            }
+            let geom: Vec<[f64; 3]> = pts.into_iter().map(|[lng, lat]| [lng, lat, 0.0]).collect();
+
+            if let Some((target_aid, kind)) = state.drawing_staging_target.take() {
+                if let Some(existing) = state
+                    .anims
+                    .iter_mut()
+                    .find(|a| a.id == target_aid && is_traffic_staging_anim(a))
+                {
+                    let mut cfg = parse_traffic_staging_config(existing);
+                    match kind {
+                        DrawingStagingKind::Stage12 => {
+                            let idx = cfg.stage_12_lanes.len() + 1;
+                            cfg.stage_12_lanes
+                                .push(StagingLane::new(format!("Pendekat {idx}"), geom));
+                            write_traffic_staging_config(existing, &cfg);
+                            let updated = existing.clone();
+                            state.selected = SelectedEntity::Anim(target_aid);
+                            state.anim_edit = Some(updated);
+                            state.dirty_anim_ids.insert(target_aid);
+                            state.status_banner = Some(format!(
+                                "Jalur 1-2 (Pendekat {idx}) ditambahkan!"
+                            ));
+                        }
+                        DrawingStagingKind::Stage23 => {
+                            let idx = cfg.stage_23_lanes.len();
+                            let label = StagingLane::default_stage23_label(idx);
+                            cfg.stage_23_lanes.push(StagingLane::new(label.clone(), geom));
+                            write_traffic_staging_config(existing, &cfg);
+                            let updated = existing.clone();
+                            state.selected = SelectedEntity::Anim(target_aid);
+                            state.anim_edit = Some(updated);
+                            state.dirty_anim_ids.insert(target_aid);
+                            state.status_banner = Some(format!(
+                                "Jalur 2-3 ({label}) ditambahkan! Zona 3-4 otomatis terhubung ke jalur 4-5."
+                            ));
+                        }
+                        DrawingStagingKind::Stage45New => {
+                            let new_idx = cfg.stage_456_lanes.len();
+                            let label = StagingPairedLane::default_label(new_idx);
+                            let end_pt = geom.last().copied();
+                            cfg.stage_456_lanes
+                                .push(StagingPairedLane::new(label.clone(), geom));
+                            write_traffic_staging_config(existing, &cfg);
+                            let updated = existing.clone();
+                            state.selected = SelectedEntity::Anim(target_aid);
+                            state.anim_edit = Some(updated);
+                            state.dirty_anim_ids.insert(target_aid);
+                            if let Some(ep) = end_pt {
+                                state.draft_points_lnglat = vec![[ep[0], ep[1]]];
+                                state.drawing_staging_target =
+                                    Some((target_aid, DrawingStagingKind::Stage56For(new_idx)));
+                                state.tool_mode = ToolMode::DrawTrafficStagingLane;
+                                state.status_banner = Some(format!(
+                                    "Jalur 4-5 ({label}) selesai! Sekarang gambar pasangannya Jalur 5-6 menuju titik 6 (Enter selesai)."
+                                ));
+                                return;
+                            }
+                        }
+                        DrawingStagingKind::Stage56For(c_idx) => {
+                            if let Some(cor) = cfg.stage_456_lanes.get_mut(c_idx) {
+                                let label = cor.name.clone();
+                                cor.stage_56_geom = geom;
+                                write_traffic_staging_config(existing, &cfg);
+                                let updated = existing.clone();
+                                state.selected = SelectedEntity::Anim(target_aid);
+                                state.anim_edit = Some(updated);
+                                state.dirty_anim_ids.insert(target_aid);
+                                state.status_banner = Some(format!(
+                                    "Pasangan Jalur 5-6 ({label}) selesai disimpan!"
+                                ));
+                            }
+                        }
+                        DrawingStagingKind::Stage67 => {
+                            let idx = cfg.stage_67_lanes.len() + 1;
+                            cfg.stage_67_lanes
+                                .push(StagingLane::new(format!("Jalur Akhir {idx}"), geom));
+                            write_traffic_staging_config(existing, &cfg);
+                            let updated = existing.clone();
+                            state.selected = SelectedEntity::Anim(target_aid);
+                            state.anim_edit = Some(updated);
+                            state.dirty_anim_ids.insert(target_aid);
+                            state.status_banner = Some(format!(
+                                "Jalur 6-7 (Jalur Akhir {idx}) ditambahkan!"
+                            ));
+                        }
+                    }
+                }
+                state.tool_mode = ToolMode::Select;
+                return;
+            }
+
+            let st_cnt = state
+                .anims
+                .iter()
+                .filter(|a| is_traffic_staging_anim(a))
+                .count()
+                + 1;
+            let name = if state.new_traffic_staging_name.trim().is_empty() {
+                format!("Antrean Berantai {st_cnt}")
+            } else {
+                state.new_traffic_staging_name.trim().to_string()
+            };
+
+            let mut auto_pool: Vec<TrafficVehicleEntry> = state
+                .catalog
+                .iter()
+                .filter(|m| {
+                    let cat = m.category.to_lowercase();
+                    m.ready
+                        && state.is_model_path_allowed(&m.model_path)
+                        && (cat.contains("kendaraan") || cat.contains("vehicle"))
+                })
+                .take(4)
+                .map(|m| TrafficVehicleEntry {
+                    model_path: m.model_path.clone(),
+                    name: m.name.clone(),
+                    scale: 1.0,
+                    length_m: TrafficVehicleEntry::estimate_length_m(&m.name, &m.model_path),
+                    weight: 1.0,
+                    rot_y_offset_deg: m.default_rotation_deg[1],
+                })
+                .collect();
+            if auto_pool.is_empty() {
+                auto_pool = state
+                    .catalog
+                    .iter()
+                    .filter(|m| m.ready && state.is_model_path_allowed(&m.model_path))
+                    .take(2)
+                    .map(|m| TrafficVehicleEntry {
+                        model_path: m.model_path.clone(),
+                        name: m.name.clone(),
+                        scale: 1.0,
+                        length_m: TrafficVehicleEntry::estimate_length_m(&m.name, &m.model_path),
+                        weight: 1.0,
+                        rot_y_offset_deg: m.default_rotation_deg[1],
+                    })
+                    .collect();
+            }
+
+            let cfg = TrafficStagingConfig {
+                stage_12_lanes: vec![StagingLane::new("Pendekat 1", geom.clone())],
+                vehicle_pool: auto_pool,
+                seed: 20_261_206_u64.wrapping_add((state.anims.len() as u64 + 1) * 7919),
+                ..Default::default()
+            };
+            let data = serde_json::json!({ "traffic_staging": cfg });
+            let sort_order = (state.anims.len() + 1) as i32;
+
+            if state.offline_preview {
+                let now = chrono::Utc::now();
+                let a = Anim {
+                    id: Uuid::new_v4(),
+                    operasi_id: sk.operasi_id,
+                    skenario_id: sk.id,
+                    marker_id: None,
+                    name: name.clone(),
+                    anim_type: TRAFFIC_STAGING_ANIM_TYPE.to_string(),
+                    sort_order,
+                    speed: 8.0,
+                    duration_sec: 0.0,
+                    replay: false,
+                    autoplay: false,
+                    geom,
+                    data,
+                    created_by: state.current_user_id(),
+                    allowed_user_ids: Vec::new(),
+                    created_at: now,
+                    updated_at: now,
+                };
+                let aid = a.id;
+                state.selected = SelectedEntity::Anim(aid);
+                state.anim_edit = Some(a.clone());
+                state.marker_edit = None;
+                state.building_edit = None;
+                state.line_edit = None;
+                state.text_edit = None;
+                state.anims.push(a);
+                state.status_banner = Some(format!(
+                    "Antrean Berantai '{name}' dibuat! Lanjutkan menggambar Jalur 2-3 (D-G), Pasangan 4-5 & 5-6 (A-C), dan Jalur 6-7 di Inspector."
+                ));
+            } else if let Some(auth) = current_auth(state) {
+                api.send(ApiCommand::CreateAnim {
+                    auth,
+                    req: CreateAnimRequest {
+                        operasi_id: sk.operasi_id,
+                        skenario_id: sk.id,
+                        marker_id: None,
+                        name,
+                        anim_type: TRAFFIC_STAGING_ANIM_TYPE.to_string(),
+                        sort_order,
+                        speed: 8.0,
+                        duration_sec: 0.0,
+                        replay: false,
+                        autoplay: false,
+                        geom,
+                        data,
+                        allowed_user_ids: Vec::new(),
+                    },
+                });
+            }
+            state.tool_mode = ToolMode::Select;
+            state.new_traffic_staging_name = format!("Antrean Berantai {}", st_cnt + 1);
         }
         _ => {}
     }

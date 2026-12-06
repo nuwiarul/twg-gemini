@@ -47,6 +47,10 @@ use twg_shared::{
         is_traffic_manual_anim, is_traffic_queue_anim, parse_traffic_queue_config,
         write_traffic_queue_config,
     },
+    traffic_staging::{
+        StagingLaneRef, is_traffic_staging_anim, parse_traffic_staging_config,
+        write_traffic_staging_config,
+    },
     ws::TacticalCommand,
 };
 use uuid::Uuid;
@@ -73,8 +77,8 @@ use crate::{
         traffic::measured_vehicle_scaled_dims,
     },
     state::{
-        AnimCategory, AnimRunStatus, AppState, PlaybackState, SelectedEntity, SkyboxPreset,
-        ToolMode, TrafficPreviewLayout, TrafficScalePreviewState,
+        AnimCategory, AnimRunStatus, AppState, DrawingStagingKind, PlaybackState, SelectedEntity,
+        SkyboxPreset, ToolMode, TrafficPreviewLayout, TrafficScalePreviewState,
     },
     ui::{
         formation_pad::draw_formation_pad,
@@ -153,6 +157,8 @@ pub fn draw_right_panel(
                                 ("URAI SIMPANG", egui::Color32::from_rgb(13, 148, 136))
                             } else if anim_ref.is_some_and(is_traffic_diversion_anim) {
                                 ("ALIH ARUS", egui::Color32::from_rgb(2, 132, 199))
+                            } else if anim_ref.is_some_and(is_traffic_staging_anim) {
+                                ("ANTREAN BERANTAI", egui::Color32::from_rgb(147, 51, 234))
                             } else if anim_ref.is_some_and(is_traffic_anim) {
                                 ("TRAFFIC ANIM", egui::Color32::from_rgb(217, 119, 6))
                             } else {
@@ -758,6 +764,86 @@ fn draw_tool_settings(ui: &mut egui::Ui, state: &mut AppState, api: &ApiClientBr
                     if ui.button("Batal (Esc)").clicked() {
                         state.draft_points_lnglat.clear();
                         state.drawing_diversion_target = None;
+                        state.tool_mode = ToolMode::Select;
+                    }
+                });
+            });
+        }
+        ToolMode::DrawTrafficStagingLane => {
+            let (title, show_name_input, hint_extra) = match state.drawing_staging_target {
+                None => (
+                    "Buat Antrean Berantai (Jalur 1-2 Pendekat)",
+                    true,
+                    "Gambar Jalur 1-2 dari Titik 1 (spawn) menuju Titik 2. Setelah dibuat, lanjutkan gambar Jalur 2-3, Pasangan 4-5 & 5-6, dan Jalur 6-7 di Inspector.",
+                ),
+                Some((_, DrawingStagingKind::Stage12)) => (
+                    "Tambah Jalur 1-2 (Pendekat / Spawn)",
+                    false,
+                    "Gambar jalur masuk dari Titik 1 ke Titik 2 (pink). Jika penuh, spawn di Titik 1 otomatis berhenti.",
+                ),
+                Some((_, DrawingStagingKind::Stage23)) => (
+                    "Tambah Jalur 2-3 (Area Antre D-G)",
+                    false,
+                    "Gambar jalur antre paralel 2-3 (biru). Zona 3-4 akan otomatis terhubung mulus ke semua jalur 4-5!",
+                ),
+                Some((_, DrawingStagingKind::Stage45New)) => (
+                    "Tambah Pasangan Jalur 4-5 (Merah)",
+                    false,
+                    "Gambar jalur antre 4-5 (merah). Setelah tekan Enter, otomatis langsung lanjut menggambar pasangannya Jalur 5-6 menuju Titik 6!",
+                ),
+                Some((_, DrawingStagingKind::Stage56For(_))) => (
+                    "Gambar Pasangan Jalur 5-6 (Coklat -> Pertigaan 6-7)",
+                    false,
+                    "Titik awal sudah menempel di ujung 4-5. Cukup tarik sampai MULUT PERTIGAAN jalur 6-7 (tidak perlu double menyusuri jalan yang sama), lalu tekan Enter — otomatis tersambung ke titik terdekat pada 6-7!",
+                ),
+                Some((_, DrawingStagingKind::Stage67)) => (
+                    "Tambah Jalur 6-7 (1 Garis Kolektor -> Titik 7)",
+                    false,
+                    "Cukup 1 garis saja: mulai dari pertigaan jalur 5-6 paling atas/jauh, menyusuri jalan utama melewati pertigaan jalur 5-6 lainnya, hingga Titik 7 (ungu).",
+                ),
+            };
+            inspector_card(ui, title, true, |ui| {
+                if show_name_input {
+                    ui.label("Nama Animasi:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.new_traffic_staging_name)
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add_space(4.0);
+                }
+                ui.label(
+                    egui::RichText::new(hint_extra)
+                        .size(10.5)
+                        .color(egui::Color32::from_rgb(216, 180, 254)),
+                );
+                ui.add_space(3.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Titik jalur: {} (min 2 titik).\nKlik kiri di peta untuk tambah titik, Backspace undo, Enter / Finish selesai.",
+                        state.draft_points_lnglat.len()
+                    ))
+                    .size(11.0)
+                    .color(egui::Color32::from_rgb(253, 230, 138)),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            state.draft_points_lnglat.len() >= 2,
+                            egui::Button::new(
+                                egui::RichText::new("Finish (Enter)")
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(egui::Color32::from_rgb(5, 150, 105)),
+                        )
+                        .clicked()
+                    {
+                        finish_active_draft(state, api);
+                    }
+                    if ui.button("Batal (Esc)").clicked() {
+                        state.draft_points_lnglat.clear();
+                        state.drawing_staging_target = None;
                         state.tool_mode = ToolMode::Select;
                     }
                 });
@@ -3605,6 +3691,7 @@ fn draw_editor_preview_card(
     let is_queue = is_traffic_queue_anim(a);
     let is_manual_queue = is_traffic_manual_anim(a);
     let is_diversion = is_traffic_diversion_anim(a);
+    let is_staging = is_traffic_staging_anim(a);
     let can_preview = if is_group {
         !parse_group_anim_config(a).items.is_empty()
     } else {
@@ -3669,6 +3756,14 @@ fn draw_editor_preview_card(
             "Tambahkan minimal 1 model kendaraan di Pool Model 3D".into()
         } else {
             "Tambahkan minimal 1 koridor Pengalihan Arus lengkap".into()
+        }
+    } else if is_staging {
+        let scfg = parse_traffic_staging_config(a);
+        let missing = scfg.missing_parts_labels();
+        if !missing.is_empty() {
+            format!("Lengkapi tahap yang belum ada: {}", missing.join(", "))
+        } else {
+            "Lengkapi semua tahap Antrean Berantai & Pool Kendaraan".into()
         }
     } else {
         "Pilih minimal 1 Unit / Model 3D dan 2 titik rute terlebih dahulu".into()
@@ -4145,6 +4240,38 @@ fn draw_editor_preview_card(
                             .size(10.0)
                             .color(egui::Color32::from_rgb(125, 211, 252)),
                     );
+                } else if is_staging {
+                    let elapsed = track.distance_m;
+                    let status_line =
+                        if let Some(live) = state.traffic_staging_live_status.get(&a.id) {
+                            let gate = if live.exit_is_draining {
+                                format!(
+                                    "GATE 7 BUKA ({}/{})",
+                                    live.exit_batch_done, live.exit_batch_target
+                                )
+                            } else if live.exit_waiting_first_vehicle {
+                                "GATE 7 TUNGGU MOBIL".to_string()
+                            } else {
+                                format!("GATE 7 TAHAN ({:.1}s)", live.exit_pause_remaining_sec)
+                            };
+                            format!(
+                                "{gate}  •  RR 2-3:{}({}/{}) 5-6:{}({}/{})  •  Keluar: {}  •  t={elapsed:.1}s",
+                                live.rr_23_lane_name,
+                                live.rr_23_sent_in_turn,
+                                live.rr_23_batch_size,
+                                live.rr_56_lane_name,
+                                live.rr_56_sent_in_turn,
+                                live.rr_56_batch_size,
+                                live.total_exited
+                            )
+                        } else {
+                            format!("Antrean Berantai berjalan  •  t = {elapsed:.1} dtk")
+                        };
+                    ui.label(
+                        egui::RichText::new(status_line)
+                            .size(10.0)
+                            .color(egui::Color32::from_rgb(216, 180, 254)),
+                    );
                 } else if twg_shared::billboard_anim::is_billboard_anim(a) {
                     let status_line = state
                         .billboard_status
@@ -4343,6 +4470,11 @@ fn draw_anim_inspector(
     } else if is_traffic_diversion_anim(&a) {
         draw_editor_preview_card(ui, state, playback, route_edit, &a);
         draw_traffic_diversion_inspector_cards(
+            ui, state, tcam, playback, route_edit, &mut a, editable,
+        );
+    } else if is_traffic_staging_anim(&a) {
+        draw_editor_preview_card(ui, state, playback, route_edit, &a);
+        draw_traffic_staging_inspector_cards(
             ui, state, tcam, playback, route_edit, &mut a, editable,
         );
     } else if is_group_anim(&a) {
@@ -5943,6 +6075,8 @@ fn draw_anim_inspector(
             "Setiap jalur aktif wajib punya Jalur Antre + Jalur Lancar (>= 2 titik) dan minimal 1 model kendaraan"
         } else if is_traffic_diversion_anim(&a) {
             "Setiap koridor wajib punya Jalur Pendekat + Jalur Utama + Jalur Alternatif (>= 2 titik) dan minimal 1 model kendaraan"
+        } else if is_traffic_staging_anim(&a) {
+            "Lengkapi minimal 1 jalur di tahap 1-2, 2-3, pasangan 4-5 & 5-6, 6-7, serta minimal 1 model kendaraan"
         } else if is_group_anim(&a) {
             "Tambahkan minimal 1 animasi anggota ke dalam grup terlebih dahulu"
         } else if is_spawn_hide_anim(&a) {
@@ -9731,6 +9865,8 @@ fn short_anim_badge_for_picker(a: &twg_shared::models::Anim) -> &'static str {
         "URAI SIMPANG"
     } else if is_traffic_diversion_anim(a) {
         "ALIH ARUS"
+    } else if is_traffic_staging_anim(a) {
+        "ANTREAN BERANTAI"
     } else if is_multi_route_anim(a) {
         if parse_multi_route_config(a).formation == RouteFormationKind::Patwal {
             "PATWAL"
@@ -13473,6 +13609,797 @@ fn draw_traffic_diversion_inspector_cards(
 
     if cfg_changed {
         write_traffic_diversion_config(a, &cfg);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_staging_single_lane_card(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    route_edit: &mut RouteEditState,
+    anim_id: Uuid,
+    editable: bool,
+    cfg_changed: &mut bool,
+    title: &str,
+    desc: &str,
+    btn_label: &str,
+    btn_col: egui::Color32,
+    lanes: &mut Vec<twg_shared::traffic_staging::StagingLane>,
+    draw_kind: DrawingStagingKind,
+    encode_fn: fn(usize) -> usize,
+    banner_msg: &str,
+) {
+    inspector_card(ui, &format!("{title} ({})", lanes.len()), true, |ui| {
+        ui.label(
+            egui::RichText::new(desc)
+                .size(9.5)
+                .color(egui::Color32::from_rgb(148, 163, 184)),
+        );
+        ui.add_space(4.0);
+        if editable {
+            let add_btn = egui::Button::new(
+                egui::RichText::new(btn_label)
+                    .size(10.5)
+                    .strong()
+                    .color(egui::Color32::WHITE),
+            )
+            .fill(btn_col)
+            .min_size(egui::vec2(ui.available_width(), 24.0));
+            if ui.add(add_btn).clicked() {
+                route_edit.clear();
+                state.traffic_scale_preview = None;
+                state.tool_mode = ToolMode::DrawTrafficStagingLane;
+                state.drawing_staging_target = Some((anim_id, draw_kind));
+                state.draft_points_lnglat.clear();
+                state.status_banner = Some(banner_msg.to_string());
+            }
+            ui.add_space(4.0);
+        }
+
+        let mut delete_idx: Option<usize> = None;
+        let mut reverse_idx: Option<usize> = None;
+        let mut toggle_edit: Option<usize> = None;
+
+        for idx in 0..lanes.len() {
+            let encoded = encode_fn(idx);
+            let is_ed =
+                route_edit.is_editing(anim_id) && route_edit.traffic_lane_idx == Some(encoded);
+            let len_m = route_total_length_m(&lanes[idx].geom);
+            let n_pts = lanes[idx].geom.len();
+            egui::Frame::new()
+                .fill(if is_ed {
+                    egui::Color32::from_rgb(26, 22, 56)
+                } else {
+                    egui::Color32::from_rgb(15, 23, 42)
+                })
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    if is_ed {
+                        egui::Color32::from_rgb(52, 211, 153)
+                    } else {
+                        egui::Color32::from_rgb(44, 62, 92)
+                    },
+                ))
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::same(5))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                editable,
+                                egui::Checkbox::without_text(&mut lanes[idx].enabled),
+                            )
+                            .changed()
+                        {
+                            *cfg_changed = true;
+                        }
+                        let name_w = (ui.available_width() - 80.0).clamp(60.0, 150.0);
+                        if ui
+                            .add_enabled(
+                                editable,
+                                egui::TextEdit::singleline(&mut lanes[idx].name)
+                                    .desired_width(name_w),
+                            )
+                            .changed()
+                        {
+                            *cfg_changed = true;
+                        }
+                        ui.label(
+                            egui::RichText::new(format!("{len_m:.0}m • {n_pts}pt"))
+                                .size(9.5)
+                                .color(egui::Color32::from_rgb(148, 163, 184)),
+                        );
+                    });
+                    if editable {
+                        ui.add_space(3.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .small_button(if is_ed { "Selesai Edit" } else { "Edit Titik" })
+                                .clicked()
+                            {
+                                toggle_edit = Some(encoded);
+                            }
+                            if ui.small_button("Balik Arah").clicked() {
+                                reverse_idx = Some(idx);
+                            }
+                            if ui
+                                .small_button(
+                                    egui::RichText::new("Hapus")
+                                        .color(egui::Color32::from_rgb(248, 113, 113)),
+                                )
+                                .clicked()
+                            {
+                                delete_idx = Some(idx);
+                            }
+                        });
+                    }
+                });
+            ui.add_space(3.0);
+        }
+
+        if let Some(enc) = toggle_edit {
+            if route_edit.is_editing(anim_id) && route_edit.traffic_lane_idx == Some(enc) {
+                route_edit.clear();
+            } else {
+                state.traffic_scale_preview = None;
+                route_edit.editing_anim_id = Some(anim_id);
+                route_edit.traffic_lane_idx = Some(enc);
+                route_edit.selected_waypoint = None;
+                route_edit.add_point_on_map_mode = false;
+            }
+        }
+        if let Some(idx) = reverse_idx
+            && let Some(l) = lanes.get_mut(idx)
+        {
+            l.geom.reverse();
+            *cfg_changed = true;
+        }
+        if let Some(idx) = delete_idx
+            && idx < lanes.len()
+        {
+            lanes.remove(idx);
+            route_edit.clear();
+            *cfg_changed = true;
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_traffic_staging_inspector_cards(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    tcam: &mut TacticalCamera,
+    playback: &mut PlaybackState,
+    route_edit: &mut RouteEditState,
+    a: &mut twg_shared::models::Anim,
+    editable: bool,
+) {
+    let mut cfg = parse_traffic_staging_config(a);
+    let mut cfg_changed = false;
+
+    // 1. General Info & Stage Completeness
+    inspector_card(ui, "Antrean Berantai (Staging Bottleneck)", true, |ui| {
+        ui.add_enabled_ui(editable, |ui| {
+            ui.label("Nama Animasi:");
+            ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(f32::INFINITY));
+        });
+        ui.add_space(4.0);
+        let missing = cfg.missing_parts_labels();
+        if !missing.is_empty() {
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgb(76, 29, 29))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(248, 113, 113)))
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::same(6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        egui::RichText::new(format!("Belum lengkap: {}", missing.join(" • ")))
+                            .size(10.5)
+                            .strong()
+                            .color(egui::Color32::from_rgb(254, 202, 202)),
+                    );
+                });
+        } else {
+            ui.label(
+                egui::RichText::new(
+                    "Semua tahap lengkap! Zona 3-4 otomatis terhubung mulus. Klik Preview di atas atau Play Skenario untuk menjalankan simulasi.",
+                )
+                .size(10.0)
+                .color(egui::Color32::from_rgb(216, 180, 254)),
+            );
+        }
+    });
+
+    // 2. Stage 1-2 (Pink — Feeder / Spawn)
+    draw_staging_single_lane_card(
+        ui,
+        state,
+        route_edit,
+        a.id,
+        editable,
+        &mut cfg_changed,
+        "Tahap 1-2: Pendekat / Spawn (Pink)",
+        "Kendaraan spawn di Titik 1 dan mengisi jalur 2-3. Jika jalur 1-2 penuh antre, spawn di Titik 1 otomatis berhenti.",
+        "+ Gambar Jalur 1-2",
+        egui::Color32::from_rgb(219, 39, 119),
+        &mut cfg.stage_12_lanes,
+        DrawingStagingKind::Stage12,
+        |i| StagingLaneRef::Stage12(i).encode(),
+        "Antrean Berantai: Gambar Jalur 1-2 (Titik 1 -> Titik 2, min 2 titik), lalu tekan Enter.",
+    );
+
+    // 3. Stage 2-3 (Blue — Parallel Buffer D, E, F, G) + Auto Zone 3-4
+    draw_staging_single_lane_card(
+        ui,
+        state,
+        route_edit,
+        a.id,
+        editable,
+        &mut cfg_changed,
+        "Tahap 2-3: Antre D-G (Biru) -> Auto 3-4",
+        "Bebas 1, 2, 3, 4 atau lebih jalur antre. Zona 3-4 otomatis terhubung mulus ke semua jalur 4-5 tanpa antrean (giliran round-robin per batch).",
+        "+ Gambar Jalur 2-3 (D, E, F, G...)",
+        egui::Color32::from_rgb(37, 99, 235),
+        &mut cfg.stage_23_lanes,
+        DrawingStagingKind::Stage23,
+        |i| StagingLaneRef::Stage23(i).encode(),
+        "Antrean Berantai: Gambar Jalur 2-3 (area antre D-G, min 2 titik), lalu tekan Enter.",
+    );
+
+    // 4. Stage 4-5 & 5-6 (1-to-1 Paired Red & Brown — A, B, C)
+    let complete_456 = cfg.stage_456_lanes.iter().filter(|l| l.is_complete()).count();
+    inspector_card(
+        ui,
+        &format!(
+            "Tahap 4-5 & 5-6: Pasangan A-C ({complete_456}/{})",
+            cfg.stage_456_lanes.len()
+        ),
+        true,
+        |ui| {
+            ui.label(
+                egui::RichText::new(
+                    "Jumlah jalur 4-5 (merah) dan 5-6 (coklat) selalu 1-ke-1 berpasangan. Cukup gambar 5-6 sampai mulut pertigaan jalur 6-7 (tidak perlu double garis) — ujung 5-6 otomatis tersambung ke titik terdekat di 6-7 dan masuk bergantian secara round-robin!",
+                )
+                .size(9.5)
+                .color(egui::Color32::from_rgb(148, 163, 184)),
+            );
+            ui.add_space(4.0);
+            if editable {
+                let add_btn = egui::Button::new(
+                    egui::RichText::new("+ Gambar Pasangan 4-5 & 5-6 (A, B, C...)")
+                        .size(10.5)
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                )
+                .fill(egui::Color32::from_rgb(220, 38, 38))
+                .min_size(egui::vec2(ui.available_width(), 24.0));
+                if ui.add(add_btn).clicked() {
+                    route_edit.clear();
+                    state.traffic_scale_preview = None;
+                    state.tool_mode = ToolMode::DrawTrafficStagingLane;
+                    state.drawing_staging_target = Some((a.id, DrawingStagingKind::Stage45New));
+                    state.draft_points_lnglat.clear();
+                    state.status_banner = Some(
+                        "Antrean Berantai: Gambar Jalur 4-5 (merah) lalu tekan Enter — otomatis lanjut gambar pasangannya Jalur 5-6 menuju Titik 6!".into(),
+                    );
+                }
+                ui.add_space(4.0);
+            }
+
+            let mut del_idx: Option<usize> = None;
+            let mut rev_part: Option<(usize, bool)> = None;
+            let mut draw_56_for: Option<usize> = None;
+            let mut toggle_ed: Option<usize> = None;
+
+            for idx in 0..cfg.stage_456_lanes.len() {
+                let is_complete = cfg.stage_456_lanes[idx].is_complete();
+                let len45 = route_total_length_m(&cfg.stage_456_lanes[idx].stage_45_geom);
+                let len56 = route_total_length_m(&cfg.stage_456_lanes[idx].stage_56_geom);
+                let enc45 = StagingLaneRef::Stage45(idx).encode();
+                let enc56 = StagingLaneRef::Stage56(idx).encode();
+                let ed45 = route_edit.is_editing(a.id) && route_edit.traffic_lane_idx == Some(enc45);
+                let ed56 = route_edit.is_editing(a.id) && route_edit.traffic_lane_idx == Some(enc56);
+
+                egui::Frame::new()
+                    .fill(if ed45 || ed56 {
+                        egui::Color32::from_rgb(44, 20, 28)
+                    } else {
+                        egui::Color32::from_rgb(15, 23, 42)
+                    })
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        if ed45 || ed56 {
+                            egui::Color32::from_rgb(52, 211, 153)
+                        } else if !is_complete {
+                            egui::Color32::from_rgb(245, 158, 11)
+                        } else {
+                            egui::Color32::from_rgb(44, 62, 92)
+                        },
+                    ))
+                    .corner_radius(4.0)
+                    .inner_margin(egui::Margin::same(5))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(
+                                    editable,
+                                    egui::Checkbox::without_text(&mut cfg.stage_456_lanes[idx].enabled),
+                                )
+                                .changed()
+                            {
+                                cfg_changed = true;
+                            }
+                            let name_w = (ui.available_width() - 95.0).clamp(60.0, 140.0);
+                            if ui
+                                .add_enabled(
+                                    editable,
+                                    egui::TextEdit::singleline(&mut cfg.stage_456_lanes[idx].name)
+                                        .desired_width(name_w),
+                                )
+                                .changed()
+                            {
+                                cfg_changed = true;
+                            }
+                            ui.label(
+                                egui::RichText::new(if is_complete {
+                                    format!("4-5:{len45:.0}m | 5-6:{len56:.0}m")
+                                } else {
+                                    "Belum ada 5-6!".to_string()
+                                })
+                                .size(9.0)
+                                .color(if is_complete {
+                                    egui::Color32::from_rgb(110, 231, 183)
+                                } else {
+                                    egui::Color32::from_rgb(253, 230, 138)
+                                }),
+                            );
+                        });
+                        if editable {
+                            ui.add_space(3.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .small_button(if ed45 { "Selesai 4-5" } else { "Edit 4-5" })
+                                    .clicked()
+                                {
+                                    toggle_ed = Some(enc45);
+                                }
+                                if cfg.stage_456_lanes[idx].stage_56_geom.len() < 2 {
+                                    if ui
+                                        .small_button(
+                                            egui::RichText::new("+ Gambar 5-6")
+                                                .strong()
+                                                .color(egui::Color32::from_rgb(253, 224, 71)),
+                                        )
+                                        .clicked()
+                                    {
+                                        draw_56_for = Some(idx);
+                                    }
+                                } else if ui
+                                    .small_button(if ed56 { "Selesai 5-6" } else { "Edit 5-6" })
+                                    .clicked()
+                                {
+                                    toggle_ed = Some(enc56);
+                                }
+                                if ui.small_button("Balik 4-5").clicked() {
+                                    rev_part = Some((idx, false));
+                                }
+                                if cfg.stage_456_lanes[idx].stage_56_geom.len() >= 2
+                                    && ui.small_button("Balik 5-6").clicked()
+                                {
+                                    rev_part = Some((idx, true));
+                                }
+                                if ui
+                                    .small_button(
+                                        egui::RichText::new("Hapus")
+                                            .color(egui::Color32::from_rgb(248, 113, 113)),
+                                    )
+                                    .clicked()
+                                {
+                                    del_idx = Some(idx);
+                                }
+                            });
+                        }
+                    });
+                ui.add_space(3.0);
+            }
+
+            if let Some(enc) = toggle_ed {
+                if route_edit.is_editing(a.id) && route_edit.traffic_lane_idx == Some(enc) {
+                    route_edit.clear();
+                } else {
+                    state.traffic_scale_preview = None;
+                    route_edit.editing_anim_id = Some(a.id);
+                    route_edit.traffic_lane_idx = Some(enc);
+                    route_edit.selected_waypoint = None;
+                    route_edit.add_point_on_map_mode = false;
+                }
+            }
+            if let Some(idx) = draw_56_for
+                && let Some(cor) = cfg.stage_456_lanes.get(idx)
+            {
+                route_edit.clear();
+                state.traffic_scale_preview = None;
+                state.tool_mode = ToolMode::DrawTrafficStagingLane;
+                state.drawing_staging_target = Some((a.id, DrawingStagingKind::Stage56For(idx)));
+                state.draft_points_lnglat = cor
+                    .stage_45_geom
+                    .last()
+                    .map(|p| vec![[p[0], p[1]]])
+                    .unwrap_or_default();
+                state.status_banner = Some(format!(
+                    "Gambar Jalur 5-6 untuk '{}' menuju Titik 6 (Enter selesai).",
+                    cor.name
+                ));
+            }
+            if let Some((idx, is_56)) = rev_part
+                && let Some(cor) = cfg.stage_456_lanes.get_mut(idx)
+            {
+                if is_56 {
+                    cor.stage_56_geom.reverse();
+                } else {
+                    cor.stage_45_geom.reverse();
+                }
+                cfg_changed = true;
+            }
+            if let Some(idx) = del_idx
+                && idx < cfg.stage_456_lanes.len()
+            {
+                cfg.stage_456_lanes.remove(idx);
+                route_edit.clear();
+                cfg_changed = true;
+            }
+        },
+    );
+
+    // 5. Stage 6-7 (Purple — Final Exit Bottleneck -> Point 7)
+    draw_staging_single_lane_card(
+        ui,
+        state,
+        route_edit,
+        a.id,
+        editable,
+        &mut cfg_changed,
+        "Tahap 6-7: Jalur Akhir -> Titik 7 (Ungu)",
+        "Cukup 1 garis saja: mulai dari pertigaan 5-6 paling atas/jauh, menyusuri jalan kolektor melewati pertigaan 5-6 lain, sampai Titik 7 (kendaraan berhenti lalu hilang per gelombang).",
+        "+ Gambar Jalur 6-7",
+        egui::Color32::from_rgb(147, 51, 234),
+        &mut cfg.stage_67_lanes,
+        DrawingStagingKind::Stage67,
+        |i| StagingLaneRef::Stage67(i).encode(),
+        "Antrean Berantai: Gambar Jalur 6-7 dari Titik 6 ke Titik 7 (min 2 titik), lalu tekan Enter.",
+    );
+
+    // 6. Vehicle Pool (reuses existing scale-calibrated pool card!)
+    let preview_geom = cfg.first_valid_geom();
+    if draw_traffic_queue_vehicle_pool_card(
+        ui,
+        state,
+        tcam,
+        playback,
+        route_edit,
+        a.id,
+        &mut cfg.vehicle_pool,
+        preview_geom.as_deref(),
+        editable,
+    ) {
+        cfg_changed = true;
+    }
+
+    // 7. Full Simulation Parameters (Gate 7 Cycle, Round-Robin, Speeds, Optional Caps)
+    inspector_card(ui, "Pengaturan Siklus, Round-Robin & Arus", true, |ui| {
+        ui.add_enabled_ui(editable, |ui| {
+            ui.label(
+                egui::RichText::new("Siklus Gate Titik 7 (Berhenti -> Hilang per Gelombang)")
+                    .size(10.5)
+                    .strong()
+                    .color(egui::Color32::from_rgb(216, 180, 254)),
+            );
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.label("Lama Berhenti (Titik 7):");
+                let prev = cfg.exit_pause_sec;
+                numeric_spinner(
+                    ui,
+                    ("tst_exit_pause", a.id),
+                    &mut cfg.exit_pause_sec,
+                    SpinnerConfig {
+                        min: 0.5,
+                        max: 180.0,
+                        step: 1.0,
+                        drag_speed: 0.25,
+                        decimals: 1,
+                        suffix: " dtk",
+                        wrap_around: false,
+                    },
+                );
+                if (cfg.exit_pause_sec - prev).abs() > 1e-6 {
+                    cfg_changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Jumlah Mobil Hilang / Gelombang:");
+                let mut v = cfg.exit_batch_count as f64;
+                numeric_spinner(
+                    ui,
+                    ("tst_exit_batch", a.id),
+                    &mut v,
+                    SpinnerConfig {
+                        min: 1.0,
+                        max: 200.0,
+                        step: 1.0,
+                        drag_speed: 0.3,
+                        decimals: 0,
+                        suffix: " unit",
+                        wrap_around: false,
+                    },
+                );
+                let new_v = v.round().clamp(1.0, 200.0) as u32;
+                if new_v != cfg.exit_batch_count {
+                    cfg.exit_batch_count = new_v;
+                    cfg_changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Jeda Per Mobil di Titik 7:");
+                let prev = cfg.exit_vehicle_dwell_sec;
+                numeric_spinner(
+                    ui,
+                    ("tst_exit_dwell", a.id),
+                    &mut cfg.exit_vehicle_dwell_sec,
+                    SpinnerConfig {
+                        min: 0.0,
+                        max: 15.0,
+                        step: 0.2,
+                        drag_speed: 0.08,
+                        decimals: 1,
+                        suffix: " dtk",
+                        wrap_around: false,
+                    },
+                );
+                if (cfg.exit_vehicle_dwell_sec - prev).abs() > 1e-6 {
+                    cfg_changed = true;
+                }
+            });
+
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("Giliran Round-Robin (Ingat Jalur Terakhir Saat Penuh)")
+                    .size(10.5)
+                    .strong()
+                    .color(egui::Color32::from_rgb(125, 211, 252)),
+            );
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.label("Batch Jalur 2-3 (D-G):");
+                let mut v = cfg.stage23_batch_size as f64;
+                numeric_spinner(
+                    ui,
+                    ("tst_rr23", a.id),
+                    &mut v,
+                    SpinnerConfig {
+                        min: 1.0,
+                        max: 30.0,
+                        step: 1.0,
+                        drag_speed: 0.2,
+                        decimals: 0,
+                        suffix: " unit",
+                        wrap_around: false,
+                    },
+                );
+                let new_v = v.round().clamp(1.0, 30.0) as u32;
+                if new_v != cfg.stage23_batch_size {
+                    cfg.stage23_batch_size = new_v;
+                    cfg_changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Batch Jalur 5-6 (A-C):");
+                let mut v = cfg.stage56_batch_size as f64;
+                numeric_spinner(
+                    ui,
+                    ("tst_rr56", a.id),
+                    &mut v,
+                    SpinnerConfig {
+                        min: 1.0,
+                        max: 30.0,
+                        step: 1.0,
+                        drag_speed: 0.2,
+                        decimals: 0,
+                        suffix: " unit",
+                        wrap_around: false,
+                    },
+                );
+                let new_v = v.round().clamp(1.0, 30.0) as u32;
+                if new_v != cfg.stage56_batch_size {
+                    cfg.stage56_batch_size = new_v;
+                    cfg_changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Jeda Pindah Giliran:");
+                let prev = cfg.round_robin_switch_pause_sec;
+                numeric_spinner(
+                    ui,
+                    ("tst_rr_pause", a.id),
+                    &mut cfg.round_robin_switch_pause_sec,
+                    SpinnerConfig {
+                        min: 0.0,
+                        max: 5.0,
+                        step: 0.1,
+                        drag_speed: 0.05,
+                        decimals: 2,
+                        suffix: " dtk",
+                        wrap_around: false,
+                    },
+                );
+                if (cfg.round_robin_switch_pause_sec - prev).abs() > 1e-6 {
+                    cfg_changed = true;
+                }
+            });
+
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("Kecepatan, Jarak Aman & Spawn Titik 1")
+                    .size(10.5)
+                    .strong()
+                    .color(egui::Color32::from_rgb(110, 231, 183)),
+            );
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.label("Kecepatan Jalur:");
+                let prev = cfg.cruise_speed_mps;
+                numeric_spinner(
+                    ui,
+                    ("tst_spd", a.id),
+                    &mut cfg.cruise_speed_mps,
+                    SpinnerConfig {
+                        min: 1.5,
+                        max: 45.0,
+                        step: 0.5,
+                        drag_speed: 0.2,
+                        decimals: 1,
+                        suffix: " m/s",
+                        wrap_around: false,
+                    },
+                );
+                if (cfg.cruise_speed_mps - prev).abs() > 1e-6 {
+                    cfg_changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Kecepatan Lewatan 3-4:");
+                let prev = cfg.crossing_speed_mps;
+                numeric_spinner(
+                    ui,
+                    ("tst_xspd", a.id),
+                    &mut cfg.crossing_speed_mps,
+                    SpinnerConfig {
+                        min: 1.5,
+                        max: 40.0,
+                        step: 0.5,
+                        drag_speed: 0.2,
+                        decimals: 1,
+                        suffix: " m/s",
+                        wrap_around: false,
+                    },
+                );
+                if (cfg.crossing_speed_mps - prev).abs() > 1e-6 {
+                    cfg_changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Jarak Aman Antar Mobil:");
+                let prev = cfg.min_safe_gap_m;
+                numeric_spinner(
+                    ui,
+                    ("tst_gap", a.id),
+                    &mut cfg.min_safe_gap_m,
+                    SpinnerConfig {
+                        min: 0.8,
+                        max: 25.0,
+                        step: 0.2,
+                        drag_speed: 0.1,
+                        decimals: 1,
+                        suffix: " m",
+                        wrap_around: false,
+                    },
+                );
+                if (cfg.min_safe_gap_m - prev).abs() > 1e-6 {
+                    cfg_changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Interval Spawn Titik 1:");
+                let prev = cfg.spawn_interval_sec;
+                numeric_spinner(
+                    ui,
+                    ("tst_spw", a.id),
+                    &mut cfg.spawn_interval_sec,
+                    SpinnerConfig {
+                        min: 0.25,
+                        max: 25.0,
+                        step: 0.2,
+                        drag_speed: 0.1,
+                        decimals: 2,
+                        suffix: " dtk",
+                        wrap_around: false,
+                    },
+                );
+                if (cfg.spawn_interval_sec - prev).abs() > 1e-6 {
+                    cfg_changed = true;
+                }
+            });
+
+            ui.add_space(6.0);
+            egui::CollapsingHeader::new("Batas Maks Mobil / Jalur (0 = Otomatis Panjang Jalur)")
+                .id_salt(("tst_caps", a.id))
+                .default_open(false)
+                .show(ui, |ui| {
+                    let mut cap_row = |label: &str, salt: &str, val: &mut u32| {
+                        ui.horizontal(|ui| {
+                            ui.label(label);
+                            let mut f = *val as f64;
+                            numeric_spinner(
+                                ui,
+                                (salt, a.id),
+                                &mut f,
+                                SpinnerConfig {
+                                    min: 0.0,
+                                    max: 80.0,
+                                    step: 1.0,
+                                    drag_speed: 0.25,
+                                    decimals: 0,
+                                    suffix: if *val == 0 { " (Auto)" } else { " unit" },
+                                    wrap_around: false,
+                                },
+                            );
+                            let nv = f.round().clamp(0.0, 80.0) as u32;
+                            if nv != *val {
+                                *val = nv;
+                                cfg_changed = true;
+                            }
+                        });
+                    };
+                    cap_row("Maks Jalur 1-2:", "tst_cap12", &mut cfg.max_vehicles_per_12_lane);
+                    cap_row("Maks Jalur 2-3:", "tst_cap23", &mut cfg.max_vehicles_per_23_lane);
+                    cap_row("Maks Jalur 4-5:", "tst_cap45", &mut cfg.max_vehicles_per_45_lane);
+                    cap_row("Maks Jalur 5-6:", "tst_cap56", &mut cfg.max_vehicles_per_56_lane);
+                    cap_row("Maks Jalur 6-7:", "tst_cap67", &mut cfg.max_vehicles_per_67_lane);
+                });
+
+            ui.add_space(4.0);
+            if ui
+                .checkbox(
+                    &mut cfg.prefill_initial,
+                    "Isi antrean awal saat Play (Pre-fill Macet)",
+                )
+                .changed()
+            {
+                cfg_changed = true;
+            }
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("Seed Sync: #{}", cfg.seed % 100_000))
+                        .size(10.0)
+                        .color(egui::Color32::from_rgb(148, 163, 184)),
+                );
+                if ui.small_button("Acak Pola").clicked() {
+                    cfg.seed = cfg
+                        .seed
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    cfg_changed = true;
+                }
+            });
+        });
+    });
+
+    if cfg_changed {
+        write_traffic_staging_config(a, &cfg);
     }
 }
 

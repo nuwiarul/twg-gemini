@@ -10,7 +10,7 @@ use crate::{
         tactical_arrow::TacticalArrowVisualPool, terrain::TerrainPreset,
         terrain_sculpt::TerrainSculptState,
     },
-    state::{AnimRunStatus, AppState, PlaybackState, ToolMode},
+    state::{AnimRunStatus, AppState, DrawingStagingKind, PlaybackState, ToolMode},
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -504,6 +504,18 @@ pub fn draw_projected_labels(
                     Some((_, Some((_, 2)))) => "Jalur Alternatif / Pengalihan",
                     Some((_, None)) => "Jalur Pendekat Baru (Pengalihan Arus)",
                     _ => "Jalur Pendekat (Pengalihan Arus)",
+                },
+                state.draft_points_lnglat.len()
+            ),
+            ToolMode::DrawTrafficStagingLane => format!(
+                "Gambar {} ({} titik) — Min 2 titik, Enter selesai, Backspace undo, Esc batal",
+                match state.drawing_staging_target {
+                    Some((_, DrawingStagingKind::Stage12)) => "Jalur 1-2 Pendekat (Antrean Berantai)",
+                    Some((_, DrawingStagingKind::Stage23)) => "Jalur 2-3 Antre D-G (Antrean Berantai)",
+                    Some((_, DrawingStagingKind::Stage45New)) => "Jalur 4-5 Antre Tahap 2 (lalu otomatis 5-6)",
+                    Some((_, DrawingStagingKind::Stage56For(_))) => "Jalur 5-6 Merge A-C (menuju Titik 6)",
+                    Some((_, DrawingStagingKind::Stage67)) => "Jalur 6-7 Jalur Akhir (menuju Titik 7)",
+                    None => "Jalur 1-2 Pendekat Baru (Antrean Berantai)",
                 },
                 state.draft_points_lnglat.len()
             ),

@@ -434,6 +434,7 @@ pub fn draw_top_bar(
                         | ToolMode::DrawTrafficLane
                         | ToolMode::DrawTrafficQueueLane
                         | ToolMode::DrawTrafficDiversionLane
+                        | ToolMode::DrawTrafficStagingLane
                 ) && !state.draft_points_lnglat.is_empty()
                 {
                     let finish_btn = egui::Button::new(
@@ -453,6 +454,7 @@ pub fn draw_top_bar(
                         state.drawing_traffic_queue_is_gridlock = false;
                         state.drawing_traffic_queue_is_manual = false;
                         state.drawing_diversion_target = None;
+                        state.drawing_staging_target = None;
                         state.tool_mode = ToolMode::Select;
                     }
                 }

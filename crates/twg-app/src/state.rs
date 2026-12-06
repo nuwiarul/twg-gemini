@@ -1118,6 +1118,20 @@ impl AssetFormState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawingStagingKind {
+    /// Add a new Stage 1-2 feeder lane (Pendekat)
+    Stage12,
+    /// Add a new Stage 2-3 buffer lane (D, E, F, G)
+    Stage23,
+    /// Add a new Stage 4-5 & 5-6 paired corridor (draws 4-5 first, then continues into 5-6)
+    Stage45New,
+    /// Draw/replace Stage 5-6 for an existing paired corridor index
+    Stage56For(usize),
+    /// Add a new Stage 6-7 exit lane (Jalur Akhir -> Titik 7)
+    Stage67,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ToolMode {
     #[default]
@@ -1135,6 +1149,7 @@ pub enum ToolMode {
     DrawTrafficLane,
     DrawTrafficQueueLane,
     DrawTrafficDiversionLane,
+    DrawTrafficStagingLane,
     PlaceTrafficLight,
     PlaceBillboard,
     DrawWaterPolygon,
@@ -1177,6 +1192,7 @@ impl ToolMode {
             Self::DrawTrafficLane => "Draw Traffic",
             Self::DrawTrafficQueueLane => "Draw Urai Simpang",
             Self::DrawTrafficDiversionLane => "Draw Alih Arus",
+            Self::DrawTrafficStagingLane => "Draw Antrean Berantai",
             Self::PlaceTrafficLight => "Pasang Lampu Merah",
             Self::PlaceBillboard => "Pasang Billboard",
             Self::DrawWaterPolygon => "Gambar Area Air",
@@ -1832,6 +1848,8 @@ impl PlaybackState {
                 twg_shared::traffic_queue::parse_traffic_queue_config(a).has_playable_setup()
             } else if twg_shared::traffic_diversion::is_traffic_diversion_anim(a) {
                 twg_shared::traffic_diversion::parse_traffic_diversion_config(a).has_playable_setup()
+            } else if twg_shared::traffic_staging::is_traffic_staging_anim(a) {
+                twg_shared::traffic_staging::parse_traffic_staging_config(a).has_playable_setup()
             } else if twg_shared::shoot_anim::is_shoot_anim(a)
                 || twg_shared::pointer_anim::is_pointer_arrow_anim(a)
             {
@@ -2104,11 +2122,19 @@ pub struct AppState {
     /// - `Some((anim_id, Some((cor_idx, 2))))`: draw/replace `divert_geom` of `corridors[cor_idx]`
     pub drawing_diversion_target: Option<(Uuid, Option<(usize, u8)>)>,
     pub new_traffic_diversion_name: String,
+    /// Target for `ToolMode::DrawTrafficStagingLane`:
+    /// - `None`: create a new `Antrean Berantai` animation (drawing first Stage 1-2 feeder lane)
+    /// - `Some((anim_id, kind))`: append/replace a lane in the specified stage of `anim_id`
+    pub drawing_staging_target: Option<(Uuid, DrawingStagingKind)>,
+    pub new_traffic_staging_name: String,
     /// Live runtime status snapshots for active `traffic_queue` / `traffic_gridlock` / `traffic_manual` animations.
     pub traffic_queue_live_status: HashMap<Uuid, twg_shared::traffic_queue::TrafficQueueLiveStatus>,
     /// Live runtime status snapshots for active `traffic_diversion` animations.
     pub traffic_diversion_live_status:
         HashMap<Uuid, twg_shared::traffic_diversion::TrafficDiversionLiveStatus>,
+    /// Live runtime status snapshots for active `traffic_staging` animations.
+    pub traffic_staging_live_status:
+        HashMap<Uuid, twg_shared::traffic_staging::TrafficStagingLiveStatus>,
     pub traffic_pool_search: String,
     pub traffic_pool_category_filter: Option<String>,
     pub traffic_reverse_offset_m: f64,
@@ -2493,8 +2519,11 @@ impl AppState {
             new_traffic_manual_name: "Simpang Manual 1".to_string(),
             drawing_diversion_target: None,
             new_traffic_diversion_name: "Pengalihan Arus 1".to_string(),
+            drawing_staging_target: None,
+            new_traffic_staging_name: "Antrean Berantai 1".to_string(),
             traffic_queue_live_status: HashMap::new(),
             traffic_diversion_live_status: HashMap::new(),
+            traffic_staging_live_status: HashMap::new(),
             audio_asset_search: String::new(),
             audio_status: HashMap::new(),
             scenario_audio_enabled: crate::settings::load_audio_output(),
@@ -2769,6 +2798,8 @@ impl AppState {
                         "Antrean & Urai Simpang"
                     } else if twg_shared::traffic_diversion::is_traffic_diversion_anim(a) {
                         "Pengalihan Arus"
+                    } else if twg_shared::traffic_staging::is_traffic_staging_anim(a) {
+                        "Antrean Berantai"
                     } else if twg_shared::particle_anim::is_particle_anim(a) {
                         "Particle Animation"
                     } else if twg_shared::pointer_anim::is_pointer_arrow_anim(a) {

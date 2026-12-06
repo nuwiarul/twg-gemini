@@ -18,6 +18,10 @@ use twg_shared::{
     traffic_queue::{
         is_traffic_queue_anim, parse_traffic_queue_config, write_traffic_queue_config,
     },
+    traffic_staging::{
+        StagingLaneRef, is_traffic_staging_anim, parse_traffic_staging_config,
+        write_traffic_staging_config,
+    },
 };
 use uuid::Uuid;
 
@@ -141,6 +145,35 @@ pub fn editable_anim_geom(anim: &Anim, traffic_lane_idx: Option<usize>) -> Vec<[
                 _ => c.divert_geom.clone(),
             })
             .unwrap_or_default()
+    } else if is_traffic_staging_anim(anim) {
+        let cfg = parse_traffic_staging_config(anim);
+        match StagingLaneRef::decode(traffic_lane_idx.unwrap_or(0)) {
+            StagingLaneRef::Stage12(i) => cfg
+                .stage_12_lanes
+                .get(i)
+                .map(|l| l.geom.clone())
+                .unwrap_or_default(),
+            StagingLaneRef::Stage23(i) => cfg
+                .stage_23_lanes
+                .get(i)
+                .map(|l| l.geom.clone())
+                .unwrap_or_default(),
+            StagingLaneRef::Stage45(i) => cfg
+                .stage_456_lanes
+                .get(i)
+                .map(|l| l.stage_45_geom.clone())
+                .unwrap_or_default(),
+            StagingLaneRef::Stage56(i) => cfg
+                .stage_456_lanes
+                .get(i)
+                .map(|l| l.stage_56_geom.clone())
+                .unwrap_or_default(),
+            StagingLaneRef::Stage67(i) => cfg
+                .stage_67_lanes
+                .get(i)
+                .map(|l| l.geom.clone())
+                .unwrap_or_default(),
+        }
     } else {
         anim.geom.clone()
     }
@@ -184,6 +217,44 @@ pub fn write_editable_anim_geom(
                 _ => cor.divert_geom = geom,
             }
             write_traffic_diversion_config(anim, &cfg);
+        }
+    } else if is_traffic_staging_anim(anim) {
+        let mut cfg = parse_traffic_staging_config(anim);
+        let mut updated = false;
+        match StagingLaneRef::decode(traffic_lane_idx.unwrap_or(0)) {
+            StagingLaneRef::Stage12(i) => {
+                if let Some(l) = cfg.stage_12_lanes.get_mut(i) {
+                    l.geom = geom;
+                    updated = true;
+                }
+            }
+            StagingLaneRef::Stage23(i) => {
+                if let Some(l) = cfg.stage_23_lanes.get_mut(i) {
+                    l.geom = geom;
+                    updated = true;
+                }
+            }
+            StagingLaneRef::Stage45(i) => {
+                if let Some(l) = cfg.stage_456_lanes.get_mut(i) {
+                    l.stage_45_geom = geom;
+                    updated = true;
+                }
+            }
+            StagingLaneRef::Stage56(i) => {
+                if let Some(l) = cfg.stage_456_lanes.get_mut(i) {
+                    l.stage_56_geom = geom;
+                    updated = true;
+                }
+            }
+            StagingLaneRef::Stage67(i) => {
+                if let Some(l) = cfg.stage_67_lanes.get_mut(i) {
+                    l.geom = geom;
+                    updated = true;
+                }
+            }
+        }
+        if updated {
+            write_traffic_staging_config(anim, &cfg);
         }
     } else {
         anim.geom = geom;
@@ -282,6 +353,44 @@ pub fn hit_test_traffic_lane_index(
                     }
                 }
             }
+        }
+        return best.map(|(idx, _)| idx);
+    }
+    if is_traffic_staging_anim(anim) {
+        let cfg = parse_traffic_staging_config(anim);
+        let mut best: Option<(usize, f32)> = None;
+        let mut check_geom = |encoded: usize, geom: &[[f64; 3]]| {
+            if geom.len() < 2 {
+                return;
+            }
+            let projected: Vec<Option<Vec2>> = geom
+                .iter()
+                .map(|&pt| {
+                    let w = waypoint_world_pos(state, pt);
+                    camera.world_to_viewport(cam_gtf, w).ok()
+                })
+                .collect();
+            for pair in projected.windows(2) {
+                if let (Some(a), Some(b)) = (pair[0], pair[1]) {
+                    let d = point_to_segment_dist(cursor_px, a, b);
+                    if d <= 14.0 && best.is_none_or(|cur| d < cur.1) {
+                        best = Some((encoded, d));
+                    }
+                }
+            }
+        };
+        for (i, l) in cfg.stage_12_lanes.iter().enumerate() {
+            check_geom(StagingLaneRef::Stage12(i).encode(), &l.geom);
+        }
+        for (i, l) in cfg.stage_23_lanes.iter().enumerate() {
+            check_geom(StagingLaneRef::Stage23(i).encode(), &l.geom);
+        }
+        for (i, l) in cfg.stage_456_lanes.iter().enumerate() {
+            check_geom(StagingLaneRef::Stage45(i).encode(), &l.stage_45_geom);
+            check_geom(StagingLaneRef::Stage56(i).encode(), &l.stage_56_geom);
+        }
+        for (i, l) in cfg.stage_67_lanes.iter().enumerate() {
+            check_geom(StagingLaneRef::Stage67(i).encode(), &l.geom);
         }
         return best.map(|(idx, _)| idx);
     }
@@ -412,6 +521,27 @@ pub fn hit_test_any_route_line(
                             if d <= 10.5 && best.is_none_or(|cur| d < cur.1) {
                                 best = Some((anim.id, d));
                             }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if is_traffic_staging_anim(anim) {
+            let cfg = parse_traffic_staging_config(anim);
+            for geom in cfg.all_geoms() {
+                let projected: Vec<Option<Vec2>> = geom
+                    .iter()
+                    .map(|&pt| {
+                        let w = waypoint_world_pos(state, pt);
+                        camera.world_to_viewport(cam_gtf, w).ok()
+                    })
+                    .collect();
+                for pair in projected.windows(2) {
+                    if let (Some(a), Some(b)) = (pair[0], pair[1]) {
+                        let d = point_to_segment_dist(cursor_px, a, b);
+                        if d <= 10.5 && best.is_none_or(|cur| d < cur.1) {
+                            best = Some((anim.id, d));
                         }
                     }
                 }
@@ -793,6 +923,7 @@ pub fn draw_route_editor_overlay(
             | ToolMode::DrawTrafficLane
             | ToolMode::DrawTrafficQueueLane
             | ToolMode::DrawTrafficDiversionLane
+            | ToolMode::DrawTrafficStagingLane
     ) {
         draw_route_draft_overlay(&painter, clip_rect, state, camera, cam_gtf);
         return;

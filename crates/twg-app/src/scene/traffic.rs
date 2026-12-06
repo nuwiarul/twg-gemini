@@ -14,6 +14,9 @@ use twg_shared::{
     traffic_queue::{
         TrafficQueueSimEngine, is_traffic_queue_anim, parse_traffic_queue_config,
     },
+    traffic_staging::{
+        TrafficStagingSimEngine, is_traffic_staging_anim, parse_traffic_staging_config,
+    },
 };
 use uuid::Uuid;
 
@@ -123,7 +126,8 @@ pub fn resolve_traffic_scale_preview_poses(state: &AppState) -> Vec<TrafficScale
         a.id == preview.anim_id
             && (is_traffic_flow_or_signal(a)
                 || is_traffic_queue_anim(a)
-                || is_traffic_diversion_anim(a))
+                || is_traffic_diversion_anim(a)
+                || is_traffic_staging_anim(a))
     }) else {
         return Vec::new();
     };
@@ -132,7 +136,13 @@ pub fn resolve_traffic_scale_preview_poses(state: &AppState) -> Vec<TrafficScale
         Vec<twg_shared::traffic_anim::TrafficVehicleEntry>,
         f32,
         f32,
-    ) = if is_traffic_diversion_anim(anim) {
+    ) = if is_traffic_staging_anim(anim) {
+        let cfg = parse_traffic_staging_config(anim);
+        let Some(geom) = cfg.first_valid_geom() else {
+            return Vec::new();
+        };
+        (geom, cfg.vehicle_pool, 3.6_f32, 1.0_f32)
+    } else if is_traffic_diversion_anim(anim) {
         let cfg = parse_traffic_diversion_config(anim);
         let Some(cor) = cfg
             .corridors
@@ -432,8 +442,13 @@ struct ActiveTrafficDiversionSim {
     engine: TrafficDiversionSimEngine,
 }
 
+struct ActiveTrafficStagingSim {
+    config_sig: u64,
+    engine: TrafficStagingSimEngine,
+}
+
 /// Reusable Bevy entity & scene-handle pool for all active Traffic simulations
-/// (`traffic_flow`, `traffic_queue`, `traffic_gridlock`, `traffic_manual`, `traffic_diversion`).
+/// (`traffic_flow`, `traffic_queue`, `traffic_gridlock`, `traffic_manual`, `traffic_diversion`, `traffic_staging`).
 /// Vehicles recycle idle `Entity` slots (`Visibility::Hidden` <-> `Visible`) instead of
 /// spawning/despawning glTF hierarchies every cycle, keeping frame times smooth.
 #[derive(Resource, Default)]
@@ -441,6 +456,7 @@ pub struct TrafficVisualPool {
     sims: HashMap<Uuid, ActiveTrafficSim>,
     queue_sims: HashMap<Uuid, ActiveTrafficQueueSim>,
     diversion_sims: HashMap<Uuid, ActiveTrafficDiversionSim>,
+    staging_sims: HashMap<Uuid, ActiveTrafficStagingSim>,
     scene_handles: HashMap<String, Handle<WorldAsset>>,
     fallback_body_mesh: Option<Handle<Mesh>>,
     fallback_cabin_mesh: Option<Handle<Mesh>>,
@@ -839,9 +855,11 @@ pub fn traffic_visual_system(
         pool.sims.clear();
         pool.queue_sims.clear();
         pool.diversion_sims.clear();
+        pool.staging_sims.clear();
         pool.clear_all_traffic_lights(&mut commands);
         state.traffic_queue_live_status.clear();
         state.traffic_diversion_live_status.clear();
+        state.traffic_staging_live_status.clear();
         state.traffic_signal_live_status.clear();
         for slot in &mut pool.slots {
             slot.in_use_by = None;
@@ -866,8 +884,10 @@ pub fn traffic_visual_system(
         pool.sims.clear();
         pool.queue_sims.clear();
         pool.diversion_sims.clear();
+        pool.staging_sims.clear();
         state.traffic_queue_live_status.clear();
         state.traffic_diversion_live_status.clear();
+        state.traffic_staging_live_status.clear();
         state.traffic_signal_live_status.clear();
         for slot in &mut pool.slots {
             slot.in_use_by = None;
@@ -904,12 +924,17 @@ pub fn traffic_visual_system(
     let mut active_anim_ids: HashSet<Uuid> = HashSet::new();
     let mut active_queue_anim_ids: HashSet<Uuid> = HashSet::new();
     let mut active_diversion_anim_ids: HashSet<Uuid> = HashSet::new();
+    let mut active_staging_anim_ids: HashSet<Uuid> = HashSet::new();
     let mut completed_queue_anim_ids: Vec<Uuid> = Vec::new();
     let mut live_queue_statuses: HashMap<Uuid, twg_shared::traffic_queue::TrafficQueueLiveStatus> =
         HashMap::new();
     let mut live_diversion_statuses: HashMap<
         Uuid,
         twg_shared::traffic_diversion::TrafficDiversionLiveStatus,
+    > = HashMap::new();
+    let mut live_staging_statuses: HashMap<
+        Uuid,
+        twg_shared::traffic_staging::TrafficStagingLiveStatus,
     > = HashMap::new();
     let mut active_poses: Vec<(Uuid, TrafficVehiclePose)> = Vec::new();
 
@@ -937,7 +962,10 @@ pub fn traffic_visual_system(
         let is_signal = is_traffic_signal_anim(anim);
         let is_queue = is_traffic_queue_anim(anim);
         let is_diversion = is_traffic_diversion_anim(anim);
-        if (!is_flow && !is_queue && !is_diversion) || state.hidden_entity_ids.contains(&anim.id) {
+        let is_staging = is_traffic_staging_anim(anim);
+        if (!is_flow && !is_queue && !is_diversion && !is_staging)
+            || state.hidden_entity_ids.contains(&anim.id)
+        {
             continue;
         }
         if let Some(ref scope) = preview_scope
@@ -1042,6 +1070,31 @@ pub fn traffic_visual_system(
             for pose in sim.engine.active_poses() {
                 active_poses.push((anim.id, pose));
             }
+        } else if is_staging {
+            let cfg = parse_traffic_staging_config(anim);
+            if !cfg.has_playable_setup() {
+                continue;
+            }
+
+            active_staging_anim_ids.insert(anim.id);
+            let sig = cfg.config_signature(state.geo_anchor);
+            let sim = pool
+                .staging_sims
+                .entry(anim.id)
+                .or_insert_with(|| ActiveTrafficStagingSim {
+                    config_sig: sig,
+                    engine: TrafficStagingSimEngine::new(&cfg, state.geo_anchor),
+                });
+            if sim.config_sig != sig {
+                sim.config_sig = sig;
+                sim.engine = TrafficStagingSimEngine::new(&cfg, state.geo_anchor);
+            }
+
+            sim.engine.advance_to(track.distance_m);
+            live_staging_statuses.insert(anim.id, sim.engine.live_status());
+            for pose in sim.engine.active_poses() {
+                active_poses.push((anim.id, pose));
+            }
         }
     }
 
@@ -1061,6 +1114,7 @@ pub fn traffic_visual_system(
 
     state.traffic_queue_live_status = live_queue_statuses;
     state.traffic_diversion_live_status = live_diversion_statuses;
+    state.traffic_staging_live_status = live_staging_statuses;
     state.traffic_signal_live_status = live_signal_statuses.clone();
 
     sync_procedural_traffic_lights(
@@ -1080,6 +1134,8 @@ pub fn traffic_visual_system(
         .retain(|id, _| active_queue_anim_ids.contains(id));
     pool.diversion_sims
         .retain(|id, _| active_diversion_anim_ids.contains(id));
+    pool.staging_sims
+        .retain(|id, _| active_staging_anim_ids.contains(id));
 
     let wanted_keys: HashMap<(Uuid, u64), &str> = active_poses
         .iter()
