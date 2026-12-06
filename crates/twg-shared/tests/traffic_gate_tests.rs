@@ -285,3 +285,32 @@ fn free_flow_from_congested_merges_cleanly_at_exit_without_pileup() {
         eng.live_status().total_passed
     );
 }
+
+#[test]
+fn gate_stop_spawn_drains_to_zero_and_resume_spawns_again() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let cfg = sample_toll_config(anchor, GateTrafficCondition::Smooth);
+    let mut eng = TrafficGateSimEngine::new(&cfg, anchor);
+
+    let events = vec![
+        (2.0, GateLiveAction::SetSpawnPaused { paused: true }),
+        (2.0, GateLiveAction::SetFreeFlow { active: true }),
+        (35.0, GateLiveAction::SetSpawnPaused { paused: false }),
+    ];
+
+    eng.advance_to(30.0, &events);
+    let st_empty = eng.live_status();
+    assert!(st_empty.spawn_paused);
+    assert_eq!(
+        st_empty.total_vehicles, 0,
+        "All vehicles should drain to 0 when Stop Spawn + Free Flow is active"
+    );
+
+    eng.advance_to(45.0, &events);
+    let st_resumed = eng.live_status();
+    assert!(!st_resumed.spawn_paused);
+    assert!(
+        st_resumed.total_vehicles > 0,
+        "Vehicles should spawn again after Resume Spawn"
+    );
+}

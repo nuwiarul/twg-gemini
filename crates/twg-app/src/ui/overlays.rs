@@ -540,6 +540,7 @@ pub fn draw_projected_labels(
                     Some((_, DrawingBoardingKind::Entry)) => "Jalur Masuk Kapal / Gedung (Merah)",
                     Some((_, DrawingBoardingKind::VesselArrival)) => "Jalur Kapal Datang -> Dermaga (Cyan)",
                     Some((_, DrawingBoardingKind::VesselDeparture)) => "Jalur Kapal Pergi -> Laut (Kuning)",
+                    Some((_, DrawingBoardingKind::Unload)) => "Jalur Bongkar Kapal -> Keluar (Ungu)",
                     None => "Jalur Antrean 1 (Biru — Masuk Kapal / Gedung)",
                 },
                 state.draft_points_lnglat.len()

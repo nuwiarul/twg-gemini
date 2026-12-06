@@ -4,7 +4,7 @@ use twg_shared::{
     traffic_boarding::{
         BOARDING_VESSEL_ID_BASE, BoardingLane, BoardingLaneRef, BoardingLiveAction,
         BoardingTargetMode, BoardingVesselEntry, TrafficBoardingConfig, TrafficBoardingSimEngine,
-        VesselOrderMode, build_parallel_boarding_lane,
+        VesselActivityMode, VesselOrderMode, build_parallel_boarding_lane,
     },
 };
 
@@ -215,7 +215,145 @@ fn boarding_lane_ref_roundtrip() {
         BoardingLaneRef::Entry(1),
         BoardingLaneRef::VesselArrival,
         BoardingLaneRef::VesselDeparture,
+        BoardingLaneRef::Unload(2),
     ] {
         assert_eq!(BoardingLaneRef::decode(r.encode()), r);
     }
+}
+
+#[test]
+fn vessel_unload_then_load_finishes_unloading_before_boarding_starts() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let mut cfg = sample_vessel_config(anchor);
+    // Kapal A: Unload 5 cars first, then load 6 cars!
+    cfg.vessel_pool[0].activity_mode = VesselActivityMode::UnloadThenLoad;
+    cfg.vessel_pool[0].unload_count = 5;
+    cfg.vessel_pool[0].capacity = 6;
+    // Kapal B: LoadOnly (immediately loads 8 cars without unloading!)
+    cfg.vessel_pool[1].activity_mode = VesselActivityMode::LoadOnly;
+    cfg.vessel_pool[1].capacity = 8;
+    // Validation must require unload_lanes when any ship is UnloadThenLoad
+    assert!(!cfg.has_playable_setup());
+
+    // Add Purple unload lane from docked ship ramp out to exit endpoint
+    cfg.unload_lanes.push(BoardingLane::new(
+        "Bongkar 1",
+        vec![pt(anchor, 30.0, 12.0), pt(anchor, -15.0, 12.0)],
+    ));
+    cfg.unload_interval_sec = 0.8;
+    assert!(cfg.has_playable_setup());
+
+    let mut eng = TrafficBoardingSimEngine::new(&cfg, anchor);
+    let st0 = eng.live_status();
+    assert!(st0.is_unloading, "Docked UnloadThenLoad ship must start in Unloading phase");
+    assert!(!st0.boarding_open, "Boarding must stay closed while ship is unloading");
+
+    let mut saw_unloading = false;
+    let mut saw_ship_a_loading_after_unload = false;
+    let mut saw_ship_b_direct_load = false;
+
+    for step in 1..=800 {
+        let t = step as f64 * 0.1;
+        eng.advance_to(t, &[]);
+        let st = eng.live_status();
+
+        if st.is_unloading {
+            saw_unloading = true;
+            assert!(
+                !st.boarding_open,
+                "Waiting cars MUST NOT board while ship is unloading! t={t:.1}s"
+            );
+            assert_eq!(
+                st.vehicles_in_boarding_zone, 0,
+                "Green+Red must stay empty during unloading! t={t:.1}s"
+            );
+            if st.vessels_departed == 0 {
+                assert_eq!(
+                    st.total_boarded, 0,
+                    "No vehicle may board before Ship A #1 finishes unloading! t={t:.1}s"
+                );
+            }
+        }
+        if st.vessels_departed == 0
+            && st.active_vessel_name.as_deref() == Some("KMP Kapal A")
+            && st.boarding_open
+        {
+            assert_eq!(
+                st.total_unloaded, 5,
+                "All 5 unloaded vehicles must have finished exiting before Ship A starts loading!"
+            );
+            saw_ship_a_loading_after_unload = true;
+        }
+        if st.vessels_departed == 1
+            && st.active_vessel_name.as_deref() == Some("KMP Kapal B")
+            && st.boarding_open
+        {
+            // Kapal B is LoadOnly -> total_unloaded must still be 5 (no unloading for Ship B!)
+            assert_eq!(st.total_unloaded, 5);
+            saw_ship_b_direct_load = true;
+        }
+    }
+
+    assert!(saw_unloading, "Expected Ship A to perform unloading activity");
+    assert!(
+        saw_ship_a_loading_after_unload,
+        "Expected Ship A to switch to loading immediately after unloading completed"
+    );
+    assert!(
+        saw_ship_b_direct_load,
+        "Expected Ship B (LoadOnly) to dock and load directly without unloading"
+    );
+    assert!(eng.live_status().total_boarded >= 10);
+}
+
+#[test]
+fn stop_spawn_drains_land_queue_keeps_ship_unloading_and_cycling_then_resumes() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let mut cfg = sample_vessel_config(anchor);
+    cfg.prefill_waiting_queue = false;
+    // Ship A: UnloadThenLoad (unload 3, load 10); Ship B: LoadOnly (load 10)
+    cfg.vessel_pool[0].activity_mode = VesselActivityMode::UnloadThenLoad;
+    cfg.vessel_pool[0].unload_count = 3;
+    cfg.vessel_pool[0].capacity = 10;
+    cfg.vessel_pool[1].activity_mode = VesselActivityMode::LoadOnly;
+    cfg.vessel_pool[1].capacity = 10;
+    cfg.unload_lanes.push(BoardingLane::new(
+        "Bongkar 1",
+        vec![pt(anchor, 30.0, 12.0), pt(anchor, 5.0, 12.0)],
+    ));
+    cfg.unload_interval_sec = 0.6;
+    cfg.vessel_speed_mps = 12.0;
+
+    let mut eng = TrafficBoardingSimEngine::new(&cfg, anchor);
+    // Stop spawn right at t=0.5s (almost empty land queue) -> ships MUST still unload & cycle come-and-go!
+    // Then resume spawn at t=45.0s -> land vehicles spawn and board again!
+    let events = vec![
+        (0.5, BoardingLiveAction::SetSpawnPaused { paused: true }),
+        (45.0, BoardingLiveAction::SetSpawnPaused { paused: false }),
+    ];
+
+    eng.advance_to(40.0, &events);
+    let st_paused = eng.live_status();
+    assert!(st_paused.spawn_paused);
+    assert_eq!(
+        st_paused.vehicles_waiting, 0,
+        "Land queue should drain completely to 0 while Stop Spawn is active"
+    );
+    assert!(
+        st_paused.total_unloaded >= 3,
+        "UnloadThenLoad vessel must still unload even when Stop Spawn is active!"
+    );
+    assert!(
+        st_paused.vessels_departed >= 1,
+        "Vessels must keep departing & arriving when land queue is empty during Stop Spawn!"
+    );
+
+    // Resume spawn at t=45s and advance to t=60s -> vehicles appear again!
+    eng.advance_to(60.0, &events);
+    let st_resumed = eng.live_status();
+    assert!(!st_resumed.spawn_paused);
+    assert!(
+        st_resumed.vehicles_waiting + st_resumed.vehicles_in_boarding_zone > 0,
+        "Vehicles should resume spawning after Resume Spawn is clicked"
+    );
 }

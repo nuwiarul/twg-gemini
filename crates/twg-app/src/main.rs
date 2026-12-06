@@ -2354,6 +2354,24 @@ fn process_net_events_system(
                             playback.push_diversion_toggle(aid, is_div, trig);
                         }
                     }
+                    "traffic_staging_action" => {
+                        if let Some(aid) = msg
+                            .payload
+                            .get("anim_id")
+                            .and_then(|v| v.as_str())
+                            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                            && let Some(act_val) = msg.payload.get("staging_action")
+                            && let Ok(act) = serde_json::from_value::<
+                                twg_shared::traffic_staging::StagingLiveAction,
+                            >(act_val.clone())
+                        {
+                            let trig = msg
+                                .payload
+                                .get("trigger_elapsed_sec")
+                                .and_then(|v| v.as_f64());
+                            playback.push_staging_action(aid, act, trig);
+                        }
+                    }
                     "traffic_gate_action" => {
                         if let Some(aid) = msg
                             .payload

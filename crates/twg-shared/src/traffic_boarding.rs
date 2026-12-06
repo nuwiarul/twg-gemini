@@ -91,14 +91,40 @@ impl VesselOrderMode {
     }
 }
 
+/// Per-vessel port activity upon docking at the berth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VesselActivityMode {
+    /// Immediately load queued vehicles upon docking.
+    #[default]
+    LoadOnly,
+    /// Unload vehicles from the ship along `unload_lanes` first; once finished, load queued vehicles.
+    UnloadThenLoad,
+}
+
+impl VesselActivityMode {
+    pub const ALL: &'static [Self] = &[Self::LoadOnly, Self::UnloadThenLoad];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LoadOnly => "Langsung Muat",
+            Self::UnloadThenLoad => "Bongkar -> Muat",
+        }
+    }
+}
+
 /// Deterministic live operator commands for `traffic_boarding` (synced via WS to Layar Besar).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum BoardingLiveAction {
+    /// Immediately finish unloading the docked ship so remaining unloaded cars clear and boarding starts.
+    FinishUnloadEarly,
     /// Immediately stop boarding the currently docked ship so Green+Red drain and it departs early.
     ForceDepartVessel,
     /// Immediately release a random batch of slots in Building mode so waiting cars resume entering.
     ReleaseBuildingRandom,
+    /// Pause or resume spawning new vehicles at Pink Spawn lanes (ship unloading continues normally).
+    SetSpawnPaused { paused: bool },
 }
 
 // ---------------------------------------------------------------------------
@@ -112,6 +138,7 @@ const TAG_WAITING: usize = 0x0010_0000;
 const TAG_ENTRY: usize = 0x0020_0000;
 const TAG_VESSEL_ARRIVAL: usize = 0x0030_0000;
 const TAG_VESSEL_DEPARTURE: usize = 0x0040_0000;
+const TAG_UNLOAD: usize = 0x0050_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoardingLaneRef {
@@ -120,6 +147,7 @@ pub enum BoardingLaneRef {
     Entry(usize),
     VesselArrival,
     VesselDeparture,
+    Unload(usize),
 }
 
 impl BoardingLaneRef {
@@ -130,6 +158,7 @@ impl BoardingLaneRef {
             Self::Entry(i) => TAG_ENTRY | (i & IDX_MASK),
             Self::VesselArrival => TAG_VESSEL_ARRIVAL,
             Self::VesselDeparture => TAG_VESSEL_DEPARTURE,
+            Self::Unload(i) => TAG_UNLOAD | (i & IDX_MASK),
         }
     }
 
@@ -140,6 +169,7 @@ impl BoardingLaneRef {
             TAG_ENTRY => Self::Entry(idx),
             TAG_VESSEL_ARRIVAL => Self::VesselArrival,
             TAG_VESSEL_DEPARTURE => Self::VesselDeparture,
+            TAG_UNLOAD => Self::Unload(idx),
             _ => Self::Spawn(idx),
         }
     }
@@ -157,6 +187,12 @@ fn default_vessel_scale() -> f64 {
 }
 fn default_vessel_capacity() -> u32 {
     30
+}
+fn default_vessel_unload_count() -> u32 {
+    15
+}
+fn default_unload_interval() -> f64 {
+    1.0
 }
 fn default_weight() -> f32 {
     1.0
@@ -298,7 +334,7 @@ pub fn build_parallel_boarding_lane(
     Some(BoardingLane::new(new_name, out_geom))
 }
 
-/// One 3D ship entry in `vessel_pool`, each with its own vehicle capacity!
+/// One 3D ship entry in `vessel_pool`, each with its own vehicle capacity & activity mode!
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoardingVesselEntry {
     pub id: Uuid,
@@ -312,6 +348,10 @@ pub struct BoardingVesselEntry {
     pub y_offset_m: f64,
     #[serde(default = "default_vessel_capacity")]
     pub capacity: u32,
+    #[serde(default)]
+    pub activity_mode: VesselActivityMode,
+    #[serde(default = "default_vessel_unload_count")]
+    pub unload_count: u32,
     #[serde(default = "default_weight")]
     pub weight: f32,
 }
@@ -326,6 +366,8 @@ impl BoardingVesselEntry {
             rot_y_offset_deg: 0.0,
             y_offset_m: 0.0,
             capacity: capacity.clamp(1, 500),
+            activity_mode: VesselActivityMode::LoadOnly,
+            unload_count: default_vessel_unload_count(),
             weight: 1.0,
         }
     }
@@ -359,6 +401,8 @@ impl BoardingVesselEntry {
                 0.0
             },
             capacity: self.capacity.clamp(1, 500),
+            activity_mode: self.activity_mode,
+            unload_count: self.unload_count.clamp(1, 500),
             weight: if self.weight.is_finite() {
                 self.weight.clamp(0.05, 100.0)
             } else {
@@ -384,6 +428,9 @@ pub struct TrafficBoardingConfig {
     /// Red — Final ramp / entry lanes into vessel or building (1 or more, shares 1 total capacity).
     #[serde(default)]
     pub entry_lanes: Vec<BoardingLane>,
+    /// Purple — Ship Unloading / Exit lanes (from docked vessel berth to designated exit end).
+    #[serde(default)]
+    pub unload_lanes: Vec<BoardingLane>,
 
     /// Cyan — Ship Arrival sea path (start in sea -> end = docking berth).
     #[serde(default)]
@@ -408,6 +455,8 @@ pub struct TrafficBoardingConfig {
     pub vessel_ramp_delay_sec: f64,
     #[serde(default = "default_vessel_next_delay")]
     pub vessel_next_arrival_delay_sec: f64,
+    #[serde(default = "default_unload_interval")]
+    pub unload_interval_sec: f64,
     #[serde(default = "default_true")]
     pub vessel_start_docked: bool,
 
@@ -449,6 +498,7 @@ impl Default for TrafficBoardingConfig {
             spawn_lanes: Vec::new(),
             waiting_lanes: Vec::new(),
             entry_lanes: Vec::new(),
+            unload_lanes: Vec::new(),
             vessel_arrival_geom: Vec::new(),
             vessel_departure_geom: Vec::new(),
             vehicle_pool: Vec::new(),
@@ -457,6 +507,7 @@ impl Default for TrafficBoardingConfig {
             vessel_speed_mps: default_vessel_speed(),
             vessel_ramp_delay_sec: default_vessel_ramp_delay(),
             vessel_next_arrival_delay_sec: default_vessel_next_delay(),
+            unload_interval_sec: default_unload_interval(),
             vessel_start_docked: true,
             building_capacity: default_building_capacity(),
             building_initial_occupancy: 0,
@@ -512,6 +563,12 @@ impl TrafficBoardingConfig {
                 .enumerate()
                 .map(|(i, l)| l.sanitized(format!("Masuk {}", i + 1)))
                 .collect(),
+            unload_lanes: self
+                .unload_lanes
+                .iter()
+                .enumerate()
+                .map(|(i, l)| l.sanitized(format!("Bongkar {}", i + 1)))
+                .collect(),
             vessel_arrival_geom: self.vessel_arrival_geom.clone(),
             vessel_departure_geom: self.vessel_departure_geom.clone(),
             vehicle_pool: self
@@ -542,6 +599,11 @@ impl TrafficBoardingConfig {
                 self.vessel_next_arrival_delay_sec.clamp(0.0, 60.0)
             } else {
                 default_vessel_next_delay()
+            },
+            unload_interval_sec: if self.unload_interval_sec.is_finite() {
+                self.unload_interval_sec.clamp(0.25, 20.0)
+            } else {
+                default_unload_interval()
             },
             vessel_start_docked: self.vessel_start_docked,
             building_capacity: b_cap,
@@ -604,6 +666,13 @@ impl TrafficBoardingConfig {
             if self.vessel_pool.is_empty() {
                 out.push("Pool Model Kapal".into());
             }
+            let needs_unload = self
+                .vessel_pool
+                .iter()
+                .any(|v| v.activity_mode == VesselActivityMode::UnloadThenLoad);
+            if needs_unload && !self.unload_lanes.iter().any(|l| l.enabled && l.is_valid()) {
+                out.push("Jalur Bongkar Kapal (Ungu)".into());
+            }
         }
         out
     }
@@ -647,6 +716,11 @@ impl TrafficBoardingConfig {
                 out.push(l.geom.as_slice());
             }
         }
+        for l in &self.unload_lanes {
+            if l.geom.len() >= 2 {
+                out.push(l.geom.as_slice());
+            }
+        }
         if self.vessel_arrival_geom.len() >= 2 {
             out.push(self.vessel_arrival_geom.as_slice());
         }
@@ -665,6 +739,7 @@ impl TrafficBoardingConfig {
         self.vessel_speed_mps.to_bits().hash(&mut h);
         self.vessel_ramp_delay_sec.to_bits().hash(&mut h);
         self.vessel_next_arrival_delay_sec.to_bits().hash(&mut h);
+        self.unload_interval_sec.to_bits().hash(&mut h);
         self.vessel_start_docked.hash(&mut h);
         self.building_capacity.hash(&mut h);
         self.building_initial_occupancy.hash(&mut h);
@@ -680,7 +755,12 @@ impl TrafficBoardingConfig {
         self.prefill_waiting_queue.hash(&mut h);
         self.seed.hash(&mut h);
 
-        for list in [&self.spawn_lanes, &self.waiting_lanes, &self.entry_lanes] {
+        for list in [
+            &self.spawn_lanes,
+            &self.waiting_lanes,
+            &self.entry_lanes,
+            &self.unload_lanes,
+        ] {
             list.len().hash(&mut h);
             for l in list {
                 l.id.hash(&mut h);
@@ -717,6 +797,8 @@ impl TrafficBoardingConfig {
             s.rot_y_offset_deg.to_bits().hash(&mut h);
             s.y_offset_m.to_bits().hash(&mut h);
             s.capacity.hash(&mut h);
+            (s.activity_mode as u8).hash(&mut h);
+            s.unload_count.hash(&mut h);
             s.weight.to_bits().hash(&mut h);
         }
         h.finish()
@@ -771,11 +853,14 @@ pub struct TrafficBoardingLiveStatus {
     pub current_reserved: u32,
     pub current_capacity: u32,
     pub boarding_open: bool,
+    pub is_unloading: bool,
     pub vehicles_in_boarding_zone: usize,
     pub vehicles_waiting: usize,
     pub total_boarded: u64,
+    pub total_unloaded: u64,
     pub vessels_departed: u64,
     pub spawn_blocked_backpressure: bool,
+    pub spawn_paused: bool,
     pub active_rr_lane_idx: usize,
     pub pause_remaining_sec: f32,
 }
@@ -1057,6 +1142,7 @@ enum BoardingVehicleStage {
     Waiting { lane_idx: usize },
     BridgeWaitingToEntry { wait_idx: usize, entry_idx: usize },
     Entry { lane_idx: usize },
+    Unload { lane_idx: usize },
 }
 
 #[derive(Debug, Clone)]
@@ -1073,6 +1159,7 @@ struct BoardingVehicle {
 enum VesselPhase {
     Arriving,
     OpeningRamp { remaining_sec: f64 },
+    Unloading,
     Boarding,
     ClosingRamp { remaining_sec: f64 },
     Departing,
@@ -1083,6 +1170,11 @@ struct ActiveVessel {
     id: u64,
     pool_idx: usize,
     capacity: u32,
+    activity_mode: VesselActivityMode,
+    unload_count: u32,
+    unloaded_spawned: u32,
+    unloaded_exited: u32,
+    forced_finish_unload: bool,
     phase: VesselPhase,
     s: f64,
     speed: f64,
@@ -1090,6 +1182,7 @@ struct ActiveVessel {
     reserved: u32,
     forced_depart: bool,
     depart_elapsed_sec: f64,
+    empty_berth_idle_sec: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1105,6 +1198,7 @@ pub struct TrafficBoardingSimEngine {
     spawn_lanes: Vec<CompiledLane>,
     waiting_lanes: Vec<CompiledLane>,
     entry_lanes: Vec<CompiledLane>,
+    unload_lanes: Vec<CompiledLane>,
     /// `spawn_idx * waiting_lanes.len() + wait_idx`
     bridges_spawn_wait: Vec<Option<CompiledPoly>>,
     /// `wait_idx * entry_lanes.len() + entry_idx`
@@ -1123,15 +1217,18 @@ pub struct TrafficBoardingSimEngine {
     building_occupancy: u32,
     building_reserved: u32,
 
-    // Stateful Round-Robin (`Blue -> Green/Red`)
+    // Stateful Round-Robin (`Blue -> Green/Red`) & Unload lane cursor
     rr_lane_idx: usize,
     rr_sent_in_batch: u32,
     entry_rr_cursor: usize,
+    unload_rr_cursor: usize,
 
     // Live metrics
     total_boarded: u64,
+    total_unloaded: u64,
     vessels_departed: u64,
     spawn_blocked_backpressure: bool,
+    spawn_paused: bool,
 
     applied_events: Vec<(f64, BoardingLiveAction)>,
     next_event_cursor: usize,
@@ -1185,6 +1282,19 @@ impl TrafficBoardingSimEngine {
                 })
             })
             .collect();
+        let unload_lanes: Vec<CompiledLane> = clean
+            .unload_lanes
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.enabled && l.is_valid())
+            .filter_map(|(i, l)| {
+                Some(CompiledLane {
+                    source_idx: i,
+                    poly: CompiledPoly::from_geo(&l.geom, anchor)?,
+                    spawn_cooldown: 0.0,
+                })
+            })
+            .collect();
 
         let mut bridges_spawn_wait = Vec::with_capacity(spawn_lanes.len() * waiting_lanes.len());
         for sp in &spawn_lanes {
@@ -1209,6 +1319,7 @@ impl TrafficBoardingSimEngine {
             spawn_lanes,
             waiting_lanes,
             entry_lanes,
+            unload_lanes,
             bridges_spawn_wait,
             bridges_wait_entry,
             vessel_arrival_poly,
@@ -1223,9 +1334,12 @@ impl TrafficBoardingSimEngine {
             rr_lane_idx: 0,
             rr_sent_in_batch: 0,
             entry_rr_cursor: 0,
+            unload_rr_cursor: 0,
             total_boarded: 0,
+            total_unloaded: 0,
             vessels_departed: 0,
             spawn_blocked_backpressure: false,
+            spawn_paused: false,
             applied_events: Vec::new(),
             next_event_cursor: 0,
             next_vehicle_id: 1,
@@ -1247,9 +1361,15 @@ impl TrafficBoardingSimEngine {
             return false;
         }
         if self.cfg.target_mode == BoardingTargetMode::Vessel {
+            let needs_unload = self
+                .cfg
+                .vessel_pool
+                .iter()
+                .any(|v| v.activity_mode == VesselActivityMode::UnloadThenLoad);
             self.vessel_arrival_poly.is_some()
                 && self.vessel_departure_poly.is_some()
                 && !self.cfg.vessel_pool.is_empty()
+                && (!needs_unload || !self.unload_lanes.is_empty())
         } else {
             true
         }
@@ -1266,9 +1386,12 @@ impl TrafficBoardingSimEngine {
         self.rr_lane_idx = 0;
         self.rr_sent_in_batch = 0;
         self.entry_rr_cursor = 0;
+        self.unload_rr_cursor = 0;
         self.total_boarded = 0;
+        self.total_unloaded = 0;
         self.vessels_departed = 0;
         self.spawn_blocked_backpressure = false;
+        self.spawn_paused = false;
         self.applied_events.clear();
         self.next_event_cursor = 0;
         self.rng = SplitMix64::new(self.cfg.seed);
@@ -1277,6 +1400,9 @@ impl TrafficBoardingSimEngine {
         self.render_alpha_sec = 0.0;
         for (i, l) in self.spawn_lanes.iter_mut().enumerate() {
             l.spawn_cooldown = 0.15 * i as f64;
+        }
+        for l in &mut self.unload_lanes {
+            l.spawn_cooldown = 0.0;
         }
         if self.is_ready() {
             self.seed_initial();
@@ -1329,11 +1455,24 @@ impl TrafficBoardingSimEngine {
             return;
         };
         let pool_idx = self.pick_next_vessel_pool_idx();
-        let capacity = self.cfg.vessel_pool[pool_idx].capacity.max(1);
+        let entry = &self.cfg.vessel_pool[pool_idx];
+        let capacity = entry.capacity.max(1);
+        let activity_mode = entry.activity_mode;
+        let unload_count = entry.unload_count.max(1);
+        let will_unload = activity_mode == VesselActivityMode::UnloadThenLoad
+            && !self.unload_lanes.is_empty();
         let id = self.next_vessel_id;
         self.next_vessel_id += 1;
         let (phase, s, speed) = if docked_immediately {
-            (VesselPhase::Boarding, arr_len, 0.0)
+            (
+                if will_unload {
+                    VesselPhase::Unloading
+                } else {
+                    VesselPhase::Boarding
+                },
+                arr_len,
+                0.0,
+            )
         } else {
             (VesselPhase::Arriving, 0.0, self.cfg.vessel_speed_mps * 0.7)
         };
@@ -1341,6 +1480,11 @@ impl TrafficBoardingSimEngine {
             id,
             pool_idx,
             capacity,
+            activity_mode,
+            unload_count,
+            unloaded_spawned: 0,
+            unloaded_exited: 0,
+            forced_finish_unload: false,
             phase,
             s,
             speed,
@@ -1348,6 +1492,7 @@ impl TrafficBoardingSimEngine {
             reserved: 0,
             forced_depart: false,
             depart_elapsed_sec: 0.0,
+            empty_berth_idle_sec: 0.0,
         });
     }
 
@@ -1553,13 +1698,28 @@ impl TrafficBoardingSimEngine {
             }
             self.next_event_cursor += 1;
             match act {
-                BoardingLiveAction::ForceDepartVessel => {
+                BoardingLiveAction::FinishUnloadEarly => {
                     if self.cfg.target_mode == BoardingTargetMode::Vessel
                         && let Some(v) = self
                             .vessels
                             .iter_mut()
-                            .find(|v| matches!(v.phase, VesselPhase::Boarding | VesselPhase::OpeningRamp { .. }))
+                            .find(|v| matches!(v.phase, VesselPhase::Unloading))
                     {
+                        v.forced_finish_unload = true;
+                    }
+                }
+                BoardingLiveAction::ForceDepartVessel => {
+                    if self.cfg.target_mode == BoardingTargetMode::Vessel
+                        && let Some(v) = self.vessels.iter_mut().find(|v| {
+                            matches!(
+                                v.phase,
+                                VesselPhase::Boarding
+                                    | VesselPhase::Unloading
+                                    | VesselPhase::OpeningRamp { .. }
+                            )
+                        })
+                    {
+                        v.forced_finish_unload = true;
                         v.forced_depart = true;
                         if matches!(v.phase, VesselPhase::OpeningRamp { .. }) {
                             v.phase = VesselPhase::Boarding;
@@ -1570,6 +1730,9 @@ impl TrafficBoardingSimEngine {
                     if self.cfg.target_mode == BoardingTargetMode::Building {
                         self.trigger_building_random_release();
                     }
+                }
+                BoardingLiveAction::SetSpawnPaused { paused } => {
+                    self.spawn_paused = paused;
                 }
             }
         }
@@ -1608,7 +1771,31 @@ impl TrafficBoardingSimEngine {
             BoardingVehicleStage::Entry { lane_idx } => {
                 self.entry_lanes.get(lane_idx).map(|l| &l.poly)
             }
+            BoardingVehicleStage::Unload { lane_idx } => {
+                self.unload_lanes.get(lane_idx).map(|l| &l.poly)
+            }
         }
+    }
+
+    fn count_vehicles_unloading(&self) -> usize {
+        self.vehicles
+            .iter()
+            .filter(|v| matches!(v.stage, BoardingVehicleStage::Unload { .. }))
+            .count()
+    }
+
+    fn count_vehicles_waiting_on_land(&self) -> usize {
+        self.vehicles
+            .iter()
+            .filter(|v| {
+                matches!(
+                    v.stage,
+                    BoardingVehicleStage::Spawn { .. }
+                        | BoardingVehicleStage::BridgeSpawnToWaiting { .. }
+                        | BoardingVehicleStage::Waiting { .. }
+                )
+            })
+            .count()
     }
 
     fn count_vehicles_in_boarding_zone(&self) -> usize {
@@ -1667,8 +1854,83 @@ impl TrafficBoardingSimEngine {
         }
     }
 
+    fn record_one_vehicle_unloaded(&mut self) {
+        self.total_unloaded = self.total_unloaded.saturating_add(1);
+        if let Some(v) = self
+            .vessels
+            .iter_mut()
+            .find(|v| v.phase == VesselPhase::Unloading)
+        {
+            v.unloaded_exited = v.unloaded_exited.saturating_add(1);
+        }
+    }
+
+    fn unload_has_space(&self, unload_idx: usize, incoming_len: f64) -> bool {
+        let gap = self.cfg.min_safe_gap_m;
+        let lane_len = self.unload_lanes[unload_idx].poly.total_len;
+        let mut min_rear = lane_len;
+        for v in &self.vehicles {
+            if v.stage == (BoardingVehicleStage::Unload { lane_idx: unload_idx }) {
+                let r = v.s - 0.5 * v.length_m;
+                if r < min_rear {
+                    min_rear = r;
+                }
+            }
+        }
+        min_rear >= incoming_len + gap
+    }
+
+    fn try_spawn_unloading_vehicles(&mut self, dt: f64) {
+        let n_ul = self.unload_lanes.len();
+        if n_ul == 0 || self.cfg.target_mode != BoardingTargetMode::Vessel {
+            return;
+        }
+        for l in &mut self.unload_lanes {
+            l.spawn_cooldown = (l.spawn_cooldown - dt).max(0.0);
+        }
+        let Some(v_idx) = self.vessels.iter().position(|v| {
+            v.phase == VesselPhase::Unloading
+                && !v.forced_finish_unload
+                && v.unloaded_spawned < v.unload_count
+        }) else {
+            return;
+        };
+
+        let start = self.unload_rr_cursor % n_ul;
+        for k in 0..n_ul {
+            let ui = (start + k) % n_ul;
+            if self.vessels[v_idx].unloaded_spawned >= self.vessels[v_idx].unload_count {
+                break;
+            }
+            if self.unload_lanes[ui].spawn_cooldown > 0.0 {
+                continue;
+            }
+            let pool_idx = self.pick_vehicle_pool_idx();
+            let len = self.cfg.vehicle_pool[pool_idx].length_m.clamp(1.2, 24.0);
+            if !self.unload_has_space(ui, len) {
+                continue;
+            }
+            let id = self.next_vehicle_id;
+            self.next_vehicle_id += 1;
+            self.vehicles.push(BoardingVehicle {
+                id,
+                pool_idx,
+                stage: BoardingVehicleStage::Unload { lane_idx: ui },
+                s: 0.0,
+                speed: self.cfg.boarding_speed_mps * 0.65,
+                length_m: len,
+            });
+            self.vessels[v_idx].unloaded_spawned =
+                self.vessels[v_idx].unloaded_spawned.saturating_add(1);
+            let jitter = self.rng.range_f64(0.85, 1.15);
+            self.unload_lanes[ui].spawn_cooldown = self.cfg.unload_interval_sec * jitter;
+            self.unload_rr_cursor = (ui + 1) % n_ul;
+        }
+    }
+
     fn step(&mut self, dt: f64) {
         self.update_target_state(dt);
+        self.try_spawn_unloading_vehicles(dt);
         self.try_dispatch_waiting_to_entry();
         self.try_dispatch_spawn_to_waiting();
         self.try_spawn_vehicles(dt);
@@ -1677,6 +1939,9 @@ impl TrafficBoardingSimEngine {
 
     fn update_target_state(&mut self, dt: f64) {
         let boarding_zone_empty = self.count_vehicles_in_boarding_zone() == 0;
+        let unloading_zone_empty = self.count_vehicles_unloading() == 0;
+        let land_queue_empty = self.count_vehicles_waiting_on_land() == 0;
+        let has_unload_lanes = !self.unload_lanes.is_empty();
 
         match self.cfg.target_mode {
             BoardingTargetMode::Vessel => {
@@ -1713,17 +1978,47 @@ impl TrafficBoardingSimEngine {
                         VesselPhase::OpeningRamp { remaining_sec } => {
                             let next = remaining_sec - dt;
                             if next <= 0.0 {
-                                v.phase = VesselPhase::Boarding;
+                                if v.activity_mode == VesselActivityMode::UnloadThenLoad
+                                    && has_unload_lanes
+                                    && v.unload_count > 0
+                                    && !v.forced_finish_unload
+                                {
+                                    v.phase = VesselPhase::Unloading;
+                                } else {
+                                    v.phase = VesselPhase::Boarding;
+                                }
                             } else {
                                 v.phase = VesselPhase::OpeningRamp {
                                     remaining_sec: next,
                                 };
                             }
                         }
+                        VesselPhase::Unloading => {
+                            let done_spawn =
+                                v.forced_finish_unload || v.unloaded_spawned >= v.unload_count;
+                            // Wait until every unloaded vehicle has finished leaving the unload lane
+                            // before opening the boarding ramp so unloading & loading never collide!
+                            if done_spawn && unloading_zone_empty {
+                                v.phase = VesselPhase::Boarding;
+                            }
+                        }
                         VesselPhase::Boarding => {
                             let done_dispatch = v.forced_depart || v.reserved >= v.capacity;
+                            // When Stop Spawn is active and all land queues + boarding ramps are empty,
+                            // wait briefly (2.5s) at the empty pier and then depart naturally so vessels
+                            // keep cycling arrival -> unload (if any) -> departure!
+                            let empty_berth_depart = if self.spawn_paused
+                                && land_queue_empty
+                                && boarding_zone_empty
+                            {
+                                v.empty_berth_idle_sec += dt;
+                                v.empty_berth_idle_sec >= 2.5
+                            } else {
+                                v.empty_berth_idle_sec = 0.0;
+                                false
+                            };
                             // Crucial rule: Green & Red MUST be 100% empty before closing ramp & departing!
-                            if done_dispatch && boarding_zone_empty {
+                            if (done_dispatch || empty_berth_depart) && boarding_zone_empty {
                                 v.phase = VesselPhase::ClosingRamp {
                                     remaining_sec: ramp_delay,
                                 };
@@ -2192,6 +2487,10 @@ impl TrafficBoardingSimEngine {
     }
 
     fn try_spawn_vehicles(&mut self, dt: f64) {
+        if self.spawn_paused {
+            self.spawn_blocked_backpressure = false;
+            return;
+        }
         let n_sp = self.spawn_lanes.len();
         if n_sp == 0 {
             return;
@@ -2274,7 +2573,8 @@ impl TrafficBoardingSimEngine {
                 | BoardingVehicleStage::BridgeSpawnToWaiting { .. }
                 | BoardingVehicleStage::Waiting { .. } => self.cfg.approach_speed_mps,
                 BoardingVehicleStage::BridgeWaitingToEntry { .. }
-                | BoardingVehicleStage::Entry { .. } => self.cfg.boarding_speed_mps,
+                | BoardingVehicleStage::Entry { .. }
+                | BoardingVehicleStage::Unload { .. } => self.cfg.boarding_speed_mps,
             };
 
             // (1) Same-stage car-following
@@ -2515,7 +2815,7 @@ impl TrafficBoardingSimEngine {
             target_speeds[i] = desired.max(0.0);
         }
 
-        let mut to_remove: Vec<usize> = Vec::new();
+        let mut to_remove: Vec<(usize, bool)> = Vec::new();
         for i in 0..n {
             let target_v = target_speeds[i];
             let lane_len = self
@@ -2588,18 +2888,32 @@ impl TrafficBoardingSimEngine {
                 }
                 BoardingVehicleStage::Entry { .. } => {
                     if v.s >= lane_len {
-                        to_remove.push(i);
+                        to_remove.push((i, false));
+                    }
+                }
+                BoardingVehicleStage::Unload { .. } => {
+                    if v.s >= lane_len {
+                        to_remove.push((i, true));
                     }
                 }
             }
         }
 
-        let boarded_now = to_remove.len();
-        for idx in to_remove.into_iter().rev() {
+        let mut boarded_now = 0usize;
+        let mut unloaded_now = 0usize;
+        for (idx, is_unload) in to_remove.into_iter().rev() {
             self.vehicles.swap_remove(idx);
+            if is_unload {
+                unloaded_now += 1;
+            } else {
+                boarded_now += 1;
+            }
         }
         for _ in 0..boarded_now {
             self.record_one_vehicle_boarded();
+        }
+        for _ in 0..unloaded_now {
+            self.record_one_vehicle_unloaded();
         }
 
         self.enforce_non_overlap();
@@ -2636,6 +2950,9 @@ impl TrafficBoardingSimEngine {
         }
         for ei in 0..n_en {
             stages.push(BoardingVehicleStage::Entry { lane_idx: ei });
+        }
+        for ui in 0..self.unload_lanes.len() {
+            stages.push(BoardingVehicleStage::Unload { lane_idx: ui });
         }
 
         let mut idxs = Vec::new();
@@ -2771,7 +3088,11 @@ impl TrafficBoardingSimEngine {
 
     pub fn live_status(&self) -> TrafficBoardingLiveStatus {
         let in_boarding = self.count_vehicles_in_boarding_zone();
-        let waiting = self.vehicles.len().saturating_sub(in_boarding);
+        let unloading_cnt = self.count_vehicles_unloading();
+        let waiting = self
+            .vehicles
+            .len()
+            .saturating_sub(in_boarding + unloading_cnt);
         let boarding_open = self.is_boarding_quota_open();
 
         match self.cfg.target_mode {
@@ -2789,11 +3110,38 @@ impl TrafficBoardingSimEngine {
                         .get(v.pool_idx)
                         .map(|s| s.name.clone())
                         .unwrap_or_else(|| "Kapal".into());
-                    let (phase_label, pause_rem) = match v.phase {
-                        VesselPhase::Arriving => (format!("{name} Mendekat ke Dermaga..."), 0.0),
+                    let is_unloading = v.phase == VesselPhase::Unloading;
+                    let (phase_label, cur_occ, cur_res, cur_cap, pause_rem) = match v.phase {
+                        VesselPhase::Arriving => (
+                            format!("{name} Mendekat ke Dermaga..."),
+                            0,
+                            0,
+                            v.capacity,
+                            0.0,
+                        ),
                         VesselPhase::OpeningRamp { remaining_sec } => (
                             format!("{name} Sandar — Buka Rampa ({remaining_sec:.1} dtk)"),
+                            0,
+                            0,
+                            v.capacity,
                             remaining_sec as f32,
+                        ),
+                        VesselPhase::Unloading => (
+                            if v.forced_finish_unload || v.unloaded_spawned >= v.unload_count {
+                                format!(
+                                    "Bongkar {name}: {}/{} (Menunggu mobil terakhir keluar...)",
+                                    v.unloaded_exited, v.unload_count
+                                )
+                            } else {
+                                format!(
+                                    "Bongkar {name}: {}/{} keluar",
+                                    v.unloaded_exited, v.unload_count
+                                )
+                            },
+                            v.unloaded_exited,
+                            v.unloaded_spawned,
+                            v.unload_count,
+                            0.0,
                         ),
                         VesselPhase::Boarding => {
                             if v.forced_depart || v.reserved >= v.capacity {
@@ -2802,31 +3150,52 @@ impl TrafficBoardingSimEngine {
                                         "{name} Penuh ({}/{}) — Mengosongkan Ramp...",
                                         v.boarded, v.capacity
                                     ),
+                                    v.boarded,
+                                    v.reserved,
+                                    v.capacity,
                                     0.0,
                                 )
                             } else {
-                                (format!("Boarding {name}: {}/{}", v.boarded, v.capacity), 0.0)
+                                (
+                                    format!("Muat {name}: {}/{}", v.boarded, v.capacity),
+                                    v.boarded,
+                                    v.reserved,
+                                    v.capacity,
+                                    0.0,
+                                )
                             }
                         }
                         VesselPhase::ClosingRamp { remaining_sec } => (
                             format!("{name} Tutup Rampa ({remaining_sec:.1} dtk)"),
+                            v.boarded,
+                            v.reserved,
+                            v.capacity,
                             remaining_sec as f32,
                         ),
-                        VesselPhase::Departing => (format!("{name} Berangkat — Menunggu Kapal Berikutnya"), 0.0),
+                        VesselPhase::Departing => (
+                            format!("{name} Berangkat — Menunggu Kapal Berikutnya"),
+                            v.boarded,
+                            v.reserved,
+                            v.capacity,
+                            0.0,
+                        ),
                     };
                     TrafficBoardingLiveStatus {
                         target_mode: BoardingTargetMode::Vessel,
                         phase_label,
                         active_vessel_name: Some(name),
-                        current_occupancy: v.boarded,
-                        current_reserved: v.reserved,
-                        current_capacity: v.capacity,
+                        current_occupancy: cur_occ,
+                        current_reserved: cur_res,
+                        current_capacity: cur_cap,
                         boarding_open,
+                        is_unloading,
                         vehicles_in_boarding_zone: in_boarding,
                         vehicles_waiting: waiting,
                         total_boarded: self.total_boarded,
+                        total_unloaded: self.total_unloaded,
                         vessels_departed: self.vessels_departed,
                         spawn_blocked_backpressure: self.spawn_blocked_backpressure,
+                        spawn_paused: self.spawn_paused,
                         active_rr_lane_idx: self.rr_lane_idx % self.waiting_lanes.len().max(1),
                         pause_remaining_sec: pause_rem,
                     }
@@ -2839,11 +3208,14 @@ impl TrafficBoardingSimEngine {
                         current_reserved: 0,
                         current_capacity: 0,
                         boarding_open: false,
+                        is_unloading: false,
                         vehicles_in_boarding_zone: in_boarding,
                         vehicles_waiting: waiting,
                         total_boarded: self.total_boarded,
+                        total_unloaded: self.total_unloaded,
                         vessels_departed: self.vessels_departed,
                         spawn_blocked_backpressure: self.spawn_blocked_backpressure,
+                        spawn_paused: self.spawn_paused,
                         active_rr_lane_idx: self.rr_lane_idx % self.waiting_lanes.len().max(1),
                         pause_remaining_sec: 0.0,
                     }
@@ -2881,11 +3253,14 @@ impl TrafficBoardingSimEngine {
                     current_reserved: self.building_reserved,
                     current_capacity: cap,
                     boarding_open,
+                    is_unloading: false,
                     vehicles_in_boarding_zone: in_boarding,
                     vehicles_waiting: waiting,
                     total_boarded: self.total_boarded,
+                    total_unloaded: 0,
                     vessels_departed: 0,
                     spawn_blocked_backpressure: self.spawn_blocked_backpressure,
+                    spawn_paused: self.spawn_paused,
                     active_rr_lane_idx: self.rr_lane_idx % self.waiting_lanes.len().max(1),
                     pause_remaining_sec: pause_rem,
                 }
@@ -2909,11 +3284,17 @@ impl TrafficBoardingSimEngine {
             let sample = poly.sample(extrap_s);
             let yaw_deg = sample.fx.atan2(sample.fz).to_degrees() + entry.rot_y_offset_deg;
 
-            let fade_scale = if matches!(v.stage, BoardingVehicleStage::Entry { .. }) {
-                let rem = poly.total_len - extrap_s;
-                (rem / 2.2).clamp(0.0, 1.0) as f32
-            } else {
-                1.0
+            let fade_scale = match v.stage {
+                BoardingVehicleStage::Entry { .. } => {
+                    let rem = poly.total_len - extrap_s;
+                    (rem / 2.2).clamp(0.0, 1.0) as f32
+                }
+                BoardingVehicleStage::Unload { .. } => {
+                    let in_f = (extrap_s / 2.0).clamp(0.1, 1.0);
+                    let out_f = ((poly.total_len - extrap_s) / 2.2).clamp(0.0, 1.0);
+                    in_f.min(out_f) as f32
+                }
+                _ => 1.0,
             };
 
             let lane_source_idx = match v.stage {
@@ -2935,6 +3316,11 @@ impl TrafficBoardingSimEngine {
                     .unwrap_or(0),
                 BoardingVehicleStage::Entry { lane_idx } => self
                     .entry_lanes
+                    .get(lane_idx)
+                    .map(|l| l.source_idx)
+                    .unwrap_or(0),
+                BoardingVehicleStage::Unload { lane_idx } => self
+                    .unload_lanes
                     .get(lane_idx)
                     .map(|l| l.source_idx)
                     .unwrap_or(0),

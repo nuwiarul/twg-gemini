@@ -91,6 +91,8 @@ pub enum GateLiveAction {
     SetBoothOpen { booth_idx: usize, is_open: bool },
     /// Toggle emergency Free Flow (all open booths keep barriers raised without service stop).
     SetFreeFlow { active: bool },
+    /// Pause or resume spawning new vehicles so existing queues can drain completely to zero.
+    SetSpawnPaused { paused: bool },
 }
 
 // ---------------------------------------------------------------------------
@@ -801,6 +803,7 @@ pub struct TrafficGateLiveStatus {
     pub queued_vehicles: usize,
     pub total_passed: u64,
     pub spawn_blocked_backpressure: bool,
+    pub spawn_paused: bool,
     pub booths: Vec<GateBoothLiveInfo>,
 }
 
@@ -1196,6 +1199,7 @@ pub struct TrafficGateSimEngine {
     free_flow_active: bool,
     total_passed: u64,
     spawn_blocked_backpressure: bool,
+    spawn_paused: bool,
 
     applied_events: Vec<(f64, GateLiveAction)>,
     next_event_cursor: usize,
@@ -1292,6 +1296,7 @@ impl TrafficGateSimEngine {
             free_flow_active: false,
             total_passed: 0,
             spawn_blocked_backpressure: false,
+            spawn_paused: false,
             applied_events: Vec::new(),
             next_event_cursor: 0,
             exit_merge_rr: 0,
@@ -1315,6 +1320,7 @@ impl TrafficGateSimEngine {
         self.free_flow_active = false;
         self.total_passed = 0;
         self.spawn_blocked_backpressure = false;
+        self.spawn_paused = false;
         self.applied_events.clear();
         self.next_event_cursor = 0;
         self.exit_merge_rr = 0;
@@ -1622,6 +1628,9 @@ impl TrafficGateSimEngine {
                 }
                 GateLiveAction::SetFreeFlow { active } => {
                     self.free_flow_active = active;
+                }
+                GateLiveAction::SetSpawnPaused { paused } => {
+                    self.spawn_paused = paused;
                 }
             }
         }
@@ -2232,6 +2241,10 @@ impl TrafficGateSimEngine {
     }
 
     fn try_spawn_vehicles(&mut self, dt: f64) {
+        if self.spawn_paused {
+            self.spawn_blocked_backpressure = false;
+            return;
+        }
         let base_interval = self.active_spawn_interval_sec();
 
         if !self.approach_lanes.is_empty() {
@@ -2952,6 +2965,7 @@ impl TrafficGateSimEngine {
             queued_vehicles: queued_total,
             total_passed: self.total_passed,
             spawn_blocked_backpressure: self.spawn_blocked_backpressure,
+            spawn_paused: self.spawn_paused,
             booths: booth_infos,
         }
     }

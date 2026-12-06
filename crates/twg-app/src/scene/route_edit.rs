@@ -220,6 +220,11 @@ pub fn editable_anim_geom(anim: &Anim, traffic_lane_idx: Option<usize>) -> Vec<[
                 .unwrap_or_default(),
             BoardingLaneRef::VesselArrival => cfg.vessel_arrival_geom.clone(),
             BoardingLaneRef::VesselDeparture => cfg.vessel_departure_geom.clone(),
+            BoardingLaneRef::Unload(i) => cfg
+                .unload_lanes
+                .get(i)
+                .map(|l| l.geom.clone())
+                .unwrap_or_default(),
         }
     } else {
         anim.geom.clone()
@@ -358,6 +363,12 @@ pub fn write_editable_anim_geom(
             BoardingLaneRef::VesselDeparture => {
                 cfg.vessel_departure_geom = geom;
                 updated = true;
+            }
+            BoardingLaneRef::Unload(i) => {
+                if let Some(l) = cfg.unload_lanes.get_mut(i) {
+                    l.geom = geom;
+                    updated = true;
+                }
             }
         }
         if updated {
@@ -575,6 +586,9 @@ pub fn hit_test_traffic_lane_index(
             BoardingLaneRef::VesselDeparture.encode(),
             &cfg.vessel_departure_geom,
         );
+        for (i, l) in cfg.unload_lanes.iter().enumerate() {
+            check_geom(BoardingLaneRef::Unload(i).encode(), &l.geom);
+        }
         return best.map(|(idx, _)| idx);
     }
     None

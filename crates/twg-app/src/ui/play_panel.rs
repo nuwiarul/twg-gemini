@@ -24,7 +24,7 @@ use twg_shared::{
         QueueManualAction, is_traffic_gridlock_anim, is_traffic_manual_anim,
         is_traffic_queue_anim, parse_traffic_queue_config,
     },
-    traffic_staging::{is_traffic_staging_anim, parse_traffic_staging_config},
+    traffic_staging::{StagingLiveAction, is_traffic_staging_anim, parse_traffic_staging_config},
     traffic_gate::{
         GateLiveAction, GateTrafficCondition, is_traffic_gate_anim, parse_traffic_gate_config,
     },
@@ -53,7 +53,7 @@ use crate::{
             broadcast_tactical_anim_cmd, broadcast_tactical_boarding_action_cmd,
             broadcast_tactical_diversion_toggle_cmd, broadcast_tactical_gate_action_cmd,
             broadcast_tactical_queue_clear_cmd, broadcast_tactical_queue_manual_cmd,
-            broadcast_tactical_water_sink_cmd,
+            broadcast_tactical_staging_action_cmd, broadcast_tactical_water_sink_cmd,
         },
     },
 };
@@ -527,6 +527,7 @@ pub fn draw_play_animation_panel(
             let mut action_queue_clear: Option<Uuid> = None;
             let mut action_queue_manual: Option<(Uuid, QueueManualAction)> = None;
             let mut action_diversion_toggle: Option<(Uuid, bool)> = None;
+            let mut action_staging_live: Option<(Uuid, StagingLiveAction)> = None;
             let mut action_gate_live: Option<(Uuid, GateLiveAction)> = None;
             let mut action_boarding_live: Option<(Uuid, BoardingLiveAction)> = None;
 
@@ -1367,15 +1368,24 @@ pub fn draw_play_animation_panel(
                                         )
                                     }
                                 } else if is_traffic_boarding {
+                                    let is_unloading =
+                                        tb_live.as_ref().is_some_and(|s| s.is_unloading);
                                     let is_open = tb_live.as_ref().is_some_and(|s| s.boarding_open);
                                     let mode = tb_cfg
                                         .as_ref()
                                         .map(|c| c.target_mode)
                                         .unwrap_or_default();
-                                    if is_open {
+                                    if is_unloading {
+                                        (
+                                            "BONGKAR",
+                                            egui::Color32::from_rgb(88, 28, 135),
+                                            egui::Color32::from_rgb(233, 213, 255),
+                                            egui::Color32::from_rgb(168, 85, 247),
+                                        )
+                                    } else if is_open {
                                         (
                                             if mode == BoardingTargetMode::Vessel {
-                                                "BOARDING"
+                                                "MUAT / BOARDING"
                                             } else {
                                                 "MASUK AREA"
                                             },
@@ -2596,6 +2606,36 @@ pub fn draw_play_animation_panel(
                                                 ));
                                             }
 
+                                            // Stop / Resume Spawn toggle (drain queue to 0!)
+                                            let is_sp_paused = tg_live
+                                                .as_ref()
+                                                .is_some_and(|s| s.spawn_paused);
+                                            ui.add_space(3.0);
+                                            let sp_btn = egui::Button::new(
+                                                egui::RichText::new(if is_sp_paused {
+                                                    "RESUME SPAWN (Munculkan Mobil)"
+                                                } else {
+                                                    "STOP SPAWN (Kuras Antrean)"
+                                                })
+                                                .size(10.0)
+                                                .strong()
+                                                .color(egui::Color32::WHITE),
+                                            )
+                                            .fill(if is_sp_paused {
+                                                egui::Color32::from_rgb(5, 150, 105)
+                                            } else {
+                                                egui::Color32::from_rgb(185, 28, 28)
+                                            })
+                                            .min_size(egui::vec2(ui.available_width(), 22.0));
+                                            if ui.add(sp_btn).clicked() {
+                                                action_gate_live = Some((
+                                                    anim.id,
+                                                    GateLiveAction::SetSpawnPaused {
+                                                        paused: !is_sp_paused,
+                                                    },
+                                                ));
+                                            }
+
                                             // Per-booth live Open/Close pills + telemetry
                                             if let Some(ref st) = tg_live {
                                                 ui.add_space(3.0);
@@ -2655,7 +2695,9 @@ pub fn draw_play_animation_panel(
                                             ui.add_space(4.0);
                                         } else if is_traffic_boarding {
                                             if let Some(ref st) = tb_live {
-                                                let col = if st.boarding_open {
+                                                let col = if st.is_unloading {
+                                                    egui::Color32::from_rgb(216, 180, 254)
+                                                } else if st.boarding_open {
                                                     egui::Color32::from_rgb(125, 211, 252)
                                                 } else {
                                                     egui::Color32::from_rgb(253, 224, 71)
@@ -2673,7 +2715,9 @@ pub fn draw_play_animation_panel(
                                                     ui.add(
                                                         egui::ProgressBar::new(frac)
                                                             .desired_height(8.0)
-                                                            .fill(if st.boarding_open {
+                                                            .fill(if st.is_unloading {
+                                                                egui::Color32::from_rgb(168, 85, 247)
+                                                            } else if st.boarding_open {
                                                                 egui::Color32::from_rgb(14, 165, 233)
                                                             } else {
                                                                 egui::Color32::from_rgb(245, 158, 11)
@@ -2682,6 +2726,15 @@ pub fn draw_play_animation_panel(
                                                 }
                                                 let (btn_txt, btn_act, btn_col) =
                                                     match st.target_mode {
+                                                        BoardingTargetMode::Vessel
+                                                            if st.is_unloading =>
+                                                        {
+                                                            (
+                                                                "Selesaikan Bongkar -> Mulai Muat",
+                                                                BoardingLiveAction::FinishUnloadEarly,
+                                                                egui::Color32::from_rgb(126, 34, 206),
+                                                            )
+                                                        }
                                                         BoardingTargetMode::Vessel => (
                                                             "Berangkatkan Kapal Sekarang",
                                                             BoardingLiveAction::ForceDepartVessel,
@@ -2704,16 +2757,48 @@ pub fn draw_play_animation_panel(
                                                 if ui.add(act_btn).clicked() {
                                                     action_boarding_live = Some((anim.id, btn_act));
                                                 }
+                                                ui.add_space(3.0);
+                                                let sp_btn = egui::Button::new(
+                                                    egui::RichText::new(if st.spawn_paused {
+                                                        "RESUME SPAWN (Munculkan Mobil)"
+                                                    } else {
+                                                        "STOP SPAWN (Kuras Antrean)"
+                                                    })
+                                                    .size(10.0)
+                                                    .strong()
+                                                    .color(egui::Color32::WHITE),
+                                                )
+                                                .fill(if st.spawn_paused {
+                                                    egui::Color32::from_rgb(5, 150, 105)
+                                                } else {
+                                                    egui::Color32::from_rgb(185, 28, 28)
+                                                })
+                                                .min_size(egui::vec2(ui.available_width(), 22.0));
+                                                if ui.add(sp_btn).clicked() {
+                                                    action_boarding_live = Some((
+                                                        anim.id,
+                                                        BoardingLiveAction::SetSpawnPaused {
+                                                            paused: !st.spawn_paused,
+                                                        },
+                                                    ));
+                                                }
                                                 ui.label(
                                                     egui::RichText::new(format!(
-                                                        "Antre: {}  •  Di Ramp: {}  •  Masuk Total: {}{}",
+                                                        "Antre: {}  •  Muat Total: {}{}{}",
                                                         st.vehicles_waiting,
-                                                        st.vehicles_in_boarding_zone,
                                                         st.total_boarded,
                                                         if st.target_mode == BoardingTargetMode::Vessel {
-                                                            format!("  •  Kapal Berangkat: {}", st.vessels_departed)
+                                                            format!(
+                                                                "  •  Bongkar: {}  •  Kapal: {}",
+                                                                st.total_unloaded, st.vessels_departed
+                                                            )
                                                         } else {
                                                             String::new()
+                                                        },
+                                                        if st.spawn_paused {
+                                                            "  [SPAWN STOP]"
+                                                        } else {
+                                                            ""
                                                         }
                                                     ))
                                                     .size(9.0)
@@ -2752,6 +2837,31 @@ pub fn draw_play_animation_panel(
                                                         egui::Color32::from_rgb(253, 230, 138)
                                                     }),
                                             );
+                                            ui.add_space(3.0);
+                                            let sp_btn = egui::Button::new(
+                                                egui::RichText::new(if st.spawn_paused {
+                                                    "RESUME SPAWN (Munculkan Mobil)"
+                                                } else {
+                                                    "STOP SPAWN (Kuras Antrean)"
+                                                })
+                                                .size(10.0)
+                                                .strong()
+                                                .color(egui::Color32::WHITE),
+                                            )
+                                            .fill(if st.spawn_paused {
+                                                egui::Color32::from_rgb(5, 150, 105)
+                                            } else {
+                                                egui::Color32::from_rgb(185, 28, 28)
+                                            })
+                                            .min_size(egui::vec2(ui.available_width(), 22.0));
+                                            if ui.add(sp_btn).clicked() {
+                                                action_staging_live = Some((
+                                                    anim.id,
+                                                    StagingLiveAction::SetSpawnPaused {
+                                                        paused: !st.spawn_paused,
+                                                    },
+                                                ));
+                                            }
                                             ui.label(
                                                 egui::RichText::new(format!(
                                                     "Giliran 2-3: {} ({}/{})  •  5-6: {} ({}/{})",
@@ -2957,6 +3067,10 @@ pub fn draw_play_animation_panel(
             } else if let Some((aid, is_div)) = action_diversion_toggle {
                 if let Some(trig_sec) = playback.push_diversion_toggle(aid, is_div, None) {
                     broadcast_tactical_diversion_toggle_cmd(state, ws, aid, is_div, trig_sec);
+                }
+            } else if let Some((aid, act)) = action_staging_live {
+                if let Some(trig_sec) = playback.push_staging_action(aid, act, None) {
+                    broadcast_tactical_staging_action_cmd(state, ws, aid, act, trig_sec);
                 }
             } else if let Some((aid, act)) = action_gate_live {
                 if let Some(trig_sec) = playback.push_gate_action(aid, act, None) {

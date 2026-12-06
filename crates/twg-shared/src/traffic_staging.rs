@@ -644,6 +644,14 @@ pub fn write_traffic_staging_config(anim: &mut Anim, cfg: &TrafficStagingConfig)
 // Live Runtime Telemetry Snapshot (for Play Panel & Plot Editor Preview)
 // ---------------------------------------------------------------------------
 
+/// Live deterministic operator commands for `Antrean Berantai` (`traffic_staging`), synced to Layar Besar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum StagingLiveAction {
+    /// Pause or resume vehicle spawning at Stage 1-2 so existing queues can drain completely.
+    SetSpawnPaused { paused: bool },
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct TrafficStagingLiveStatus {
     pub exit_is_draining: bool,
@@ -666,6 +674,7 @@ pub struct TrafficStagingLiveStatus {
     pub rr_56_sent_in_turn: u32,
     pub rr_56_batch_size: u32,
     pub spawn_blocked_backpressure: bool,
+    pub spawn_paused: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -1122,6 +1131,9 @@ pub struct TrafficStagingSimEngine {
     exit_gate: ExitGatePhase,
     total_exited: u64,
     spawn_blocked_backpressure: bool,
+    spawn_paused: bool,
+    applied_events: Vec<(f64, StagingLiveAction)>,
+    next_event_cursor: usize,
 
     rng: SplitMix64,
     next_vehicle_id: u64,
@@ -1245,6 +1257,9 @@ impl TrafficStagingSimEngine {
             },
             total_exited: 0,
             spawn_blocked_backpressure: false,
+            spawn_paused: false,
+            applied_events: Vec::new(),
+            next_event_cursor: 0,
             next_vehicle_id: 1,
             sim_time: 0.0,
             render_alpha_sec: 0.0,
@@ -1274,6 +1289,9 @@ impl TrafficStagingSimEngine {
         };
         self.total_exited = 0;
         self.spawn_blocked_backpressure = false;
+        self.spawn_paused = false;
+        self.applied_events.clear();
+        self.next_event_cursor = 0;
         self.rng = SplitMix64::new(self.cfg.seed);
         self.next_vehicle_id = 1;
         self.sim_time = 0.0;
@@ -1448,22 +1466,72 @@ impl TrafficStagingSimEngine {
         }
     }
 
+    fn events_compatible(
+        prev: &[(f64, StagingLiveAction)],
+        next: &[(f64, StagingLiveAction)],
+        sim_time: f64,
+    ) -> bool {
+        if next.len() < prev.len() {
+            return false;
+        }
+        for (a, b) in prev.iter().zip(next.iter()) {
+            if (a.0 - b.0).abs() > 1e-4 || a.1 != b.1 {
+                return false;
+            }
+        }
+        for &(ev_t, _) in &next[prev.len()..] {
+            if ev_t + 1e-4 < sim_time {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn advance_to(&mut self, target_elapsed_sec: f64) {
+        self.advance_to_with_events(target_elapsed_sec, &[]);
+    }
+
+    pub fn advance_to_with_events(
+        &mut self,
+        target_elapsed_sec: f64,
+        events: &[(f64, StagingLiveAction)],
+    ) {
         if !self.is_ready() {
             return;
         }
         let target = target_elapsed_sec.max(0.0);
-        if target + 1e-4 < self.sim_time {
+        let events_changed = !Self::events_compatible(&self.applied_events, events, self.sim_time);
+        if target + 1e-4 < self.sim_time || events_changed {
             self.reset();
         }
+        self.applied_events.clear();
+        self.applied_events.extend_from_slice(events);
+
         let max_steps = 18_000;
         let mut steps = 0;
         while self.sim_time + FIXED_DT <= target + 1e-9 && steps < max_steps {
+            self.apply_due_events();
             self.step(FIXED_DT);
             self.sim_time += FIXED_DT;
             steps += 1;
         }
+        self.apply_due_events();
         self.render_alpha_sec = (target - self.sim_time).clamp(0.0, FIXED_DT);
+    }
+
+    fn apply_due_events(&mut self) {
+        while self.next_event_cursor < self.applied_events.len() {
+            let (ev_t, act) = self.applied_events[self.next_event_cursor];
+            if ev_t > self.sim_time + 1e-4 {
+                break;
+            }
+            self.next_event_cursor += 1;
+            match act {
+                StagingLiveAction::SetSpawnPaused { paused } => {
+                    self.spawn_paused = paused;
+                }
+            }
+        }
     }
 
     fn poly_for_stage(&self, stage: VehicleStage) -> Option<&CompiledPoly> {
@@ -2261,6 +2329,10 @@ impl TrafficStagingSimEngine {
     }
 
     fn try_spawn_stage_12(&mut self, dt: f64) {
+        if self.spawn_paused {
+            self.spawn_blocked_backpressure = false;
+            return;
+        }
         let n12 = self.stage_12.len();
         let mut any_blocked = false;
         let mut all_blocked = n12 > 0;
@@ -2789,6 +2861,7 @@ impl TrafficStagingSimEngine {
             rr_56_sent_in_turn: self.rr_56.dispatched_in_turn,
             rr_56_batch_size: self.cfg.stage56_batch_size,
             spawn_blocked_backpressure: self.spawn_blocked_backpressure,
+            spawn_paused: self.spawn_paused,
         }
     }
 

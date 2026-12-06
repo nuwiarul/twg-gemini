@@ -1362,7 +1362,8 @@ pub fn traffic_visual_system(
                 sim.engine = TrafficStagingSimEngine::new(&cfg, state.geo_anchor);
             }
 
-            sim.engine.advance_to(track.distance_m);
+            sim.engine
+                .advance_to_with_events(track.distance_m, &track.staging_events);
             live_staging_statuses.insert(anim.id, sim.engine.live_status());
             for pose in sim.engine.active_poses() {
                 active_poses.push((anim.id, pose));

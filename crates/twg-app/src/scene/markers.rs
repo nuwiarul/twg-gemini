@@ -10059,6 +10059,14 @@ pub fn finish_active_draft(state: &mut AppState, api: &ApiClientBridge) {
                             "Jalur Kapal Pergi (Teal) disimpan! Kapal berangkat menyusuri garis ini saat penuh."
                                 .to_string()
                         }
+                        DrawingBoardingKind::Unload => {
+                            let idx = cfg.unload_lanes.len() + 1;
+                            cfg.unload_lanes
+                                .push(BoardingLane::new(format!("Bongkar {idx}"), geom));
+                            format!(
+                                "Jalur Bongkar {idx} (Ungu) ditambahkan! Kapal mode 'Bongkar -> Muat' akan mengeluarkan mobil lewat jalur ini dulu sebelum memuat antrean."
+                            )
+                        }
                     };
                     write_traffic_boarding_config(existing, &cfg);
                     let updated = existing.clone();

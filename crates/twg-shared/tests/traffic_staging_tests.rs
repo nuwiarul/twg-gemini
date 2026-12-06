@@ -383,3 +383,43 @@ fn t_junction_shared_trunk_merges_abc_without_overlap() {
         "Expected to observe a settled Holding phase after wave 1"
     );
 }
+
+#[test]
+fn staging_stop_spawn_drains_and_resumes() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let mut cfg = sample_port_config(anchor);
+    cfg.prefill_initial = false;
+    cfg.exit_pause_sec = 0.5;
+    cfg.exit_batch_count = 20;
+    cfg.cruise_speed_mps = 14.0;
+    cfg.crossing_speed_mps = 12.0;
+
+    let mut eng = TrafficStagingSimEngine::new(&cfg, anchor);
+    let events = vec![
+        (
+            4.0,
+            twg_shared::traffic_staging::StagingLiveAction::SetSpawnPaused { paused: true },
+        ),
+        (
+            70.0,
+            twg_shared::traffic_staging::StagingLiveAction::SetSpawnPaused { paused: false },
+        ),
+    ];
+
+    eng.advance_to_with_events(65.0, &events);
+    let st_empty = eng.live_status();
+    assert!(st_empty.spawn_paused);
+    assert_eq!(
+        st_empty.total_vehicles, 0,
+        "Expected all queued vehicles to drain completely to 0 when Stop Spawn is active"
+    );
+    assert!(st_empty.total_exited >= 2);
+
+    eng.advance_to_with_events(78.0, &events);
+    let st_resumed = eng.live_status();
+    assert!(!st_resumed.spawn_paused);
+    assert!(
+        st_resumed.total_vehicles > 0,
+        "Expected vehicles to resume spawning after Resume Spawn"
+    );
+}

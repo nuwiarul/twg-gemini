@@ -1154,6 +1154,8 @@ pub enum DrawingBoardingKind {
     VesselArrival,
     /// Draw / redraw Vessel Departure sea path (docking berth -> open sea)
     VesselDeparture,
+    /// Add a new Ship Unloading lane (Purple — from docked ship ramp out to exit endpoint)
+    Unload,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1515,6 +1517,8 @@ pub struct AnimRuntimeTrack {
     pub queue_manual_events: Vec<(f64, twg_shared::traffic_queue::QueueManualAction)>,
     /// Deterministic live diversion toggles `(elapsed_sec, is_diverted)` for `Pengalihan Arus`.
     pub diversion_events: Vec<(f64, bool)>,
+    /// Deterministic live actions `(elapsed_sec, StagingLiveAction)` for `Antrean Berantai`.
+    pub staging_events: Vec<(f64, twg_shared::traffic_staging::StagingLiveAction)>,
     /// Deterministic live actions `(elapsed_sec, GateLiveAction)` for `Gate Tiket`.
     pub gate_events: Vec<(f64, twg_shared::traffic_gate::GateLiveAction)>,
     /// Deterministic live actions `(elapsed_sec, BoardingLiveAction)` for `Masuk Kapal / Gedung`.
@@ -1687,6 +1691,7 @@ impl PlaybackState {
         entry.queue_clearance_at_sec = None;
         entry.queue_manual_events.clear();
         entry.diversion_events.clear();
+        entry.staging_events.clear();
         entry.gate_events.clear();
         entry.boarding_events.clear();
         self.clear_water_sinks_for_anim(anim_id);
@@ -1750,6 +1755,7 @@ impl PlaybackState {
         entry.queue_clearance_at_sec = None;
         entry.queue_manual_events.clear();
         entry.diversion_events.clear();
+        entry.staging_events.clear();
         entry.gate_events.clear();
         entry.boarding_events.clear();
         self.clear_water_sinks_for_anim(anim_id);
@@ -1837,6 +1843,29 @@ impl PlaybackState {
         let trig = explicit_elapsed_sec.unwrap_or(entry.distance_m).max(0.0);
         entry.diversion_events.push((trig, is_diverted));
         entry.diversion_events.sort_by(|a, b| {
+            a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        if entry.status == AnimRunStatus::Paused {
+            entry.status = AnimRunStatus::Playing;
+            self.playing = true;
+        }
+        Some(trig)
+    }
+
+    /// Records a live `Antrean Berantai` action (Stop/Resume Spawn).
+    pub fn push_staging_action(
+        &mut self,
+        anim_id: Uuid,
+        action: twg_shared::traffic_staging::StagingLiveAction,
+        explicit_elapsed_sec: Option<f64>,
+    ) -> Option<f64> {
+        let entry = self.tracks.get_mut(&anim_id)?;
+        if !matches!(entry.status, AnimRunStatus::Playing | AnimRunStatus::Paused) {
+            return None;
+        }
+        let trig = explicit_elapsed_sec.unwrap_or(entry.distance_m).max(0.0);
+        entry.staging_events.push((trig, action));
+        entry.staging_events.sort_by(|a, b| {
             a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
         });
         if entry.status == AnimRunStatus::Paused {

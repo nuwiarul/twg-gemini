@@ -1090,7 +1090,8 @@ pub fn draw_lines_and_routes_system(
                         Color::srgb(0.95, 0.24, 0.26),
                     );
                 }
-                // Sea routes (Vessel Mode): Cyan = Arrival, Amber/Gold = Departure
+                // Sea routes & Unload lanes (Vessel Mode):
+                // Cyan = Arrival, Amber/Gold = Departure, Purple = Ship Unloading exit
                 if cfg.target_mode == BoardingTargetMode::Vessel {
                     draw_brd_poly(
                         &mut gizmos,
@@ -1106,6 +1107,15 @@ pub fn draw_lines_and_routes_system(
                         BoardingLaneRef::VesselDeparture.encode(),
                         Color::srgb(0.96, 0.78, 0.20),
                     );
+                    for (i, l) in cfg.unload_lanes.iter().enumerate() {
+                        draw_brd_poly(
+                            &mut gizmos,
+                            &l.geom,
+                            l.enabled,
+                            BoardingLaneRef::Unload(i).encode(),
+                            Color::srgb(0.68, 0.36, 0.98),
+                        );
+                    }
                 }
                 // Auto transition preview curves: Orange (Pink -> Blue) & Green (Blue -> Red)
                 let (orange_br, green_br) = preview_auto_boarding_bridges(&cfg, state.geo_anchor);
@@ -1442,6 +1452,7 @@ pub fn draw_lines_and_routes_system(
                 Some((_, DrawingBoardingKind::Entry)) => Color::srgb(0.95, 0.24, 0.26),
                 Some((_, DrawingBoardingKind::VesselArrival)) => Color::srgb(0.12, 0.84, 0.96),
                 Some((_, DrawingBoardingKind::VesselDeparture)) => Color::srgb(0.96, 0.78, 0.20),
+                Some((_, DrawingBoardingKind::Unload)) => Color::srgb(0.68, 0.36, 0.98),
                 _ => Color::srgb(0.24, 0.54, 0.98),
             }
         } else if state.tool_mode == ToolMode::DrawTrafficStagingLane {
