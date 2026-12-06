@@ -435,6 +435,8 @@ pub fn draw_top_bar(
                         | ToolMode::DrawTrafficQueueLane
                         | ToolMode::DrawTrafficDiversionLane
                         | ToolMode::DrawTrafficStagingLane
+                        | ToolMode::DrawTrafficGateLane
+                        | ToolMode::DrawTrafficBoardingLane
                 ) && !state.draft_points_lnglat.is_empty()
                 {
                     let finish_btn = egui::Button::new(
@@ -455,6 +457,8 @@ pub fn draw_top_bar(
                         state.drawing_traffic_queue_is_manual = false;
                         state.drawing_diversion_target = None;
                         state.drawing_staging_target = None;
+                        state.drawing_gate_target = None;
+                        state.drawing_boarding_target = None;
                         state.tool_mode = ToolMode::Select;
                     }
                 }
@@ -724,6 +728,60 @@ pub fn broadcast_tactical_diversion_toggle_cmd(
         payload: serde_json::json!({
             "anim_id": anim_id,
             "is_diverted": is_diverted,
+            "trigger_elapsed_sec": trigger_elapsed_sec,
+        }),
+        save_history: false,
+    }));
+}
+
+pub fn broadcast_tactical_gate_action_cmd(
+    state: &AppState,
+    ws: &WsClientBridge,
+    anim_id: uuid::Uuid,
+    action: twg_shared::traffic_gate::GateLiveAction,
+    trigger_elapsed_sec: f64,
+) {
+    if state.offline_preview || !state.is_tactical_live() {
+        return;
+    }
+    let Some(sk) = &state.active_skenario else {
+        return;
+    };
+    ws.send(WsOutCommand::SendCommand(TacticalCommand {
+        operasi_id: sk.operasi_id,
+        skenario_id: sk.id,
+        marker_id: None,
+        command: "traffic_gate_action".into(),
+        payload: serde_json::json!({
+            "anim_id": anim_id,
+            "gate_action": action,
+            "trigger_elapsed_sec": trigger_elapsed_sec,
+        }),
+        save_history: false,
+    }));
+}
+
+pub fn broadcast_tactical_boarding_action_cmd(
+    state: &AppState,
+    ws: &WsClientBridge,
+    anim_id: uuid::Uuid,
+    action: twg_shared::traffic_boarding::BoardingLiveAction,
+    trigger_elapsed_sec: f64,
+) {
+    if state.offline_preview || !state.is_tactical_live() {
+        return;
+    }
+    let Some(sk) = &state.active_skenario else {
+        return;
+    };
+    ws.send(WsOutCommand::SendCommand(TacticalCommand {
+        operasi_id: sk.operasi_id,
+        skenario_id: sk.id,
+        marker_id: None,
+        command: "traffic_boarding_action".into(),
+        payload: serde_json::json!({
+            "anim_id": anim_id,
+            "boarding_action": action,
             "trigger_elapsed_sec": trigger_elapsed_sec,
         }),
         save_history: false,

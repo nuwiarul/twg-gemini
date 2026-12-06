@@ -1,0 +1,221 @@
+use twg_shared::{
+    geo::GeoAnchor,
+    traffic_anim::TrafficVehicleEntry,
+    traffic_boarding::{
+        BOARDING_VESSEL_ID_BASE, BoardingLane, BoardingLaneRef, BoardingLiveAction,
+        BoardingTargetMode, BoardingVesselEntry, TrafficBoardingConfig, TrafficBoardingSimEngine,
+        VesselOrderMode, build_parallel_boarding_lane,
+    },
+};
+
+fn pt(anchor: GeoAnchor, x: f64, z: f64) -> [f64; 3] {
+    let (lng, lat, _) = anchor.local_to_lng_lat_alt([x as f32, 0.0, z as f32]);
+    [lng, lat, 0.0]
+}
+
+fn sample_vehicle_pool() -> Vec<TrafficVehicleEntry> {
+    vec![TrafficVehicleEntry {
+        model_path: "models/kendaraans/avanza.glb".into(),
+        name: "Avanza".into(),
+        scale: 1.0,
+        length_m: 4.5,
+        weight: 1.0,
+        rot_y_offset_deg: 0.0,
+    }]
+}
+
+fn sample_vessel_pool() -> Vec<BoardingVesselEntry> {
+    vec![
+        BoardingVesselEntry::new("models/kapals/ferry_a.glb", "KMP Kapal A", 6),
+        BoardingVesselEntry::new("models/kapals/ferry_b.glb", "KMP Kapal B", 10),
+    ]
+}
+
+fn sample_vessel_config(anchor: GeoAnchor) -> TrafficBoardingConfig {
+    let w1 = BoardingLane::new("Antrean 1", vec![pt(anchor, -40.0, -6.0), pt(anchor, -10.0, -6.0)]);
+    let w2 = build_parallel_boarding_lane(&w1, 4.0, true, "Antrean 2").unwrap();
+    let w3 = build_parallel_boarding_lane(&w2, 4.0, true, "Antrean 3").unwrap();
+    let w4 = build_parallel_boarding_lane(&w3, 4.0, true, "Antrean 4").unwrap();
+
+    TrafficBoardingConfig {
+        target_mode: BoardingTargetMode::Vessel,
+        spawn_lanes: vec![BoardingLane::new(
+            "Spawn 1",
+            vec![pt(anchor, -110.0, 0.0), pt(anchor, -58.0, 0.0)],
+        )],
+        waiting_lanes: vec![w1, w2, w3, w4],
+        entry_lanes: vec![BoardingLane::new(
+            "Masuk 1",
+            vec![pt(anchor, 8.0, 0.0), pt(anchor, 30.0, 0.0)],
+        )],
+        vessel_arrival_geom: vec![pt(anchor, 35.0, -80.0), pt(anchor, 35.0, 0.0)],
+        vessel_departure_geom: vec![pt(anchor, 35.0, 0.0), pt(anchor, 35.0, 80.0)],
+        vehicle_pool: sample_vehicle_pool(),
+        vessel_pool: sample_vessel_pool(),
+        vessel_order: VesselOrderMode::RoundRobin,
+        vessel_speed_mps: 10.0,
+        vessel_ramp_delay_sec: 1.0,
+        vessel_next_arrival_delay_sec: 0.5,
+        vessel_start_docked: true,
+        round_robin_batch: 2,
+        prefill_waiting_queue: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn vessel_mode_alternates_two_ships_and_keeps_green_red_empty_while_waiting() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let cfg = sample_vessel_config(anchor);
+    assert!(cfg.has_playable_setup());
+
+    let mut eng = TrafficBoardingSimEngine::new(&cfg, anchor);
+
+    // At t=0: Orange+Blue+Pink prefilled, Green+Red MUST be 100% empty!
+    let st0 = eng.live_status();
+    assert_eq!(st0.vehicles_in_boarding_zone, 0);
+    assert!(st0.vehicles_waiting >= 12);
+    assert_eq!(st0.current_capacity, 6);
+    assert_eq!(st0.active_vessel_name.as_deref(), Some("KMP Kapal A"));
+
+    let mut saw_two_ships_simultaneously = false;
+    let mut saw_ship_b_boarding = false;
+    let mut saw_waiting_empty_boarding_zone = false;
+
+    for step in 1..=600 {
+        let t = step as f64 * 0.1;
+        eng.advance_to(t, &[]);
+        let st = eng.live_status();
+        let poses = eng.active_poses();
+
+        let ship_count = poses
+            .iter()
+            .filter(|p| (p.vehicle_id & BOARDING_VESSEL_ID_BASE) != 0)
+            .count();
+        if ship_count >= 2 {
+            saw_two_ships_simultaneously = true;
+        }
+        if st.active_vessel_name.as_deref() == Some("KMP Kapal B") && st.current_capacity == 10 {
+            saw_ship_b_boarding = true;
+        }
+        if !st.boarding_open && st.phase_label.contains("Mendekat") {
+            assert_eq!(
+                st.vehicles_in_boarding_zone, 0,
+                "Green & Red MUST be completely empty while waiting for next ship to arrive! t={t:.1}s"
+            );
+            saw_waiting_empty_boarding_zone = true;
+        }
+
+        // Verify zero 2D overlap among all vehicles
+        let vehs: Vec<_> = poses
+            .iter()
+            .filter(|p| (p.vehicle_id & BOARDING_VESSEL_ID_BASE) == 0)
+            .collect();
+        for i in 0..vehs.len() {
+            for j in (i + 1)..vehs.len() {
+                let dx = (vehs[i].x - vehs[j].x) as f64;
+                let dz = (vehs[i].z - vehs[j].z) as f64;
+                if dz.abs() < 1.8 {
+                    assert!(
+                        dx.abs() >= 3.6,
+                        "Vehicle overlap at t={t:.1}s between {} ({:.2},{:.2}) and {} ({:.2},{:.2})",
+                        vehs[i].vehicle_id,
+                        vehs[i].x,
+                        vehs[i].z,
+                        vehs[j].vehicle_id,
+                        vehs[j].x,
+                        vehs[j].z
+                    );
+                }
+            }
+        }
+    }
+
+    assert!(
+        saw_two_ships_simultaneously,
+        "Expected departing Ship A and arriving Ship B to be active simultaneously"
+    );
+    assert!(
+        saw_ship_b_boarding,
+        "Expected KMP Kapal B (capacity 10) to dock and board after Kapal A departed"
+    );
+    assert!(
+        saw_waiting_empty_boarding_zone,
+        "Expected to observe empty Green+Red zone while waiting for Ship B arrival"
+    );
+    assert!(eng.live_status().vessels_departed >= 1);
+    assert!(eng.live_status().total_boarded >= 10);
+}
+
+#[test]
+fn building_mode_pauses_when_full_releases_random_slots_and_syncs_deterministically() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let mut cfg = sample_vessel_config(anchor);
+    cfg.target_mode = BoardingTargetMode::Building;
+    cfg.building_capacity = 8;
+    cfg.building_initial_occupancy = 0;
+    cfg.building_full_pause_min_sec = 2.0;
+    cfg.building_full_pause_max_sec = 3.0;
+    cfg.building_release_min = 3;
+    cfg.building_release_max = 6;
+    // Add a 2nd Red entry lane sharing the same building capacity!
+    let e2 = build_parallel_boarding_lane(&cfg.entry_lanes[0], 4.0, true, "Masuk 2").unwrap();
+    cfg.entry_lanes.push(e2);
+    assert!(cfg.has_playable_setup());
+
+    let mut op = TrafficBoardingSimEngine::new(&cfg, anchor);
+    let mut big = TrafficBoardingSimEngine::new(&cfg, anchor);
+
+    let mut saw_full_pause = false;
+    let mut saw_post_release_refill = false;
+
+    for step in 1..=450 {
+        let t = step as f64 * 0.1;
+        op.advance_to(t, &[]);
+        big.advance_to(t, &[]);
+        let st = op.live_status();
+        if st.pause_remaining_sec > 0.0 {
+            saw_full_pause = true;
+            assert_eq!(
+                st.vehicles_in_boarding_zone, 0,
+                "Green & Red MUST be empty during Building full pause! t={t:.1}s"
+            );
+            assert_eq!(st.current_occupancy, 8);
+        }
+        if saw_full_pause && st.total_boarded > 8 {
+            saw_post_release_refill = true;
+        }
+    }
+
+    assert!(saw_full_pause, "Expected Building to pause when full (8/8)");
+    assert!(
+        saw_post_release_refill,
+        "Expected Building to randomly release slots and board more vehicles"
+    );
+
+    // Deterministic live event check (Operator vs Layar Besar bit-identical)
+    let ev = vec![(50.0, BoardingLiveAction::ReleaseBuildingRandom)];
+    op.advance_to(52.0, &ev);
+    big.advance_to(52.0, &ev);
+    let p1 = op.active_poses();
+    let p2 = big.active_poses();
+    assert_eq!(p1.len(), p2.len());
+    for (a, b) in p1.iter().zip(p2.iter()) {
+        assert_eq!(a.vehicle_id, b.vehicle_id);
+        assert_eq!(a.x.to_bits(), b.x.to_bits());
+        assert_eq!(a.z.to_bits(), b.z.to_bits());
+    }
+}
+
+#[test]
+fn boarding_lane_ref_roundtrip() {
+    for r in [
+        BoardingLaneRef::Spawn(0),
+        BoardingLaneRef::Waiting(3),
+        BoardingLaneRef::Entry(1),
+        BoardingLaneRef::VesselArrival,
+        BoardingLaneRef::VesselDeparture,
+    ] {
+        assert_eq!(BoardingLaneRef::decode(r.encode()), r);
+    }
+}

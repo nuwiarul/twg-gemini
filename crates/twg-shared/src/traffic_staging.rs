@@ -1117,6 +1117,8 @@ pub struct TrafficStagingSimEngine {
     vehicles: Vec<StagingVehicle>,
     rr_23: RoundRobinGate,
     rr_56: RoundRobinGate,
+    /// Brief per-lane cooldown for upstream T-junction backfill onto empty upper sections of Stage 6–7.
+    backfill_67_cooldown: Vec<f64>,
     exit_gate: ExitGatePhase,
     total_exited: u64,
     spawn_blocked_backpressure: bool,
@@ -1222,6 +1224,7 @@ impl TrafficStagingSimEngine {
             }
         }
 
+        let n456 = stage_456.len();
         let mut engine = Self {
             rng: SplitMix64::new(clean.seed),
             cfg: clean,
@@ -1235,6 +1238,7 @@ impl TrafficStagingSimEngine {
             vehicles: Vec::new(),
             rr_23: RoundRobinGate::new(),
             rr_56: RoundRobinGate::new(),
+            backfill_67_cooldown: vec![0.0; n456],
             exit_gate: ExitGatePhase::Holding {
                 front_arrived: false,
                 timer_sec: 0.0,
@@ -1263,6 +1267,7 @@ impl TrafficStagingSimEngine {
         self.vehicles.clear();
         self.rr_23.reset();
         self.rr_56.reset();
+        self.backfill_67_cooldown.fill(0.0);
         self.exit_gate = ExitGatePhase::Holding {
             front_arrived: false,
             timer_sec: 0.0,
@@ -1617,8 +1622,9 @@ impl TrafficStagingSimEngine {
         self.update_exit_gate(dt);
 
         // 2. Dispatch transitions downstream-to-upstream so freed space propagates cleanly!
-        //    (a) Stage 5–6 -> Stage 6–7 (Stateful Round-Robin A, B, C)
+        //    (a) Stage 5–6 -> Stage 6–7 (Stateful Round-Robin A, B, C + upstream backfill on empty 6–7)
         self.try_dispatch_56_to_67(dt);
+        self.try_backfill_upstream_67(dt);
         //    (b) Stage 4–5 -> Stage 5–6 (1-to-1 paired)
         self.try_dispatch_45_to_56();
         //    (c) Stage 2–3 -> Zone 3–4 -> Stage 4–5 (Stateful Round-Robin D, E, F, G)
@@ -1738,8 +1744,10 @@ impl TrafficStagingSimEngine {
                         return None;
                     }
                 } else {
-                    // Upstream of merge point: must not already be poking into our rear bumper!
-                    if v_front > entry_rear - gap * 0.45 {
+                    // Upstream of merge point: account for approaching car's braking distance + bridge transit time
+                    // so we NEVER jump out directly in front of an oncoming vehicle on Stage 6–7!
+                    let stopping_reach = v_front + (v.speed * v.speed) / (2.0 * 5.5) + v.speed * 0.45;
+                    if stopping_reach > entry_rear - gap * 0.65 {
                         return None;
                     }
                 }
@@ -1860,7 +1868,7 @@ impl TrafficStagingSimEngine {
             return None;
         }
 
-        let yield_stop_s = (mb.merge_s - 0.5 * ready_len - gap).max(0.0);
+        let yield_stop_s = (mb.merge_s - 0.5 * ready_len - gap - 0.6).max(0.0);
         if yield_stop_s <= 0.5 {
             return None;
         }
@@ -1963,6 +1971,113 @@ impl TrafficStagingSimEngine {
             }
         } else {
             self.rr_56.empty_wait_sec = 0.0;
+        }
+    }
+
+    /// Keeps empty upstream sections of Stage 6–7 filled whenever the active round-robin lane `cur`
+    /// merges further downstream (e.g., `cur` is Jalur C at the bottom corner while the upper vertical
+    /// stretch of 6–7 near Jalur A / Jalur B has empty road!). Never alters `rr_56`'s saved turn.
+    fn try_backfill_upstream_67(&mut self, dt: f64) {
+        let n56 = self.stage_456.len();
+        let n67 = self.stage_67.len();
+        if n56 <= 1 || n67 == 0 {
+            return;
+        }
+        if self.backfill_67_cooldown.len() != n56 {
+            self.backfill_67_cooldown.resize(n56, 0.0);
+        }
+        for c in &mut self.backfill_67_cooldown {
+            *c = (*c - dt).max(0.0);
+        }
+
+        let cur = self.rr_56.current_lane % n56;
+        let Some((cur_target_67, cur_merge_s)) = (0..n67)
+            .map(|m| (m, &self.bridges_56_67[cur * n67 + m]))
+            .min_by(|a, b| {
+                a.1.proj_dist
+                    .partial_cmp(&b.1.proj_dist)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(m, mb)| (m, mb.merge_s))
+        else {
+            return;
+        };
+
+        if cur_merge_s <= 2.0 {
+            // `cur` is already at the very top/start of Stage 6–7; no lanes exist strictly upstream of it.
+            return;
+        }
+
+        let yield_line = self.active_67_merge_yield_line();
+        let gap = self.cfg.min_safe_gap_m;
+
+        // Collect upstream Stage 5–6 lanes targeting the same Stage 6–7 line, ordered closest-to-tail first
+        // (largest `merge_s` first, e.g., Jalur B then Jalur A) so lower gaps fill cleanly first.
+        let mut candidates: Vec<(usize, usize, f64)> = (0..n56)
+            .filter(|&u| u != cur && self.backfill_67_cooldown[u] <= 0.0)
+            .filter_map(|u| {
+                let (m, mb) = (0..n67)
+                    .map(|m| (m, &self.bridges_56_67[u * n67 + m]))
+                    .min_by(|a, b| {
+                        a.1.proj_dist
+                            .partial_cmp(&b.1.proj_dist)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })?;
+                if m == cur_target_67 && mb.merge_s + 2.0 < cur_merge_s {
+                    Some((u, m, mb.merge_s))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        candidates.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+
+        for (u, target_67, merge_s_u) in candidates {
+            let Some((veh_idx, veh_len)) = self.front_ready_vehicle_on(
+                VehicleStage::Stage56 { corridor_idx: u },
+                self.stage_456[u].poly_56.total_len,
+            ) else {
+                continue;
+            };
+
+            // If `cur` has an active polite yield line right upstream of `cur_merge_s`, ensure
+            // backfilled vehicles enter strictly behind that yield line so `cur`'s turn stays clean!
+            if let Some((y_lane, yield_stop_s)) = yield_line
+                && y_lane == target_67
+                && (merge_s_u + 0.5 * veh_len + gap) > yield_stop_s
+            {
+                continue;
+            }
+
+            if self
+                .available_merge_space_on_67(target_67, merge_s_u, veh_len)
+                .is_none()
+            {
+                continue;
+            }
+
+            let bridge_exists = self.bridges_56_67[u * n67 + target_67]
+                .bridge_poly
+                .is_some();
+            if bridge_exists {
+                self.vehicles[veh_idx].stage = VehicleStage::Bridge56To67 {
+                    from_56_idx: u,
+                    to_67_idx: target_67,
+                };
+                self.vehicles[veh_idx].s = 0.0;
+            } else {
+                let lane_67_len = self.stage_67[target_67].poly.total_len;
+                let entry_s = if merge_s_u > 0.5 {
+                    merge_s_u.clamp(0.5 * veh_len, (lane_67_len - 0.5 * veh_len).max(0.0))
+                } else {
+                    0.0
+                };
+                self.vehicles[veh_idx].stage = VehicleStage::Stage67 {
+                    lane_idx: target_67,
+                };
+                self.vehicles[veh_idx].s = entry_s;
+            }
+            self.backfill_67_cooldown[u] = 0.28;
         }
     }
 
@@ -2260,6 +2375,38 @@ impl TrafficStagingSimEngine {
                     if bumper_gap < min_headway {
                         min_headway = bumper_gap;
                         leader_speed = other.speed;
+                    }
+                }
+            }
+
+            // (1b) If on Stage 6–7, ALSO treat any vehicle currently mid-bridge (`Bridge56To67`)
+            // merging ahead of us on the SAME Stage 6–7 lane as an active leader so we yield smoothly!
+            if let VehicleStage::Stage67 { lane_idx } = v.stage {
+                for j in 0..n {
+                    if i == j {
+                        continue;
+                    }
+                    let other = &self.vehicles[j];
+                    if !other.is_despawning
+                        && let VehicleStage::Bridge56To67 {
+                            from_56_idx,
+                            to_67_idx,
+                        } = other.stage
+                        && to_67_idx == lane_idx
+                    {
+                        let other_ms = self
+                            .bridges_56_67
+                            .get(from_56_idx * n67 + to_67_idx)
+                            .map(|mb| mb.merge_s)
+                            .unwrap_or(0.0);
+                        if other_ms > v.s {
+                            let bumper_gap =
+                                (other_ms - 0.5 * other.length_m) - (v.s + 0.5 * v.length_m);
+                            if bumper_gap < min_headway {
+                                min_headway = bumper_gap;
+                                leader_speed = 0.0;
+                            }
+                        }
                     }
                 }
             }

@@ -55,6 +55,14 @@ use twg_shared::{
         StagingLane, StagingPairedLane, TRAFFIC_STAGING_ANIM_TYPE, TrafficStagingConfig,
         is_traffic_staging_anim, parse_traffic_staging_config, write_traffic_staging_config,
     },
+    traffic_gate::{
+        GateBoothLane, GateSimpleLane, TRAFFIC_GATE_ANIM_TYPE, TrafficGateConfig,
+        is_traffic_gate_anim, parse_traffic_gate_config, write_traffic_gate_config,
+    },
+    traffic_boarding::{
+        BoardingLane, BoardingVesselEntry, TRAFFIC_BOARDING_ANIM_TYPE, TrafficBoardingConfig,
+        is_traffic_boarding_anim, parse_traffic_boarding_config, write_traffic_boarding_config,
+    },
 };
 use uuid::Uuid;
 
@@ -112,8 +120,8 @@ use crate::{
         viewport_shading::IgnoreViewportShading,
     },
     state::{
-        AppScreen, AppState, DrawingStagingKind, PlaybackState, SelectedEntity, ToolMode,
-        UiPointerState,
+        AppScreen, AppState, DrawingBoardingKind, DrawingGateKind, DrawingStagingKind,
+        PlaybackState, SelectedEntity, ToolMode, UiPointerState,
     },
 };
 
@@ -4920,6 +4928,8 @@ pub fn map_interaction_system(
                     && !is_traffic_queue_anim(a)
                     && !is_traffic_diversion_anim(a)
                     && !is_traffic_staging_anim(a)
+                    && !is_traffic_gate_anim(a)
+                    && !is_traffic_boarding_anim(a)
                     && a.geom.len() >= 2
             })
         && route_edit.editing_anim_id != Some(sel_id)
@@ -5070,6 +5080,8 @@ pub fn map_interaction_system(
                     | ToolMode::DrawTrafficQueueLane
                     | ToolMode::DrawTrafficDiversionLane
                     | ToolMode::DrawTrafficStagingLane
+                    | ToolMode::DrawTrafficGateLane
+                    | ToolMode::DrawTrafficBoardingLane
             )
             && !state.draft_points_lnglat.is_empty()
         {
@@ -5124,6 +5136,21 @@ pub fn map_interaction_system(
                 state.tool_mode = ToolMode::Select;
                 state.status_banner =
                     Some("Penggambaran Jalur Antrean Berantai dibatalkan.".into());
+                return;
+            }
+            if state.tool_mode == ToolMode::DrawTrafficGateLane {
+                state.draft_points_lnglat.clear();
+                state.drawing_gate_target = None;
+                state.tool_mode = ToolMode::Select;
+                state.status_banner = Some("Penggambaran Jalur Gate Tiket dibatalkan.".into());
+                return;
+            }
+            if state.tool_mode == ToolMode::DrawTrafficBoardingLane {
+                state.draft_points_lnglat.clear();
+                state.drawing_boarding_target = None;
+                state.tool_mode = ToolMode::Select;
+                state.status_banner =
+                    Some("Penggambaran Jalur Masuk Kapal / Gedung dibatalkan.".into());
                 return;
             }
             if state.tool_mode == ToolMode::PickShootMarker {
@@ -6438,6 +6465,8 @@ pub fn map_interaction_system(
                     && !is_traffic_queue_anim(a)
                     && !is_traffic_diversion_anim(a)
                     && !is_traffic_staging_anim(a)
+                    && !is_traffic_gate_anim(a)
+                    && !is_traffic_boarding_anim(a)
                     && a.geom.len() >= 2
             });
                     let clicked_traffic_lane = clicked_anim.as_ref().and_then(|a| {
@@ -6445,6 +6474,8 @@ pub fn map_interaction_system(
                             || is_traffic_queue_anim(a)
                             || is_traffic_diversion_anim(a)
                             || is_traffic_staging_anim(a)
+                            || is_traffic_gate_anim(a)
+                            || is_traffic_boarding_anim(a)
                         {
                             hit_test_traffic_lane_index(cursor_px, &state, a, camera, cam_gtf)
                                 .or(Some(0))
@@ -6505,7 +6536,9 @@ pub fn map_interaction_system(
         | ToolMode::DrawTrafficLane
         | ToolMode::DrawTrafficQueueLane
         | ToolMode::DrawTrafficDiversionLane
-        | ToolMode::DrawTrafficStagingLane => {
+        | ToolMode::DrawTrafficStagingLane
+        | ToolMode::DrawTrafficGateLane
+        | ToolMode::DrawTrafficBoardingLane => {
             if playback.play_test_mode {
                 return;
             }
@@ -9802,6 +9835,389 @@ pub fn finish_active_draft(state: &mut AppState, api: &ApiClientBridge) {
             }
             state.tool_mode = ToolMode::Select;
             state.new_traffic_staging_name = format!("Antrean Berantai {}", st_cnt + 1);
+        }
+        ToolMode::DrawTrafficGateLane => {
+            if pts.len() < 2 {
+                state.status_banner =
+                    Some("Jalur Gate Tiket butuh minimal 2 titik waypoint.".into());
+                return;
+            }
+            let geom: Vec<[f64; 3]> = pts.into_iter().map(|[lng, lat]| [lng, lat, 0.0]).collect();
+
+            if let Some((target_aid, kind)) = state.drawing_gate_target.take() {
+                if let Some(existing) = state
+                    .anims
+                    .iter_mut()
+                    .find(|a| a.id == target_aid && is_traffic_gate_anim(a))
+                {
+                    let mut cfg = parse_traffic_gate_config(existing);
+                    match kind {
+                        DrawingGateKind::Approach => {
+                            let idx = cfg.approach_lanes.len() + 1;
+                            cfg.approach_lanes
+                                .push(GateSimpleLane::new(format!("Pendekat {idx}"), geom));
+                            write_traffic_gate_config(existing, &cfg);
+                            let updated = existing.clone();
+                            state.selected = SelectedEntity::Anim(target_aid);
+                            state.anim_edit = Some(updated);
+                            state.dirty_anim_ids.insert(target_aid);
+                            state.status_banner = Some(format!(
+                                "Jalur Pendekat {idx} ditambahkan! Kendaraan otomatis memilih gardu terpendek."
+                            ));
+                        }
+                        DrawingGateKind::Booth => {
+                            let idx = cfg.booth_lanes.len() + 1;
+                            cfg.booth_lanes
+                                .push(GateBoothLane::new(format!("Gardu {idx}"), geom));
+                            write_traffic_gate_config(existing, &cfg);
+                            let updated = existing.clone();
+                            state.selected = SelectedEntity::Anim(target_aid);
+                            state.anim_edit = Some(updated);
+                            state.dirty_anim_ids.insert(target_aid);
+                            state.status_banner = Some(format!(
+                                "Gardu {idx} ditambahkan dengan Palang Pintu 3D otomatis!"
+                            ));
+                        }
+                        DrawingGateKind::Exit => {
+                            let idx = cfg.exit_lanes.len() + 1;
+                            cfg.exit_lanes
+                                .push(GateSimpleLane::new(format!("Keluar {idx}"), geom));
+                            write_traffic_gate_config(existing, &cfg);
+                            let updated = existing.clone();
+                            state.selected = SelectedEntity::Anim(target_aid);
+                            state.anim_edit = Some(updated);
+                            state.dirty_anim_ids.insert(target_aid);
+                            state.status_banner = Some(format!(
+                                "Jalur Keluar {idx} ditambahkan! Semua gardu otomatis menyatu ke jalur keluar."
+                            ));
+                        }
+                    }
+                }
+                state.tool_mode = ToolMode::Select;
+                return;
+            }
+
+            let gt_cnt = state
+                .anims
+                .iter()
+                .filter(|a| is_traffic_gate_anim(a))
+                .count()
+                + 1;
+            let name = if state.new_traffic_gate_name.trim().is_empty() {
+                format!("Gate Tiket {gt_cnt}")
+            } else {
+                state.new_traffic_gate_name.trim().to_string()
+            };
+
+            let mut auto_pool: Vec<TrafficVehicleEntry> = state
+                .catalog
+                .iter()
+                .filter(|m| {
+                    let cat = m.category.to_lowercase();
+                    m.ready
+                        && state.is_model_path_allowed(&m.model_path)
+                        && (cat.contains("kendaraan") || cat.contains("vehicle"))
+                })
+                .take(4)
+                .map(|m| TrafficVehicleEntry {
+                    model_path: m.model_path.clone(),
+                    name: m.name.clone(),
+                    scale: 1.0,
+                    length_m: TrafficVehicleEntry::estimate_length_m(&m.name, &m.model_path),
+                    weight: 1.0,
+                    rot_y_offset_deg: m.default_rotation_deg[1],
+                })
+                .collect();
+            if auto_pool.is_empty() {
+                auto_pool = state
+                    .catalog
+                    .iter()
+                    .filter(|m| m.ready && state.is_model_path_allowed(&m.model_path))
+                    .take(2)
+                    .map(|m| TrafficVehicleEntry {
+                        model_path: m.model_path.clone(),
+                        name: m.name.clone(),
+                        scale: 1.0,
+                        length_m: TrafficVehicleEntry::estimate_length_m(&m.name, &m.model_path),
+                        weight: 1.0,
+                        rot_y_offset_deg: m.default_rotation_deg[1],
+                    })
+                    .collect();
+            }
+
+            let cfg = TrafficGateConfig {
+                booth_lanes: vec![GateBoothLane::new("Gardu 1", geom.clone())],
+                vehicle_pool: auto_pool,
+                seed: 20_261_207_u64.wrapping_add((state.anims.len() as u64 + 1) * 7919),
+                ..Default::default()
+            };
+            let data = serde_json::json!({ "traffic_gate": cfg });
+            let sort_order = (state.anims.len() + 1) as i32;
+
+            if state.offline_preview {
+                let now = chrono::Utc::now();
+                let a = Anim {
+                    id: Uuid::new_v4(),
+                    operasi_id: sk.operasi_id,
+                    skenario_id: sk.id,
+                    marker_id: None,
+                    name: name.clone(),
+                    anim_type: TRAFFIC_GATE_ANIM_TYPE.to_string(),
+                    sort_order,
+                    speed: 9.5,
+                    duration_sec: 0.0,
+                    replay: false,
+                    autoplay: false,
+                    geom,
+                    data,
+                    created_by: state.current_user_id(),
+                    allowed_user_ids: Vec::new(),
+                    created_at: now,
+                    updated_at: now,
+                };
+                let aid = a.id;
+                state.selected = SelectedEntity::Anim(aid);
+                state.anim_edit = Some(a.clone());
+                state.marker_edit = None;
+                state.building_edit = None;
+                state.line_edit = None;
+                state.text_edit = None;
+                state.anims.push(a);
+                state.status_banner = Some(format!(
+                    "Gate Tiket '{name}' dibuat dengan Gardu 1 & Palang 3D! Klik '+ Duplikat Gardu Sejajar' atau Preview di Inspector."
+                ));
+            } else if let Some(auth) = current_auth(state) {
+                api.send(ApiCommand::CreateAnim {
+                    auth,
+                    req: CreateAnimRequest {
+                        operasi_id: sk.operasi_id,
+                        skenario_id: sk.id,
+                        marker_id: None,
+                        name,
+                        anim_type: TRAFFIC_GATE_ANIM_TYPE.to_string(),
+                        sort_order,
+                        speed: 9.5,
+                        duration_sec: 0.0,
+                        replay: false,
+                        autoplay: false,
+                        geom,
+                        data,
+                        allowed_user_ids: Vec::new(),
+                    },
+                });
+            }
+            state.tool_mode = ToolMode::Select;
+            state.new_traffic_gate_name = format!("Gate Tiket {}", gt_cnt + 1);
+        }
+        ToolMode::DrawTrafficBoardingLane => {
+            if pts.len() < 2 {
+                state.status_banner =
+                    Some("Jalur Masuk Kapal / Gedung butuh minimal 2 titik waypoint.".into());
+                return;
+            }
+            let geom: Vec<[f64; 3]> = pts.into_iter().map(|[lng, lat]| [lng, lat, 0.0]).collect();
+
+            if let Some((target_aid, kind)) = state.drawing_boarding_target.take() {
+                if let Some(existing) = state
+                    .anims
+                    .iter_mut()
+                    .find(|a| a.id == target_aid && is_traffic_boarding_anim(a))
+                {
+                    let mut cfg = parse_traffic_boarding_config(existing);
+                    let msg = match kind {
+                        DrawingBoardingKind::Spawn => {
+                            let idx = cfg.spawn_lanes.len() + 1;
+                            cfg.spawn_lanes
+                                .push(BoardingLane::new(format!("Spawn {idx}"), geom));
+                            format!(
+                                "Jalur Spawn {idx} (Pink) ditambahkan! Transisi Orange ke jalur Biru terhubung otomatis."
+                            )
+                        }
+                        DrawingBoardingKind::Waiting => {
+                            let idx = cfg.waiting_lanes.len() + 1;
+                            cfg.waiting_lanes
+                                .push(BoardingLane::new(format!("Antrean {idx}"), geom));
+                            format!(
+                                "Jalur Antrean {idx} (Biru) ditambahkan! Gunakan '+ Duplikat Sejajar' untuk jalur paralel."
+                            )
+                        }
+                        DrawingBoardingKind::Entry => {
+                            let idx = cfg.entry_lanes.len() + 1;
+                            cfg.entry_lanes
+                                .push(BoardingLane::new(format!("Masuk {idx}"), geom));
+                            format!(
+                                "Jalur Masuk {idx} (Merah) ditambahkan! Transisi Hijau dari jalur Biru terhubung otomatis."
+                            )
+                        }
+                        DrawingBoardingKind::VesselArrival => {
+                            cfg.vessel_arrival_geom = geom;
+                            "Jalur Kapal Datang (Cyan) disimpan! Titik akhir garis menjadi titik sandar dermaga."
+                                .to_string()
+                        }
+                        DrawingBoardingKind::VesselDeparture => {
+                            cfg.vessel_departure_geom = geom;
+                            "Jalur Kapal Pergi (Teal) disimpan! Kapal berangkat menyusuri garis ini saat penuh."
+                                .to_string()
+                        }
+                    };
+                    write_traffic_boarding_config(existing, &cfg);
+                    let updated = existing.clone();
+                    state.selected = SelectedEntity::Anim(target_aid);
+                    state.anim_edit = Some(updated);
+                    state.dirty_anim_ids.insert(target_aid);
+                    state.status_banner = Some(msg);
+                }
+                state.tool_mode = ToolMode::Select;
+                return;
+            }
+
+            let brd_cnt = state
+                .anims
+                .iter()
+                .filter(|a| is_traffic_boarding_anim(a))
+                .count()
+                + 1;
+            let name = if state.new_traffic_boarding_name.trim().is_empty() {
+                format!("Masuk Kapal / Gedung {brd_cnt}")
+            } else {
+                state.new_traffic_boarding_name.trim().to_string()
+            };
+
+            let mut auto_pool: Vec<TrafficVehicleEntry> = state
+                .catalog
+                .iter()
+                .filter(|m| {
+                    let cat = m.category.to_lowercase();
+                    m.ready
+                        && state.is_model_path_allowed(&m.model_path)
+                        && (cat.contains("kendaraan") || cat.contains("vehicle"))
+                })
+                .take(4)
+                .map(|m| TrafficVehicleEntry {
+                    model_path: m.model_path.clone(),
+                    name: m.name.clone(),
+                    scale: 1.0,
+                    length_m: TrafficVehicleEntry::estimate_length_m(&m.name, &m.model_path),
+                    weight: 1.0,
+                    rot_y_offset_deg: m.default_rotation_deg[1],
+                })
+                .collect();
+            if auto_pool.is_empty() {
+                auto_pool = state
+                    .catalog
+                    .iter()
+                    .filter(|m| m.ready && state.is_model_path_allowed(&m.model_path))
+                    .take(2)
+                    .map(|m| TrafficVehicleEntry {
+                        model_path: m.model_path.clone(),
+                        name: m.name.clone(),
+                        scale: 1.0,
+                        length_m: TrafficVehicleEntry::estimate_length_m(&m.name, &m.model_path),
+                        weight: 1.0,
+                        rot_y_offset_deg: m.default_rotation_deg[1],
+                    })
+                    .collect();
+            }
+
+            // Auto-detect ship/ferry/boat 3D models from catalog for Pool Kapal (with varied capacities 30, 60)
+            let auto_vessels: Vec<BoardingVesselEntry> = state
+                .catalog
+                .iter()
+                .filter(|m| {
+                    let cat = m.category.to_lowercase();
+                    let nm = m.name.to_lowercase();
+                    let mp = m.model_path.to_lowercase();
+                    m.ready
+                        && state.is_model_path_allowed(&m.model_path)
+                        && (cat.contains("kapal")
+                            || cat.contains("laut")
+                            || cat.contains("ship")
+                            || nm.contains("kapal")
+                            || nm.contains("ferry")
+                            || nm.contains("feri")
+                            || nm.contains("kmp")
+                            || nm.contains("ship")
+                            || nm.contains("boat")
+                            || mp.contains("kapal")
+                            || mp.contains("ferry"))
+                })
+                .take(2)
+                .enumerate()
+                .map(|(i, m)| {
+                    let mut entry = BoardingVesselEntry::new(
+                        m.model_path.clone(),
+                        m.name.clone(),
+                        if i == 0 { 30 } else { 60 },
+                    );
+                    entry.rot_y_offset_deg = m.default_rotation_deg[1];
+                    entry
+                })
+                .collect();
+
+            let cfg = TrafficBoardingConfig {
+                waiting_lanes: vec![BoardingLane::new("Antrean 1", geom.clone())],
+                vehicle_pool: auto_pool,
+                vessel_pool: auto_vessels,
+                seed: 20_260_917_u64.wrapping_add((state.anims.len() as u64 + 1) * 7919),
+                ..Default::default()
+            };
+            let data = serde_json::json!({ "traffic_boarding": cfg });
+            let sort_order = (state.anims.len() + 1) as i32;
+
+            if state.offline_preview {
+                let now = chrono::Utc::now();
+                let a = Anim {
+                    id: Uuid::new_v4(),
+                    operasi_id: sk.operasi_id,
+                    skenario_id: sk.id,
+                    marker_id: None,
+                    name: name.clone(),
+                    anim_type: TRAFFIC_BOARDING_ANIM_TYPE.to_string(),
+                    sort_order,
+                    speed: 8.5,
+                    duration_sec: 0.0,
+                    replay: false,
+                    autoplay: false,
+                    geom,
+                    data,
+                    created_by: state.current_user_id(),
+                    allowed_user_ids: Vec::new(),
+                    created_at: now,
+                    updated_at: now,
+                };
+                let aid = a.id;
+                state.selected = SelectedEntity::Anim(aid);
+                state.anim_edit = Some(a.clone());
+                state.marker_edit = None;
+                state.building_edit = None;
+                state.line_edit = None;
+                state.text_edit = None;
+                state.anims.push(a);
+                state.status_banner = Some(format!(
+                    "Masuk Kapal / Gedung '{name}' dibuat dengan Jalur Antrean 1 (Biru)! Lengkapi Jalur Spawn (Pink), Jalur Masuk (Merah), & Mode Kapal/Gedung di Inspector."
+                ));
+            } else if let Some(auth) = current_auth(state) {
+                api.send(ApiCommand::CreateAnim {
+                    auth,
+                    req: CreateAnimRequest {
+                        operasi_id: sk.operasi_id,
+                        skenario_id: sk.id,
+                        marker_id: None,
+                        name,
+                        anim_type: TRAFFIC_BOARDING_ANIM_TYPE.to_string(),
+                        sort_order,
+                        speed: 8.5,
+                        duration_sec: 0.0,
+                        replay: false,
+                        autoplay: false,
+                        geom,
+                        data,
+                        allowed_user_ids: Vec::new(),
+                    },
+                });
+            }
+            state.tool_mode = ToolMode::Select;
+            state.new_traffic_boarding_name = format!("Masuk Kapal / Gedung {}", brd_cnt + 1);
         }
         _ => {}
     }

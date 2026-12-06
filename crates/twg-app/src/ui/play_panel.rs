@@ -25,6 +25,13 @@ use twg_shared::{
         is_traffic_queue_anim, parse_traffic_queue_config,
     },
     traffic_staging::{is_traffic_staging_anim, parse_traffic_staging_config},
+    traffic_gate::{
+        GateLiveAction, GateTrafficCondition, is_traffic_gate_anim, parse_traffic_gate_config,
+    },
+    traffic_boarding::{
+        BoardingLiveAction, BoardingTargetMode, is_traffic_boarding_anim,
+        parse_traffic_boarding_config,
+    },
 };
 use uuid::Uuid;
 
@@ -43,7 +50,8 @@ use crate::{
         nav_bar::{open_tactical_skenario, trigger_load_tactical_operasis},
         spinner::{SpinnerConfig, numeric_spinner_f32_w},
         topbar::{
-            broadcast_tactical_anim_cmd, broadcast_tactical_diversion_toggle_cmd,
+            broadcast_tactical_anim_cmd, broadcast_tactical_boarding_action_cmd,
+            broadcast_tactical_diversion_toggle_cmd, broadcast_tactical_gate_action_cmd,
             broadcast_tactical_queue_clear_cmd, broadcast_tactical_queue_manual_cmd,
             broadcast_tactical_water_sink_cmd,
         },
@@ -519,6 +527,8 @@ pub fn draw_play_animation_panel(
             let mut action_queue_clear: Option<Uuid> = None;
             let mut action_queue_manual: Option<(Uuid, QueueManualAction)> = None;
             let mut action_diversion_toggle: Option<(Uuid, bool)> = None;
+            let mut action_gate_live: Option<(Uuid, GateLiveAction)> = None;
+            let mut action_boarding_live: Option<(Uuid, BoardingLiveAction)> = None;
 
             let selected_cat = playback.play_panel_category;
             let search_query = playback.play_panel_search.trim().to_lowercase();
@@ -912,6 +922,8 @@ pub fn draw_play_animation_panel(
                         let is_traffic_queue = is_traffic_queue_anim(anim);
                         let is_traffic_diversion = is_traffic_diversion_anim(anim);
                         let is_traffic_staging = is_traffic_staging_anim(anim);
+                        let is_traffic_gate = is_traffic_gate_anim(anim);
+                        let is_traffic_boarding = is_traffic_boarding_anim(anim);
                         let is_pointer = is_pointer_arrow_anim(anim);
                         let is_spawn_hide = is_spawn_hide_anim(anim);
                         let is_group = is_group_anim(anim);
@@ -953,6 +965,26 @@ pub fn draw_play_animation_panel(
                         };
                         let tst_live = if is_traffic_staging {
                             state.traffic_staging_live_status.get(&anim.id).cloned()
+                        } else {
+                            None
+                        };
+                        let tg_cfg = if is_traffic_gate {
+                            Some(parse_traffic_gate_config(anim))
+                        } else {
+                            None
+                        };
+                        let tg_live = if is_traffic_gate {
+                            state.traffic_gate_live_status.get(&anim.id).cloned()
+                        } else {
+                            None
+                        };
+                        let tb_cfg = if is_traffic_boarding {
+                            Some(parse_traffic_boarding_config(anim))
+                        } else {
+                            None
+                        };
+                        let tb_live = if is_traffic_boarding {
+                            state.traffic_boarding_live_status.get(&anim.id).cloned()
                         } else {
                             None
                         };
@@ -1301,6 +1333,68 @@ pub fn draw_play_animation_panel(
                                             egui::Color32::from_rgb(168, 85, 247),
                                         )
                                     }
+                                } else if is_traffic_gate {
+                                    let cond = tg_live
+                                        .as_ref()
+                                        .map(|s| s.condition)
+                                        .unwrap_or_else(|| {
+                                            tg_cfg
+                                                .as_ref()
+                                                .map(|c| c.initial_condition)
+                                                .unwrap_or_default()
+                                        });
+                                    let is_ff = tg_live.as_ref().is_some_and(|s| s.free_flow_active);
+                                    if is_ff {
+                                        (
+                                            "FREE FLOW",
+                                            egui::Color32::from_rgb(6, 78, 59),
+                                            egui::Color32::from_rgb(110, 231, 183),
+                                            egui::Color32::from_rgb(16, 185, 129),
+                                        )
+                                    } else if cond == GateTrafficCondition::Congested {
+                                        (
+                                            "GATE MACET",
+                                            egui::Color32::from_rgb(127, 29, 29),
+                                            egui::Color32::from_rgb(254, 202, 202),
+                                            egui::Color32::from_rgb(239, 68, 68),
+                                        )
+                                    } else {
+                                        (
+                                            "GATE LANCAR",
+                                            egui::Color32::from_rgb(6, 78, 59),
+                                            egui::Color32::from_rgb(110, 231, 183),
+                                            egui::Color32::from_rgb(16, 185, 129),
+                                        )
+                                    }
+                                } else if is_traffic_boarding {
+                                    let is_open = tb_live.as_ref().is_some_and(|s| s.boarding_open);
+                                    let mode = tb_cfg
+                                        .as_ref()
+                                        .map(|c| c.target_mode)
+                                        .unwrap_or_default();
+                                    if is_open {
+                                        (
+                                            if mode == BoardingTargetMode::Vessel {
+                                                "BOARDING"
+                                            } else {
+                                                "MASUK AREA"
+                                            },
+                                            egui::Color32::from_rgb(12, 74, 110),
+                                            egui::Color32::from_rgb(125, 211, 252),
+                                            egui::Color32::from_rgb(14, 165, 233),
+                                        )
+                                    } else {
+                                        (
+                                            if mode == BoardingTargetMode::Vessel {
+                                                "GANTI KAPAL"
+                                            } else {
+                                                "GEDUNG PENUH"
+                                            },
+                                            egui::Color32::from_rgb(120, 53, 15),
+                                            egui::Color32::from_rgb(253, 230, 138),
+                                            egui::Color32::from_rgb(245, 158, 11),
+                                        )
+                                    }
                                 } else if is_pointer {
                                     (
                                         "MENUNJUK",
@@ -1489,6 +1583,19 @@ pub fn draw_play_animation_panel(
                                         ("[ALIH ARUS]", egui::Color32::from_rgb(56, 189, 248))
                                     } else if is_traffic_staging {
                                         ("[ANTREAN BERANTAI]", egui::Color32::from_rgb(216, 180, 254))
+                                    } else if is_traffic_gate {
+                                        ("[GATE TIKET]", egui::Color32::from_rgb(250, 204, 21))
+                                    } else if is_traffic_boarding {
+                                        match tb_cfg.as_ref().map(|c| c.target_mode).unwrap_or_default() {
+                                            BoardingTargetMode::Vessel => (
+                                                "[BOARDING KAPAL]",
+                                                egui::Color32::from_rgb(56, 189, 248),
+                                            ),
+                                            BoardingTargetMode::Building => (
+                                                "[MASUK GEDUNG]",
+                                                egui::Color32::from_rgb(196, 181, 253),
+                                            ),
+                                        }
                                     } else if is_multi {
                                         if parse_multi_route_config(anim).formation
                                             == RouteFormationKind::Patwal
@@ -2396,6 +2503,224 @@ pub fn draw_play_animation_panel(
                                                 action_diversion_toggle = Some((anim.id, !is_div));
                                             }
                                             ui.add_space(4.0);
+                                        } else if is_traffic_gate {
+                                            let cur_cond = tg_live
+                                                .as_ref()
+                                                .map(|s| s.condition)
+                                                .unwrap_or_else(|| {
+                                                    tg_cfg
+                                                        .as_ref()
+                                                        .map(|c| c.initial_condition)
+                                                        .unwrap_or_default()
+                                                });
+                                            let is_ff = tg_live
+                                                .as_ref()
+                                                .is_some_and(|s| s.free_flow_active);
+
+                                            // Live Lancar <-> Macet switch buttons
+                                            ui.horizontal(|ui| {
+                                                let gap = ui.spacing().item_spacing.x;
+                                                let w = ((ui.available_width() - gap) * 0.5)
+                                                    .floor()
+                                                    .max(60.0);
+                                                let smooth_active =
+                                                    cur_cond == GateTrafficCondition::Smooth;
+                                                let smooth_btn = egui::Button::new(
+                                                    egui::RichText::new("LANCAR")
+                                                        .size(11.0)
+                                                        .strong()
+                                                        .color(egui::Color32::WHITE),
+                                                )
+                                                .fill(if smooth_active {
+                                                    egui::Color32::from_rgb(5, 150, 105)
+                                                } else {
+                                                    egui::Color32::from_rgb(30, 41, 59)
+                                                })
+                                                .min_size(egui::vec2(w, 26.0));
+                                                if ui.add(smooth_btn).clicked() && !smooth_active {
+                                                    action_gate_live = Some((
+                                                        anim.id,
+                                                        GateLiveAction::SetCondition {
+                                                            condition: GateTrafficCondition::Smooth,
+                                                        },
+                                                    ));
+                                                }
+
+                                                let cong_active =
+                                                    cur_cond == GateTrafficCondition::Congested;
+                                                let cong_btn = egui::Button::new(
+                                                    egui::RichText::new("MACET")
+                                                        .size(11.0)
+                                                        .strong()
+                                                        .color(egui::Color32::WHITE),
+                                                )
+                                                .fill(if cong_active {
+                                                    egui::Color32::from_rgb(220, 38, 38)
+                                                } else {
+                                                    egui::Color32::from_rgb(30, 41, 59)
+                                                })
+                                                .min_size(egui::vec2(w, 26.0));
+                                                if ui.add(cong_btn).clicked() && !cong_active {
+                                                    action_gate_live = Some((
+                                                        anim.id,
+                                                        GateLiveAction::SetCondition {
+                                                            condition:
+                                                                GateTrafficCondition::Congested,
+                                                        },
+                                                    ));
+                                                }
+                                            });
+                                            ui.add_space(3.0);
+
+                                            // Emergency Free Flow toggle (all barriers lifted)
+                                            let ff_btn = egui::Button::new(
+                                                egui::RichText::new(if is_ff {
+                                                    "MATIKAN FREE FLOW (Palang Normal)"
+                                                } else {
+                                                    "BUKA SEMUA PALANG (Free Flow / Urai)"
+                                                })
+                                                .size(10.0)
+                                                .strong()
+                                                .color(egui::Color32::WHITE),
+                                            )
+                                            .fill(if is_ff {
+                                                egui::Color32::from_rgb(14, 116, 144)
+                                            } else {
+                                                egui::Color32::from_rgb(161, 98, 7)
+                                            })
+                                            .min_size(egui::vec2(ui.available_width(), 22.0));
+                                            if ui.add(ff_btn).clicked() {
+                                                action_gate_live = Some((
+                                                    anim.id,
+                                                    GateLiveAction::SetFreeFlow { active: !is_ff },
+                                                ));
+                                            }
+
+                                            // Per-booth live Open/Close pills + telemetry
+                                            if let Some(ref st) = tg_live {
+                                                ui.add_space(3.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    for b in &st.booths {
+                                                        let lbl = format!(
+                                                            "{} ({})",
+                                                            b.name, b.queued_count
+                                                        );
+                                                        let b_btn = egui::Button::new(
+                                                            egui::RichText::new(lbl)
+                                                                .size(9.5)
+                                                                .strong()
+                                                                .color(egui::Color32::WHITE),
+                                                        )
+                                                        .fill(if b.is_open {
+                                                            egui::Color32::from_rgb(6, 95, 70)
+                                                        } else {
+                                                            egui::Color32::from_rgb(153, 27, 27)
+                                                        })
+                                                        .small();
+                                                        if ui
+                                                            .add(b_btn)
+                                                            .on_hover_text(if b.is_open {
+                                                                "Klik untuk TUTUP gardu ini (palang turun merah)"
+                                                            } else {
+                                                                "Klik untuk BUKA kembali gardu ini"
+                                                            })
+                                                            .clicked()
+                                                        {
+                                                            action_gate_live = Some((
+                                                                anim.id,
+                                                                GateLiveAction::SetBoothOpen {
+                                                                    booth_idx: b.source_idx,
+                                                                    is_open: !b.is_open,
+                                                                },
+                                                            ));
+                                                        }
+                                                    }
+                                                });
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "Antre: {}  •  Lolos Gate: {}  •  Total: {}{}",
+                                                        st.queued_vehicles,
+                                                        st.total_passed,
+                                                        st.total_vehicles,
+                                                        if st.spawn_blocked_backpressure {
+                                                            "  [PENDEKAT PENUH]"
+                                                        } else {
+                                                            ""
+                                                        }
+                                                    ))
+                                                    .size(9.0)
+                                                    .color(egui::Color32::from_rgb(148, 163, 184)),
+                                                );
+                                            }
+                                            ui.add_space(4.0);
+                                        } else if is_traffic_boarding {
+                                            if let Some(ref st) = tb_live {
+                                                let col = if st.boarding_open {
+                                                    egui::Color32::from_rgb(125, 211, 252)
+                                                } else {
+                                                    egui::Color32::from_rgb(253, 224, 71)
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(&st.phase_label)
+                                                        .size(10.0)
+                                                        .strong()
+                                                        .color(col),
+                                                );
+                                                if st.current_capacity > 0 {
+                                                    let frac = (st.current_occupancy as f32
+                                                        / st.current_capacity as f32)
+                                                        .clamp(0.0, 1.0);
+                                                    ui.add(
+                                                        egui::ProgressBar::new(frac)
+                                                            .desired_height(8.0)
+                                                            .fill(if st.boarding_open {
+                                                                egui::Color32::from_rgb(14, 165, 233)
+                                                            } else {
+                                                                egui::Color32::from_rgb(245, 158, 11)
+                                                            }),
+                                                    );
+                                                }
+                                                let (btn_txt, btn_act, btn_col) =
+                                                    match st.target_mode {
+                                                        BoardingTargetMode::Vessel => (
+                                                            "Berangkatkan Kapal Sekarang",
+                                                            BoardingLiveAction::ForceDepartVessel,
+                                                            egui::Color32::from_rgb(14, 116, 144),
+                                                        ),
+                                                        BoardingTargetMode::Building => (
+                                                            "Kosongkan Slot Acak Sekarang",
+                                                            BoardingLiveAction::ReleaseBuildingRandom,
+                                                            egui::Color32::from_rgb(109, 40, 217),
+                                                        ),
+                                                    };
+                                                let act_btn = egui::Button::new(
+                                                    egui::RichText::new(btn_txt)
+                                                        .size(10.0)
+                                                        .strong()
+                                                        .color(egui::Color32::WHITE),
+                                                )
+                                                .fill(btn_col)
+                                                .min_size(egui::vec2(ui.available_width(), 22.0));
+                                                if ui.add(act_btn).clicked() {
+                                                    action_boarding_live = Some((anim.id, btn_act));
+                                                }
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "Antre: {}  •  Di Ramp: {}  •  Masuk Total: {}{}",
+                                                        st.vehicles_waiting,
+                                                        st.vehicles_in_boarding_zone,
+                                                        st.total_boarded,
+                                                        if st.target_mode == BoardingTargetMode::Vessel {
+                                                            format!("  •  Kapal Berangkat: {}", st.vessels_departed)
+                                                        } else {
+                                                            String::new()
+                                                        }
+                                                    ))
+                                                    .size(9.0)
+                                                    .color(egui::Color32::from_rgb(148, 163, 184)),
+                                                );
+                                            }
+                                            ui.add_space(4.0);
                                         } else if is_traffic_staging
                                             && let Some(ref st) = tst_live
                                         {
@@ -2450,7 +2775,7 @@ pub fn draw_play_animation_panel(
                                                     st.count_56,
                                                     st.count_67,
                                                     if st.spawn_blocked_backpressure {
-                                                        "  [SPAWN TAHAN]"
+                                                        "  [PENDEKAT PENUH]"
                                                     } else {
                                                         ""
                                                     }
@@ -2632,6 +2957,14 @@ pub fn draw_play_animation_panel(
             } else if let Some((aid, is_div)) = action_diversion_toggle {
                 if let Some(trig_sec) = playback.push_diversion_toggle(aid, is_div, None) {
                     broadcast_tactical_diversion_toggle_cmd(state, ws, aid, is_div, trig_sec);
+                }
+            } else if let Some((aid, act)) = action_gate_live {
+                if let Some(trig_sec) = playback.push_gate_action(aid, act, None) {
+                    broadcast_tactical_gate_action_cmd(state, ws, aid, act, trig_sec);
+                }
+            } else if let Some((aid, act)) = action_boarding_live {
+                if let Some(trig_sec) = playback.push_boarding_action(aid, act, None) {
+                    broadcast_tactical_boarding_action_cmd(state, ws, aid, act, trig_sec);
                 }
             }
 
@@ -3066,6 +3399,32 @@ fn anim_matches_play_search(
         haystack.push_str(
             " antrean berantai kemacetan pelabuhan bottleneck staging round robin gate titik traffic ",
         );
+        for v in &cfg.vehicle_pool {
+            haystack.push(' ');
+            haystack.push_str(&v.name);
+        }
+    } else if is_traffic_gate_anim(anim) {
+        let cfg = parse_traffic_gate_config(anim);
+        haystack.push_str(
+            " gate tiket gerbang tol pelabuhan ferizy palang gardu lancar macet barrier traffic ",
+        );
+        for b in &cfg.booth_lanes {
+            haystack.push(' ');
+            haystack.push_str(&b.name);
+        }
+        for v in &cfg.vehicle_pool {
+            haystack.push(' ');
+            haystack.push_str(&v.name);
+        }
+    } else if is_traffic_boarding_anim(anim) {
+        let cfg = parse_traffic_boarding_config(anim);
+        haystack.push_str(
+            " kapal dermaga feri ferry boarding gedung parkir masuk area antrean round robin traffic ",
+        );
+        for s in &cfg.vessel_pool {
+            haystack.push(' ');
+            haystack.push_str(&s.name);
+        }
         for v in &cfg.vehicle_pool {
             haystack.push(' ');
             haystack.push_str(&v.name);

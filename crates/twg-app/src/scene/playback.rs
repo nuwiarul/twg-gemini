@@ -21,6 +21,8 @@ use twg_shared::{
     traffic_diversion::{is_traffic_diversion_anim, parse_traffic_diversion_config},
     traffic_queue::{is_traffic_queue_anim, parse_traffic_queue_config},
     traffic_staging::{is_traffic_staging_anim, parse_traffic_staging_config},
+    traffic_gate::{is_traffic_gate_anim, parse_traffic_gate_config},
+    traffic_boarding::{is_traffic_boarding_anim, parse_traffic_boarding_config},
 };
 use uuid::Uuid;
 
@@ -165,6 +167,8 @@ pub fn playback_system(
                 | ToolMode::DrawTrafficQueueLane
                 | ToolMode::DrawTrafficDiversionLane
                 | ToolMode::DrawTrafficStagingLane
+                | ToolMode::DrawTrafficGateLane
+                | ToolMode::DrawTrafficBoardingLane
                 | ToolMode::DrawTacticalArrow
                 | ToolMode::PickRouteMarker
                 | ToolMode::PickShootMarker
@@ -530,6 +534,38 @@ pub fn playback_system(
         // Antrean Berantai (`traffic_staging`) tracks elapsed seconds continuously
         if is_traffic_staging_anim(anim) {
             let cfg = parse_traffic_staging_config(anim);
+            let track = playback.tracks.entry(anim.id).or_default();
+            track.total_length_m = 0.0;
+
+            if track.status == AnimRunStatus::Playing {
+                if !cfg.has_playable_setup() {
+                    track.status = AnimRunStatus::Stopped;
+                } else {
+                    track.distance_m += step_dt;
+                }
+            }
+            continue;
+        }
+
+        // Gate Tiket (`traffic_gate`) tracks elapsed seconds continuously
+        if is_traffic_gate_anim(anim) {
+            let cfg = parse_traffic_gate_config(anim);
+            let track = playback.tracks.entry(anim.id).or_default();
+            track.total_length_m = 0.0;
+
+            if track.status == AnimRunStatus::Playing {
+                if !cfg.has_playable_setup() {
+                    track.status = AnimRunStatus::Stopped;
+                } else {
+                    track.distance_m += step_dt;
+                }
+            }
+            continue;
+        }
+
+        // Masuk Kapal / Gedung (`traffic_boarding`) tracks elapsed seconds continuously
+        if is_traffic_boarding_anim(anim) {
+            let cfg = parse_traffic_boarding_config(anim);
             let track = playback.tracks.entry(anim.id).or_default();
             track.total_length_m = 0.0;
 

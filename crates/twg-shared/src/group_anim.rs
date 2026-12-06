@@ -419,6 +419,8 @@ pub fn anim_is_continuous_unbounded(anim: &Anim) -> bool {
     if crate::traffic_queue::is_traffic_queue_anim(anim)
         || crate::traffic_diversion::is_traffic_diversion_anim(anim)
         || crate::traffic_staging::is_traffic_staging_anim(anim)
+        || crate::traffic_gate::is_traffic_gate_anim(anim)
+        || crate::traffic_boarding::is_traffic_boarding_anim(anim)
     {
         return true;
     }

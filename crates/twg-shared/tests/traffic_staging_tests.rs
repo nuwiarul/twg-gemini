@@ -351,4 +351,35 @@ fn t_junction_shared_trunk_merges_abc_without_overlap() {
         "Expected vehicles to flow cleanly through Point 7 (exited={})",
         eng.live_status().total_exited
     );
+
+    // Regression check: when Point 7 returns to Holding after a wave and settles for a few seconds,
+    // upstream sections of 6-7 (0..80m along vertical road) MUST be backfilled with queued vehicles
+    // rather than sitting empty while waiting for C's turn!
+    let mut verified_filled_during_hold = false;
+    for step in 200..=1200 {
+        let t = step as f64 * 0.1;
+        eng.advance_to(t);
+        let st = eng.live_status();
+        if !st.exit_is_draining && st.exit_pause_remaining_sec < 0.5 && st.total_exited >= 10 {
+            let poses = eng.active_poses();
+            let top_half_cnt = poses
+                .iter()
+                .filter(|p| p.x.abs() < 2.0 && p.z >= 0.0 && p.z <= 42.0)
+                .count();
+            let mid_half_cnt = poses
+                .iter()
+                .filter(|p| p.x.abs() < 2.0 && p.z > 42.0 && p.z <= 80.0)
+                .count();
+            assert!(
+                top_half_cnt >= 3 && mid_half_cnt >= 3,
+                "Expected empty upper 6-7 vertical road to be backfilled during Holding (t={t:.1}s, top={top_half_cnt}, mid={mid_half_cnt})"
+            );
+            verified_filled_during_hold = true;
+            break;
+        }
+    }
+    assert!(
+        verified_filled_during_hold,
+        "Expected to observe a settled Holding phase after wave 1"
+    );
 }

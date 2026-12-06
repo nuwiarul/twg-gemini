@@ -29,6 +29,10 @@ use twg_shared::{
         parse_traffic_queue_config,
     },
     traffic_staging::{is_traffic_staging_anim, parse_traffic_staging_config},
+    traffic_gate::{is_traffic_gate_anim, parse_traffic_gate_config},
+    traffic_boarding::{
+        BoardingTargetMode, is_traffic_boarding_anim, parse_traffic_boarding_config,
+    },
 };
 use uuid::Uuid;
 
@@ -5322,6 +5326,8 @@ fn draw_route_create_card(ui: &mut egui::Ui, state: &mut AppState, editable: boo
         ToolMode::DrawTrafficQueueLane
             | ToolMode::DrawTrafficDiversionLane
             | ToolMode::DrawTrafficStagingLane
+            | ToolMode::DrawTrafficGateLane
+            | ToolMode::DrawTrafficBoardingLane
     );
     let is_picking_unit = state.tool_mode == ToolMode::PickRouteMarker;
     let picking_is_multi = is_picking_unit
@@ -5809,6 +5815,72 @@ fn draw_route_create_card(ui: &mut egui::Ui, state: &mut AppState, editable: boo
                             .into(),
                     );
                 }
+                ui.add_space(4.0);
+                let gate_btn = egui::Button::new(
+                    egui::RichText::new("+ Gate Tiket (Tol / Pelabuhan)")
+                        .size(11.0)
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                )
+                .fill(egui::Color32::from_rgb(202, 138, 4))
+                .min_size(egui::vec2(ui.available_width(), 25.0));
+                if ui
+                    .add_enabled(editable, gate_btn)
+                    .on_hover_text(
+                        "Simulasi antrean gerbang tol / gate tiket pelabuhan dengan Palang Pintu 3D naik-turun otomatis, duplikat gardu sejajar, dan switch live Lancar <-> Macet",
+                    )
+                    .clicked()
+                {
+                    let g_idx = state
+                        .anims
+                        .iter()
+                        .filter(|a| is_traffic_gate_anim(a))
+                        .count()
+                        + 1;
+                    state.tool_mode = ToolMode::DrawTrafficGateLane;
+                    state.drawing_gate_target = None;
+                    state.draft_points_lnglat.clear();
+                    state.route_target_marker_id = None;
+                    state.picking_marker_for_anim_id = None;
+                    state.new_traffic_gate_name = format!("Gate Tiket {g_idx}");
+                    state.status_banner = Some(
+                        "Gate Tiket: Gambar Jalur Gardu 1 melewati titik palang (min 2 titik), tekan Enter — nanti bisa '+ Duplikat Gardu Sejajar' 1 klik di Inspector!"
+                            .into(),
+                    );
+                }
+                ui.add_space(4.0);
+                let brd_btn = egui::Button::new(
+                    egui::RichText::new("+ Masuk Kapal / Gedung")
+                        .size(11.0)
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                )
+                .fill(egui::Color32::from_rgb(14, 116, 144))
+                .min_size(egui::vec2(ui.available_width(), 25.0));
+                if ui
+                    .add_enabled(editable, brd_btn)
+                    .on_hover_text(
+                        "Simulasi antrean masuk Kapal / Dermaga (2 kapal bolak-balik beda kapasitas) atau Gedung / Parkir (otomatis jeda penuh & kosong random), dengan round-robin bergantian",
+                    )
+                    .clicked()
+                {
+                    let b_idx = state
+                        .anims
+                        .iter()
+                        .filter(|a| is_traffic_boarding_anim(a))
+                        .count()
+                        + 1;
+                    state.tool_mode = ToolMode::DrawTrafficBoardingLane;
+                    state.drawing_boarding_target = None;
+                    state.draft_points_lnglat.clear();
+                    state.route_target_marker_id = None;
+                    state.picking_marker_for_anim_id = None;
+                    state.new_traffic_boarding_name = format!("Masuk Kapal / Gedung {b_idx}");
+                    state.status_banner = Some(
+                        "Masuk Kapal / Gedung: Gambar Jalur Antrean 1 (Biru, min 2 titik), tekan Enter — lalu lengkapi Pink/Merah & Mode Kapal/Gedung di Inspector!"
+                            .into(),
+                    );
+                }
             }
         });
 }
@@ -5951,6 +6023,19 @@ fn draw_ordered_animation_list(
                     }
                     AnimCategory::Route if is_traffic_staging_anim(a) => {
                         ("ANTREAN BERANTAI", egui::Color32::from_rgb(147, 51, 234))
+                    }
+                    AnimCategory::Route if is_traffic_gate_anim(a) => {
+                        ("GATE TIKET", egui::Color32::from_rgb(202, 138, 4))
+                    }
+                    AnimCategory::Route if is_traffic_boarding_anim(a) => {
+                        match parse_traffic_boarding_config(a).target_mode {
+                            BoardingTargetMode::Vessel => {
+                                ("BOARDING KAPAL", egui::Color32::from_rgb(14, 116, 144))
+                            }
+                            BoardingTargetMode::Building => {
+                                ("MASUK GEDUNG", egui::Color32::from_rgb(124, 58, 237))
+                            }
+                        }
                     }
                     AnimCategory::Route if is_multi => {
                         if parse_multi_route_config(a).formation == RouteFormationKind::Patwal {
@@ -6406,6 +6491,33 @@ fn draw_ordered_animation_list(
                                 cfg.exit_batch_count,
                                 cfg.exit_pause_sec
                             )
+                        } else if is_traffic_gate_anim(a) {
+                            let cfg = parse_traffic_gate_config(a);
+                            format!(
+                                "{}  •  {} Gardu  •  {} Model  •  Awal: {}",
+                                cfg.preset.label(),
+                                cfg.booth_lanes.len(),
+                                cfg.vehicle_pool.len(),
+                                cfg.initial_condition.short_label()
+                            )
+                        } else if is_traffic_boarding_anim(a) {
+                            let cfg = parse_traffic_boarding_config(a);
+                            match cfg.target_mode {
+                                BoardingTargetMode::Vessel => format!(
+                                    "Kapal  •  {} Spawn / {} Antre / {} Masuk  •  {} Kapal",
+                                    cfg.spawn_lanes.len(),
+                                    cfg.waiting_lanes.len(),
+                                    cfg.entry_lanes.len(),
+                                    cfg.vessel_pool.len()
+                                ),
+                                BoardingTargetMode::Building => format!(
+                                    "Gedung (Kap. {})  •  {} Spawn / {} Antre / {} Masuk",
+                                    cfg.building_capacity,
+                                    cfg.spawn_lanes.len(),
+                                    cfg.waiting_lanes.len(),
+                                    cfg.entry_lanes.len()
+                                ),
+                            }
                         } else if twg_shared::model_action_anim::is_model_action_anim(a) {
                             super::model_action_anim::anim_summary(state, a)
                         } else if twg_shared::dialog_anim::is_dialog_anim(a) {

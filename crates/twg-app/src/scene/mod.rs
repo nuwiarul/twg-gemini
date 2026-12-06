@@ -263,6 +263,22 @@ pub fn anim_primary_focus_lnglat(
             return Some((p[0], p[1]));
         }
     }
+    if twg_shared::traffic_gate::is_traffic_gate_anim(anim) {
+        let cfg = twg_shared::traffic_gate::parse_traffic_gate_config(anim);
+        if let Some(geom) = cfg.first_valid_geom()
+            && let Some(p) = geom.first()
+        {
+            return Some((p[0], p[1]));
+        }
+    }
+    if twg_shared::traffic_boarding::is_traffic_boarding_anim(anim) {
+        let cfg = twg_shared::traffic_boarding::parse_traffic_boarding_config(anim);
+        if let Some(geom) = cfg.first_valid_geom()
+            && let Some(p) = geom.first()
+        {
+            return Some((p[0], p[1]));
+        }
+    }
     if let Some(p) = anim.geom.first() {
         return Some((p[0], p[1]));
     }

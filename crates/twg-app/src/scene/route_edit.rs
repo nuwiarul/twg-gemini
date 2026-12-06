@@ -22,6 +22,13 @@ use twg_shared::{
         StagingLaneRef, is_traffic_staging_anim, parse_traffic_staging_config,
         write_traffic_staging_config,
     },
+    traffic_gate::{
+        GateLaneRef, is_traffic_gate_anim, parse_traffic_gate_config, write_traffic_gate_config,
+    },
+    traffic_boarding::{
+        BoardingLaneRef, is_traffic_boarding_anim, parse_traffic_boarding_config,
+        write_traffic_boarding_config,
+    },
 };
 use uuid::Uuid;
 
@@ -174,6 +181,46 @@ pub fn editable_anim_geom(anim: &Anim, traffic_lane_idx: Option<usize>) -> Vec<[
                 .map(|l| l.geom.clone())
                 .unwrap_or_default(),
         }
+    } else if is_traffic_gate_anim(anim) {
+        let cfg = parse_traffic_gate_config(anim);
+        match GateLaneRef::decode(traffic_lane_idx.unwrap_or(0)) {
+            GateLaneRef::Approach(i) => cfg
+                .approach_lanes
+                .get(i)
+                .map(|l| l.geom.clone())
+                .unwrap_or_default(),
+            GateLaneRef::Booth(i) => cfg
+                .booth_lanes
+                .get(i)
+                .map(|b| b.geom.clone())
+                .unwrap_or_default(),
+            GateLaneRef::Exit(i) => cfg
+                .exit_lanes
+                .get(i)
+                .map(|l| l.geom.clone())
+                .unwrap_or_default(),
+        }
+    } else if is_traffic_boarding_anim(anim) {
+        let cfg = parse_traffic_boarding_config(anim);
+        match BoardingLaneRef::decode(traffic_lane_idx.unwrap_or(0)) {
+            BoardingLaneRef::Spawn(i) => cfg
+                .spawn_lanes
+                .get(i)
+                .map(|l| l.geom.clone())
+                .unwrap_or_default(),
+            BoardingLaneRef::Waiting(i) => cfg
+                .waiting_lanes
+                .get(i)
+                .map(|l| l.geom.clone())
+                .unwrap_or_default(),
+            BoardingLaneRef::Entry(i) => cfg
+                .entry_lanes
+                .get(i)
+                .map(|l| l.geom.clone())
+                .unwrap_or_default(),
+            BoardingLaneRef::VesselArrival => cfg.vessel_arrival_geom.clone(),
+            BoardingLaneRef::VesselDeparture => cfg.vessel_departure_geom.clone(),
+        }
     } else {
         anim.geom.clone()
     }
@@ -255,6 +302,66 @@ pub fn write_editable_anim_geom(
         }
         if updated {
             write_traffic_staging_config(anim, &cfg);
+        }
+    } else if is_traffic_gate_anim(anim) {
+        let mut cfg = parse_traffic_gate_config(anim);
+        let mut updated = false;
+        match GateLaneRef::decode(traffic_lane_idx.unwrap_or(0)) {
+            GateLaneRef::Approach(i) => {
+                if let Some(l) = cfg.approach_lanes.get_mut(i) {
+                    l.geom = geom;
+                    updated = true;
+                }
+            }
+            GateLaneRef::Booth(i) => {
+                if let Some(b) = cfg.booth_lanes.get_mut(i) {
+                    b.geom = geom;
+                    updated = true;
+                }
+            }
+            GateLaneRef::Exit(i) => {
+                if let Some(l) = cfg.exit_lanes.get_mut(i) {
+                    l.geom = geom;
+                    updated = true;
+                }
+            }
+        }
+        if updated {
+            write_traffic_gate_config(anim, &cfg);
+        }
+    } else if is_traffic_boarding_anim(anim) {
+        let mut cfg = parse_traffic_boarding_config(anim);
+        let mut updated = false;
+        match BoardingLaneRef::decode(traffic_lane_idx.unwrap_or(0)) {
+            BoardingLaneRef::Spawn(i) => {
+                if let Some(l) = cfg.spawn_lanes.get_mut(i) {
+                    l.geom = geom;
+                    updated = true;
+                }
+            }
+            BoardingLaneRef::Waiting(i) => {
+                if let Some(l) = cfg.waiting_lanes.get_mut(i) {
+                    l.geom = geom;
+                    updated = true;
+                }
+            }
+            BoardingLaneRef::Entry(i) => {
+                if let Some(l) = cfg.entry_lanes.get_mut(i) {
+                    l.geom = geom;
+                    updated = true;
+                }
+            }
+            BoardingLaneRef::VesselArrival => {
+                cfg.vessel_arrival_geom = geom;
+                updated = true;
+            }
+            BoardingLaneRef::VesselDeparture => {
+                cfg.vessel_departure_geom = geom;
+                updated = true;
+            }
+        }
+        if updated {
+            write_traffic_boarding_config(anim, &cfg);
         }
     } else {
         anim.geom = geom;
@@ -394,6 +501,82 @@ pub fn hit_test_traffic_lane_index(
         }
         return best.map(|(idx, _)| idx);
     }
+    if is_traffic_gate_anim(anim) {
+        let cfg = parse_traffic_gate_config(anim);
+        let mut best: Option<(usize, f32)> = None;
+        let mut check_geom = |encoded: usize, geom: &[[f64; 3]]| {
+            if geom.len() < 2 {
+                return;
+            }
+            let projected: Vec<Option<Vec2>> = geom
+                .iter()
+                .map(|&pt| {
+                    let w = waypoint_world_pos(state, pt);
+                    camera.world_to_viewport(cam_gtf, w).ok()
+                })
+                .collect();
+            for pair in projected.windows(2) {
+                if let (Some(a), Some(b)) = (pair[0], pair[1]) {
+                    let d = point_to_segment_dist(cursor_px, a, b);
+                    if d <= 14.0 && best.is_none_or(|cur| d < cur.1) {
+                        best = Some((encoded, d));
+                    }
+                }
+            }
+        };
+        for (i, l) in cfg.approach_lanes.iter().enumerate() {
+            check_geom(GateLaneRef::Approach(i).encode(), &l.geom);
+        }
+        for (i, b) in cfg.booth_lanes.iter().enumerate() {
+            check_geom(GateLaneRef::Booth(i).encode(), &b.geom);
+        }
+        for (i, l) in cfg.exit_lanes.iter().enumerate() {
+            check_geom(GateLaneRef::Exit(i).encode(), &l.geom);
+        }
+        return best.map(|(idx, _)| idx);
+    }
+    if is_traffic_boarding_anim(anim) {
+        let cfg = parse_traffic_boarding_config(anim);
+        let mut best: Option<(usize, f32)> = None;
+        let mut check_geom = |encoded: usize, geom: &[[f64; 3]]| {
+            if geom.len() < 2 {
+                return;
+            }
+            let projected: Vec<Option<Vec2>> = geom
+                .iter()
+                .map(|&pt| {
+                    let w = waypoint_world_pos(state, pt);
+                    camera.world_to_viewport(cam_gtf, w).ok()
+                })
+                .collect();
+            for pair in projected.windows(2) {
+                if let (Some(a), Some(b)) = (pair[0], pair[1]) {
+                    let d = point_to_segment_dist(cursor_px, a, b);
+                    if d <= 14.0 && best.is_none_or(|cur| d < cur.1) {
+                        best = Some((encoded, d));
+                    }
+                }
+            }
+        };
+        for (i, l) in cfg.spawn_lanes.iter().enumerate() {
+            check_geom(BoardingLaneRef::Spawn(i).encode(), &l.geom);
+        }
+        for (i, l) in cfg.waiting_lanes.iter().enumerate() {
+            check_geom(BoardingLaneRef::Waiting(i).encode(), &l.geom);
+        }
+        for (i, l) in cfg.entry_lanes.iter().enumerate() {
+            check_geom(BoardingLaneRef::Entry(i).encode(), &l.geom);
+        }
+        check_geom(
+            BoardingLaneRef::VesselArrival.encode(),
+            &cfg.vessel_arrival_geom,
+        );
+        check_geom(
+            BoardingLaneRef::VesselDeparture.encode(),
+            &cfg.vessel_departure_geom,
+        );
+        return best.map(|(idx, _)| idx);
+    }
     None
 }
 
@@ -529,6 +712,48 @@ pub fn hit_test_any_route_line(
         }
         if is_traffic_staging_anim(anim) {
             let cfg = parse_traffic_staging_config(anim);
+            for geom in cfg.all_geoms() {
+                let projected: Vec<Option<Vec2>> = geom
+                    .iter()
+                    .map(|&pt| {
+                        let w = waypoint_world_pos(state, pt);
+                        camera.world_to_viewport(cam_gtf, w).ok()
+                    })
+                    .collect();
+                for pair in projected.windows(2) {
+                    if let (Some(a), Some(b)) = (pair[0], pair[1]) {
+                        let d = point_to_segment_dist(cursor_px, a, b);
+                        if d <= 10.5 && best.is_none_or(|cur| d < cur.1) {
+                            best = Some((anim.id, d));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if is_traffic_gate_anim(anim) {
+            let cfg = parse_traffic_gate_config(anim);
+            for geom in cfg.all_geoms() {
+                let projected: Vec<Option<Vec2>> = geom
+                    .iter()
+                    .map(|&pt| {
+                        let w = waypoint_world_pos(state, pt);
+                        camera.world_to_viewport(cam_gtf, w).ok()
+                    })
+                    .collect();
+                for pair in projected.windows(2) {
+                    if let (Some(a), Some(b)) = (pair[0], pair[1]) {
+                        let d = point_to_segment_dist(cursor_px, a, b);
+                        if d <= 10.5 && best.is_none_or(|cur| d < cur.1) {
+                            best = Some((anim.id, d));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if is_traffic_boarding_anim(anim) {
+            let cfg = parse_traffic_boarding_config(anim);
             for geom in cfg.all_geoms() {
                 let projected: Vec<Option<Vec2>> = geom
                     .iter()
@@ -924,6 +1149,7 @@ pub fn draw_route_editor_overlay(
             | ToolMode::DrawTrafficQueueLane
             | ToolMode::DrawTrafficDiversionLane
             | ToolMode::DrawTrafficStagingLane
+            | ToolMode::DrawTrafficGateLane
     ) {
         draw_route_draft_overlay(&painter, clip_rect, state, camera, cam_gtf);
         return;

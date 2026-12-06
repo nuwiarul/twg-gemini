@@ -17,6 +17,14 @@ use twg_shared::{
     traffic_staging::{
         TrafficStagingSimEngine, is_traffic_staging_anim, parse_traffic_staging_config,
     },
+    traffic_gate::{
+        GateBarrierVisualPose, TrafficGateSimEngine, is_traffic_gate_anim,
+        parse_traffic_gate_config, resolve_idle_gate_barrier_poses,
+    },
+    traffic_boarding::{
+        TrafficBoardingSimEngine, is_traffic_boarding_anim, parse_traffic_boarding_config,
+        resolve_idle_boarding_vessel_pose,
+    },
 };
 use uuid::Uuid;
 
@@ -127,7 +135,9 @@ pub fn resolve_traffic_scale_preview_poses(state: &AppState) -> Vec<TrafficScale
             && (is_traffic_flow_or_signal(a)
                 || is_traffic_queue_anim(a)
                 || is_traffic_diversion_anim(a)
-                || is_traffic_staging_anim(a))
+                || is_traffic_staging_anim(a)
+                || is_traffic_gate_anim(a)
+                || is_traffic_boarding_anim(a))
     }) else {
         return Vec::new();
     };
@@ -136,7 +146,19 @@ pub fn resolve_traffic_scale_preview_poses(state: &AppState) -> Vec<TrafficScale
         Vec<twg_shared::traffic_anim::TrafficVehicleEntry>,
         f32,
         f32,
-    ) = if is_traffic_staging_anim(anim) {
+    ) = if is_traffic_boarding_anim(anim) {
+        let cfg = parse_traffic_boarding_config(anim);
+        let Some(geom) = cfg.first_valid_geom() else {
+            return Vec::new();
+        };
+        (geom, cfg.vehicle_pool, 3.6_f32, 1.0_f32)
+    } else if is_traffic_gate_anim(anim) {
+        let cfg = parse_traffic_gate_config(anim);
+        let Some(geom) = cfg.first_valid_geom() else {
+            return Vec::new();
+        };
+        (geom, cfg.vehicle_pool, 3.6_f32, 1.0_f32)
+    } else if is_traffic_staging_anim(anim) {
         let cfg = parse_traffic_staging_config(anim);
         let Some(geom) = cfg.first_valid_geom() else {
             return Vec::new();
@@ -447,8 +469,42 @@ struct ActiveTrafficStagingSim {
     engine: TrafficStagingSimEngine,
 }
 
+struct ActiveTrafficGateSim {
+    config_sig: u64,
+    engine: TrafficGateSimEngine,
+}
+
+struct ActiveTrafficBoardingSim {
+    config_sig: u64,
+    engine: TrafficBoardingSimEngine,
+}
+
+/// Shared procedural 3D meshes & materials for animated `Gate Tiket` Boom Barriers (*Palang Pintu*).
+struct GateBarrierAssets {
+    plinth_mesh: Handle<Mesh>,
+    cabinet_mesh: Handle<Mesh>,
+    cap_mesh: Handle<Mesh>,
+    lamp_post_mesh: Handle<Mesh>,
+    lamp_orb_mesh: Handle<Mesh>,
+    arm_seg_mesh: Handle<Mesh>,
+    stop_line_mesh: Handle<Mesh>,
+    cabinet_mat: Handle<StandardMaterial>,
+    dark_mat: Handle<StandardMaterial>,
+    stripe_red_mat: Handle<StandardMaterial>,
+    stripe_white_mat: Handle<StandardMaterial>,
+    stop_line_mat: Handle<StandardMaterial>,
+}
+
+struct GateBarrierVisualSlot {
+    root: Entity,
+    arm_pivot: Entity,
+    lamp_orb: Entity,
+    stop_line: Entity,
+    last_color: Option<TrafficLightColor>,
+}
+
 /// Reusable Bevy entity & scene-handle pool for all active Traffic simulations
-/// (`traffic_flow`, `traffic_queue`, `traffic_gridlock`, `traffic_manual`, `traffic_diversion`, `traffic_staging`).
+/// (`traffic_flow`, `traffic_queue`, `traffic_gridlock`, `traffic_manual`, `traffic_diversion`, `traffic_staging`, `traffic_gate`).
 /// Vehicles recycle idle `Entity` slots (`Visibility::Hidden` <-> `Visible`) instead of
 /// spawning/despawning glTF hierarchies every cycle, keeping frame times smooth.
 #[derive(Resource, Default)]
@@ -457,6 +513,8 @@ pub struct TrafficVisualPool {
     queue_sims: HashMap<Uuid, ActiveTrafficQueueSim>,
     diversion_sims: HashMap<Uuid, ActiveTrafficDiversionSim>,
     staging_sims: HashMap<Uuid, ActiveTrafficStagingSim>,
+    gate_sims: HashMap<Uuid, ActiveTrafficGateSim>,
+    boarding_sims: HashMap<Uuid, ActiveTrafficBoardingSim>,
     scene_handles: HashMap<String, Handle<WorldAsset>>,
     fallback_body_mesh: Option<Handle<Mesh>>,
     fallback_cabin_mesh: Option<Handle<Mesh>>,
@@ -464,6 +522,8 @@ pub struct TrafficVisualPool {
     slots: Vec<PooledVehicleSlot>,
     light_assets: Option<TrafficLightAssets>,
     light_slots: HashMap<(Uuid, Uuid), TrafficLightVisualSlot>,
+    barrier_assets: Option<GateBarrierAssets>,
+    barrier_slots: HashMap<(Uuid, Uuid), GateBarrierVisualSlot>,
 }
 
 impl TrafficVisualPool {
@@ -771,6 +831,168 @@ impl TrafficVisualPool {
             commands.entity(slot.stop_line).despawn();
         }
     }
+
+    fn ensure_barrier_assets(
+        &mut self,
+        meshes: &mut Assets<Mesh>,
+        materials: &mut Assets<StandardMaterial>,
+    ) {
+        self.ensure_light_assets(meshes, materials);
+        if self.barrier_assets.is_some() {
+            return;
+        }
+        let seg_w = 1.0_f32 / 6.0;
+        self.barrier_assets = Some(GateBarrierAssets {
+            plinth_mesh: meshes.add(Cuboid::new(0.48, 0.16, 0.48)),
+            cabinet_mesh: meshes.add(Cuboid::new(0.38, 1.06, 0.36)),
+            cap_mesh: meshes.add(Cuboid::new(0.44, 0.08, 0.42)),
+            lamp_post_mesh: meshes.add(Cylinder::new(0.05, 0.34)),
+            lamp_orb_mesh: meshes.add(Sphere::new(0.18)),
+            arm_seg_mesh: meshes.add(Cuboid::new(seg_w, 0.11, 0.075)),
+            stop_line_mesh: meshes.add(Cuboid::new(1.0, 0.05, 0.36)),
+            cabinet_mat: materials.add(StandardMaterial {
+                base_color: Color::srgb(0.96, 0.68, 0.10),
+                metallic: 0.25,
+                perceptual_roughness: 0.40,
+                ..default()
+            }),
+            dark_mat: materials.add(StandardMaterial {
+                base_color: Color::srgb(0.14, 0.17, 0.22),
+                metallic: 0.55,
+                perceptual_roughness: 0.45,
+                ..default()
+            }),
+            stripe_red_mat: materials.add(StandardMaterial {
+                base_color: Color::srgb(0.95, 0.16, 0.16),
+                emissive: LinearRgba::rgb(0.35, 0.04, 0.04),
+                perceptual_roughness: 0.35,
+                ..default()
+            }),
+            stripe_white_mat: materials.add(StandardMaterial {
+                base_color: Color::srgb(0.98, 0.98, 0.99),
+                emissive: LinearRgba::rgb(0.28, 0.28, 0.30),
+                perceptual_roughness: 0.35,
+                ..default()
+            }),
+            stop_line_mat: materials.add(StandardMaterial {
+                base_color: Color::srgb(0.96, 0.97, 0.99),
+                emissive: LinearRgba::rgb(0.38, 0.40, 0.45),
+                perceptual_roughness: 0.85,
+                ..default()
+            }),
+        });
+    }
+
+    fn spawn_gate_barrier_slot(
+        &mut self,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        materials: &mut Assets<StandardMaterial>,
+        key: (Uuid, Uuid),
+    ) {
+        self.ensure_barrier_assets(meshes, materials);
+        let ba = self.barrier_assets.as_ref().unwrap();
+        let la = self.light_assets.as_ref().unwrap();
+
+        let root = commands
+            .spawn((
+                Transform::default(),
+                Visibility::Visible,
+                TrafficLightVisualEntity,
+            ))
+            .id();
+
+        let mut arm_pivot = Entity::PLACEHOLDER;
+        let mut lamp_orb = Entity::PLACEHOLDER;
+        let seg_w = 1.0_f32 / 6.0;
+
+        commands.entity(root).with_children(|child| {
+            // Base plinth
+            child.spawn((
+                Mesh3d(ba.plinth_mesh.clone()),
+                MeshMaterial3d(ba.dark_mat.clone()),
+                Transform::from_xyz(0.0, 0.08, 0.0),
+            ));
+            // Yellow barrier motor cabinet
+            child.spawn((
+                Mesh3d(ba.cabinet_mesh.clone()),
+                MeshMaterial3d(ba.cabinet_mat.clone()),
+                Transform::from_xyz(0.0, 0.69, 0.0),
+            ));
+            // Top cap
+            child.spawn((
+                Mesh3d(ba.cap_mesh.clone()),
+                MeshMaterial3d(ba.dark_mat.clone()),
+                Transform::from_xyz(0.0, 1.26, 0.0),
+            ));
+            // Status lamp post + glowing orb
+            child.spawn((
+                Mesh3d(ba.lamp_post_mesh.clone()),
+                MeshMaterial3d(ba.dark_mat.clone()),
+                Transform::from_xyz(0.0, 1.44, 0.0),
+            ));
+            lamp_orb = child
+                .spawn((
+                    Mesh3d(ba.lamp_orb_mesh.clone()),
+                    MeshMaterial3d(la.green_on.clone()),
+                    Transform::from_xyz(0.0, 1.72, 0.0),
+                    TrafficLightLampPart,
+                ))
+                .id();
+
+            // Animated boom arm pivot extending from local x = 0 toward +X (leftward across lane).
+            // Rotating around +Z by +angle lifts the +X arm cleanly UPWARD (+Y)!
+            arm_pivot = child
+                .spawn((
+                    Transform::from_xyz(0.0, 1.02, 0.0),
+                    Visibility::Visible,
+                    TrafficLightVisualEntity,
+                ))
+                .with_children(|arm| {
+                    for k in 0..6 {
+                        let mat = if k % 2 == 0 {
+                            ba.stripe_red_mat.clone()
+                        } else {
+                            ba.stripe_white_mat.clone()
+                        };
+                        arm.spawn((
+                            Mesh3d(ba.arm_seg_mesh.clone()),
+                            MeshMaterial3d(mat),
+                            Transform::from_xyz((k as f32 + 0.5) * seg_w, 0.0, 0.0),
+                        ));
+                    }
+                })
+                .id();
+        });
+
+        let stop_line = commands
+            .spawn((
+                Mesh3d(ba.stop_line_mesh.clone()),
+                MeshMaterial3d(ba.stop_line_mat.clone()),
+                Transform::default(),
+                Visibility::Visible,
+                TrafficLightVisualEntity,
+            ))
+            .id();
+
+        self.barrier_slots.insert(
+            key,
+            GateBarrierVisualSlot {
+                root,
+                arm_pivot,
+                lamp_orb,
+                stop_line,
+                last_color: None,
+            },
+        );
+    }
+
+    fn clear_all_gate_barriers(&mut self, commands: &mut Commands) {
+        for (_, slot) in self.barrier_slots.drain() {
+            commands.entity(slot.root).despawn();
+            commands.entity(slot.stop_line).despawn();
+        }
+    }
 }
 
 /// Advances deterministic Traffic simulations, measures unscaled 3D mesh extents for loaded
@@ -856,10 +1078,13 @@ pub fn traffic_visual_system(
         pool.queue_sims.clear();
         pool.diversion_sims.clear();
         pool.staging_sims.clear();
+        pool.gate_sims.clear();
         pool.clear_all_traffic_lights(&mut commands);
+        pool.clear_all_gate_barriers(&mut commands);
         state.traffic_queue_live_status.clear();
         state.traffic_diversion_live_status.clear();
         state.traffic_staging_live_status.clear();
+        state.traffic_gate_live_status.clear();
         state.traffic_signal_live_status.clear();
         for slot in &mut pool.slots {
             slot.in_use_by = None;
@@ -877,17 +1102,40 @@ pub fn traffic_visual_system(
     } else {
         Vec::new()
     };
+    let idle_vessel_preview: Option<(Uuid, TrafficVehiclePose)> =
+        if !playback.play_test_mode && !is_editor_preview {
+            state.boarding_vessel_preview.and_then(|(aid, v_idx)| {
+                let anim = state
+                    .anims
+                    .iter()
+                    .find(|a| a.id == aid && is_traffic_boarding_anim(a))?;
+                let cfg = parse_traffic_boarding_config(anim);
+                let pose = resolve_idle_boarding_vessel_pose(&cfg, state.geo_anchor, v_idx)?;
+                Some((aid, pose))
+            })
+        } else {
+            None
+        };
 
     let mut live_signal_statuses: HashMap<Uuid, TrafficSignalLiveStatus> = HashMap::new();
+    let mut live_gate_barriers: HashMap<Uuid, Vec<GateBarrierVisualPose>> = HashMap::new();
 
-    if !playback.play_test_mode && !is_editor_preview && scale_preview_poses.is_empty() {
+    if !playback.play_test_mode
+        && !is_editor_preview
+        && scale_preview_poses.is_empty()
+        && idle_vessel_preview.is_none()
+    {
         pool.sims.clear();
         pool.queue_sims.clear();
         pool.diversion_sims.clear();
         pool.staging_sims.clear();
+        pool.gate_sims.clear();
+        pool.boarding_sims.clear();
         state.traffic_queue_live_status.clear();
         state.traffic_diversion_live_status.clear();
         state.traffic_staging_live_status.clear();
+        state.traffic_gate_live_status.clear();
+        state.traffic_boarding_live_status.clear();
         state.traffic_signal_live_status.clear();
         for slot in &mut pool.slots {
             slot.in_use_by = None;
@@ -895,11 +1143,21 @@ pub fn traffic_visual_system(
                 *vis = Visibility::Hidden;
             }
         }
-        // Keep procedural 3D traffic lights visible in Plot Editor even when idle!
+        // Keep procedural 3D traffic lights & gate boom barriers visible in Plot Editor even when idle!
         sync_procedural_traffic_lights(
             &mut commands,
             &state,
             &live_signal_statuses,
+            &mut meshes,
+            &mut materials,
+            &mut pool,
+            &mut light_tf_q,
+            &mut lamp_mat_q,
+        );
+        sync_procedural_gate_barriers(
+            &mut commands,
+            &state,
+            &live_gate_barriers,
             &mut meshes,
             &mut materials,
             &mut pool,
@@ -925,6 +1183,8 @@ pub fn traffic_visual_system(
     let mut active_queue_anim_ids: HashSet<Uuid> = HashSet::new();
     let mut active_diversion_anim_ids: HashSet<Uuid> = HashSet::new();
     let mut active_staging_anim_ids: HashSet<Uuid> = HashSet::new();
+    let mut active_gate_anim_ids: HashSet<Uuid> = HashSet::new();
+    let mut active_boarding_anim_ids: HashSet<Uuid> = HashSet::new();
     let mut completed_queue_anim_ids: Vec<Uuid> = Vec::new();
     let mut live_queue_statuses: HashMap<Uuid, twg_shared::traffic_queue::TrafficQueueLiveStatus> =
         HashMap::new();
@@ -936,7 +1196,17 @@ pub fn traffic_visual_system(
         Uuid,
         twg_shared::traffic_staging::TrafficStagingLiveStatus,
     > = HashMap::new();
+    let mut live_gate_statuses: HashMap<Uuid, twg_shared::traffic_gate::TrafficGateLiveStatus> =
+        HashMap::new();
+    let mut live_boarding_statuses: HashMap<
+        Uuid,
+        twg_shared::traffic_boarding::TrafficBoardingLiveStatus,
+    > = HashMap::new();
     let mut active_poses: Vec<(Uuid, TrafficVehiclePose)> = Vec::new();
+
+    if let Some((aid, pose)) = idle_vessel_preview {
+        active_poses.push((aid, pose));
+    }
 
     for sp in scale_preview_poses {
         active_poses.push((
@@ -963,7 +1233,9 @@ pub fn traffic_visual_system(
         let is_queue = is_traffic_queue_anim(anim);
         let is_diversion = is_traffic_diversion_anim(anim);
         let is_staging = is_traffic_staging_anim(anim);
-        if (!is_flow && !is_queue && !is_diversion && !is_staging)
+        let is_gate = is_traffic_gate_anim(anim);
+        let is_boarding = is_traffic_boarding_anim(anim);
+        if (!is_flow && !is_queue && !is_diversion && !is_staging && !is_gate && !is_boarding)
             || state.hidden_entity_ids.contains(&anim.id)
         {
             continue;
@@ -1095,6 +1367,58 @@ pub fn traffic_visual_system(
             for pose in sim.engine.active_poses() {
                 active_poses.push((anim.id, pose));
             }
+        } else if is_gate {
+            let cfg = parse_traffic_gate_config(anim);
+            if !cfg.has_playable_setup() {
+                continue;
+            }
+
+            active_gate_anim_ids.insert(anim.id);
+            let sig = cfg.config_signature(state.geo_anchor);
+            let sim = pool
+                .gate_sims
+                .entry(anim.id)
+                .or_insert_with(|| ActiveTrafficGateSim {
+                    config_sig: sig,
+                    engine: TrafficGateSimEngine::new(&cfg, state.geo_anchor),
+                });
+            if sim.config_sig != sig {
+                sim.config_sig = sig;
+                sim.engine = TrafficGateSimEngine::new(&cfg, state.geo_anchor);
+            }
+
+            sim.engine.advance_to(track.distance_m, &track.gate_events);
+            live_gate_statuses.insert(anim.id, sim.engine.live_status());
+            live_gate_barriers.insert(anim.id, sim.engine.barrier_poses());
+            for pose in sim.engine.active_poses() {
+                active_poses.push((anim.id, pose));
+            }
+        } else if is_boarding {
+            let cfg = parse_traffic_boarding_config(anim);
+            if !cfg.has_playable_setup() {
+                continue;
+            }
+
+            active_boarding_anim_ids.insert(anim.id);
+            let sig = cfg.config_signature(state.geo_anchor);
+            let sim = pool
+                .boarding_sims
+                .entry(anim.id)
+                .or_insert_with(|| ActiveTrafficBoardingSim {
+                    config_sig: sig,
+                    engine: TrafficBoardingSimEngine::new(&cfg, state.geo_anchor),
+                });
+            if sim.config_sig != sig {
+                sim.config_sig = sig;
+                sim.engine = TrafficBoardingSimEngine::new(&cfg, state.geo_anchor);
+            }
+
+            sim.engine
+                .advance_to(track.distance_m, &track.boarding_events);
+            live_boarding_statuses.insert(anim.id, sim.engine.live_status());
+            for pose in sim.engine.active_poses() {
+                active_poses.push((anim.id, pose));
+            }
         }
     }
 
@@ -1115,12 +1439,24 @@ pub fn traffic_visual_system(
     state.traffic_queue_live_status = live_queue_statuses;
     state.traffic_diversion_live_status = live_diversion_statuses;
     state.traffic_staging_live_status = live_staging_statuses;
+    state.traffic_gate_live_status = live_gate_statuses;
+    state.traffic_boarding_live_status = live_boarding_statuses;
     state.traffic_signal_live_status = live_signal_statuses.clone();
 
     sync_procedural_traffic_lights(
         &mut commands,
         &state,
         &live_signal_statuses,
+        &mut meshes,
+        &mut materials,
+        &mut pool,
+        &mut light_tf_q,
+        &mut lamp_mat_q,
+    );
+    sync_procedural_gate_barriers(
+        &mut commands,
+        &state,
+        &live_gate_barriers,
         &mut meshes,
         &mut materials,
         &mut pool,
@@ -1136,6 +1472,10 @@ pub fn traffic_visual_system(
         .retain(|id, _| active_diversion_anim_ids.contains(id));
     pool.staging_sims
         .retain(|id, _| active_staging_anim_ids.contains(id));
+    pool.gate_sims
+        .retain(|id, _| active_gate_anim_ids.contains(id));
+    pool.boarding_sims
+        .retain(|id, _| active_boarding_anim_ids.contains(id));
 
     let wanted_keys: HashMap<(Uuid, u64), &str> = active_poses
         .iter()
@@ -1370,6 +1710,133 @@ fn sync_procedural_traffic_lights(
                 } else {
                     commands.entity(lamp_ent).insert(MeshMaterial3d(mat_handle));
                 }
+            }
+        }
+    }
+}
+
+/// Spawns, updates, animates (lift/lower arm + glowing lamp), and cleans up procedural 3D
+/// Boom Barriers (*Palang Pintu*) for all visible `Gate Tiket` (`traffic_gate`) animations.
+#[allow(clippy::too_many_arguments)]
+fn sync_procedural_gate_barriers(
+    commands: &mut Commands,
+    state: &AppState,
+    live_barriers: &HashMap<Uuid, Vec<GateBarrierVisualPose>>,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    pool: &mut TrafficVisualPool,
+    light_tf_q: &mut Query<
+        (&mut Transform, &mut Visibility),
+        (With<TrafficLightVisualEntity>, Without<TrafficVehicleEntity>),
+    >,
+    lamp_mat_q: &mut Query<&mut MeshMaterial3d<StandardMaterial>, With<TrafficLightLampPart>>,
+) {
+    let mut wanted: Vec<((Uuid, Uuid), GateBarrierVisualPose)> = Vec::new();
+    for anim in &state.anims {
+        if !is_traffic_gate_anim(anim) || state.hidden_entity_ids.contains(&anim.id) {
+            continue;
+        }
+        if let Some(live_list) = live_barriers.get(&anim.id) {
+            for bp in live_list {
+                wanted.push(((anim.id, bp.booth_id), bp.clone()));
+            }
+        } else {
+            let cfg = parse_traffic_gate_config(anim);
+            for bp in resolve_idle_gate_barrier_poses(&cfg, state.geo_anchor) {
+                wanted.push(((anim.id, bp.booth_id), bp));
+            }
+        }
+    }
+
+    let wanted_keys: HashSet<(Uuid, Uuid)> = wanted.iter().map(|(k, _)| *k).collect();
+    let stale_keys: Vec<(Uuid, Uuid)> = pool
+        .barrier_slots
+        .keys()
+        .copied()
+        .filter(|k| !wanted_keys.contains(k))
+        .collect();
+    for k in stale_keys {
+        if let Some(slot) = pool.barrier_slots.remove(&k) {
+            commands.entity(slot.root).despawn();
+            commands.entity(slot.stop_line).despawn();
+        }
+    }
+
+    if wanted.is_empty() {
+        return;
+    }
+
+    pool.ensure_barrier_assets(meshes, materials);
+
+    for (key, bp) in wanted {
+        if !pool.barrier_slots.contains_key(&key) {
+            pool.spawn_gate_barrier_slot(commands, meshes, materials, key);
+        }
+        let la = pool.light_assets.as_ref().unwrap();
+        let orb_mat = match bp.lamp_color {
+            TrafficLightColor::Red => la.red_on.clone(),
+            TrafficLightColor::Yellow => la.yellow_on.clone(),
+            TrafficLightColor::Green => la.green_on.clone(),
+        };
+
+        let slot = pool.barrier_slots.get_mut(&key).unwrap();
+        let yaw_rad = bp.yaw_deg.to_radians();
+        let sc = bp.scale.clamp(0.3, 4.0);
+        let root_tf = Transform {
+            translation: Vec3::from_array(bp.cabinet_pos),
+            rotation: Quat::from_rotation_y(yaw_rad),
+            scale: Vec3::splat(sc),
+        };
+        if let Ok((mut tf, mut vis)) = light_tf_q.get_mut(slot.root) {
+            *tf = root_tf;
+            *vis = Visibility::Visible;
+        } else {
+            commands
+                .entity(slot.root)
+                .insert((root_tf, Visibility::Visible));
+        }
+
+        // Smooth boom arm rotation: 0 deg = flat closed across lane, +82 deg = raised upright open!
+        let lift_rad = (bp.open_fraction.clamp(0.0, 1.0) * 82.0_f32).to_radians();
+        // Compensate root uniform scale on arm X length so `arm_length_m` always matches lane width!
+        let arm_local_len = (bp.arm_length_m / sc).clamp(0.5, 25.0);
+        let pivot_tf = Transform {
+            translation: Vec3::new(0.0, 1.02, 0.0),
+            rotation: Quat::from_rotation_z(lift_rad),
+            scale: Vec3::new(arm_local_len, 1.0, 1.0),
+        };
+        if let Ok((mut tf, mut vis)) = light_tf_q.get_mut(slot.arm_pivot) {
+            *tf = pivot_tf;
+            *vis = Visibility::Visible;
+        } else {
+            commands
+                .entity(slot.arm_pivot)
+                .insert((pivot_tf, Visibility::Visible));
+        }
+
+        // Painted white stop line across the lane 0.9m upstream of the barrier
+        let fwd = Vec3::new(yaw_rad.sin(), 0.0, yaw_rad.cos());
+        let sl_pos = Vec3::from_array(bp.stop_center) - fwd * 0.9 + Vec3::Y * 0.05;
+        let sl_tf = Transform {
+            translation: sl_pos,
+            rotation: Quat::from_rotation_y(yaw_rad),
+            scale: Vec3::new(bp.arm_length_m.max(1.2), 1.0, 1.0),
+        };
+        if let Ok((mut tf, mut vis)) = light_tf_q.get_mut(slot.stop_line) {
+            *tf = sl_tf;
+            *vis = Visibility::Visible;
+        } else {
+            commands
+                .entity(slot.stop_line)
+                .insert((sl_tf, Visibility::Visible));
+        }
+
+        if slot.last_color != Some(bp.lamp_color) {
+            slot.last_color = Some(bp.lamp_color);
+            if let Ok(mut mat) = lamp_mat_q.get_mut(slot.lamp_orb) {
+                mat.0 = orb_mat;
+            } else {
+                commands.entity(slot.lamp_orb).insert(MeshMaterial3d(orb_mat));
             }
         }
     }

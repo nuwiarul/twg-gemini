@@ -1132,6 +1132,30 @@ pub enum DrawingStagingKind {
     Stage67,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawingGateKind {
+    /// Add a new optional Approach lane (Pendekat)
+    Approach,
+    /// Add a new Booth lane (Gardu)
+    Booth,
+    /// Add a new optional Exit lane (Keluar)
+    Exit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawingBoardingKind {
+    /// Add a new Spawn lane (Pink)
+    Spawn,
+    /// Add a new Waiting lane (Blue)
+    Waiting,
+    /// Add a new Entry / Ramp lane (Red)
+    Entry,
+    /// Draw / redraw Vessel Arrival sea path (Cyan -> docking berth)
+    VesselArrival,
+    /// Draw / redraw Vessel Departure sea path (docking berth -> open sea)
+    VesselDeparture,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ToolMode {
     #[default]
@@ -1150,6 +1174,8 @@ pub enum ToolMode {
     DrawTrafficQueueLane,
     DrawTrafficDiversionLane,
     DrawTrafficStagingLane,
+    DrawTrafficGateLane,
+    DrawTrafficBoardingLane,
     PlaceTrafficLight,
     PlaceBillboard,
     DrawWaterPolygon,
@@ -1193,6 +1219,8 @@ impl ToolMode {
             Self::DrawTrafficQueueLane => "Draw Urai Simpang",
             Self::DrawTrafficDiversionLane => "Draw Alih Arus",
             Self::DrawTrafficStagingLane => "Draw Antrean Berantai",
+            Self::DrawTrafficGateLane => "Draw Gate Tiket",
+            Self::DrawTrafficBoardingLane => "Draw Masuk Kapal / Gedung",
             Self::PlaceTrafficLight => "Pasang Lampu Merah",
             Self::PlaceBillboard => "Pasang Billboard",
             Self::DrawWaterPolygon => "Gambar Area Air",
@@ -1487,6 +1515,10 @@ pub struct AnimRuntimeTrack {
     pub queue_manual_events: Vec<(f64, twg_shared::traffic_queue::QueueManualAction)>,
     /// Deterministic live diversion toggles `(elapsed_sec, is_diverted)` for `Pengalihan Arus`.
     pub diversion_events: Vec<(f64, bool)>,
+    /// Deterministic live actions `(elapsed_sec, GateLiveAction)` for `Gate Tiket`.
+    pub gate_events: Vec<(f64, twg_shared::traffic_gate::GateLiveAction)>,
+    /// Deterministic live actions `(elapsed_sec, BoardingLiveAction)` for `Masuk Kapal / Gedung`.
+    pub boarding_events: Vec<(f64, twg_shared::traffic_boarding::BoardingLiveAction)>,
 }
 
 impl AnimRuntimeTrack {
@@ -1655,6 +1687,8 @@ impl PlaybackState {
         entry.queue_clearance_at_sec = None;
         entry.queue_manual_events.clear();
         entry.diversion_events.clear();
+        entry.gate_events.clear();
+        entry.boarding_events.clear();
         self.clear_water_sinks_for_anim(anim_id);
         self.active_anim_id = Some(anim_id);
         self.playing = true;
@@ -1716,6 +1750,8 @@ impl PlaybackState {
         entry.queue_clearance_at_sec = None;
         entry.queue_manual_events.clear();
         entry.diversion_events.clear();
+        entry.gate_events.clear();
+        entry.boarding_events.clear();
         self.clear_water_sinks_for_anim(anim_id);
         self.playing = self
             .tracks
@@ -1810,6 +1846,52 @@ impl PlaybackState {
         Some(trig)
     }
 
+    /// Records a live `Gate Tiket` action (Lancar/Macet switch, booth open/close, Free Flow).
+    pub fn push_gate_action(
+        &mut self,
+        anim_id: Uuid,
+        action: twg_shared::traffic_gate::GateLiveAction,
+        explicit_elapsed_sec: Option<f64>,
+    ) -> Option<f64> {
+        let entry = self.tracks.get_mut(&anim_id)?;
+        if !matches!(entry.status, AnimRunStatus::Playing | AnimRunStatus::Paused) {
+            return None;
+        }
+        let trig = explicit_elapsed_sec.unwrap_or(entry.distance_m).max(0.0);
+        entry.gate_events.push((trig, action));
+        entry.gate_events.sort_by(|a, b| {
+            a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        if entry.status == AnimRunStatus::Paused {
+            entry.status = AnimRunStatus::Playing;
+            self.playing = true;
+        }
+        Some(trig)
+    }
+
+    /// Records a live `Masuk Kapal / Gedung` action (Force Depart Vessel / Release Building Slots).
+    pub fn push_boarding_action(
+        &mut self,
+        anim_id: Uuid,
+        action: twg_shared::traffic_boarding::BoardingLiveAction,
+        explicit_elapsed_sec: Option<f64>,
+    ) -> Option<f64> {
+        let entry = self.tracks.get_mut(&anim_id)?;
+        if !matches!(entry.status, AnimRunStatus::Playing | AnimRunStatus::Paused) {
+            return None;
+        }
+        let trig = explicit_elapsed_sec.unwrap_or(entry.distance_m).max(0.0);
+        entry.boarding_events.push((trig, action));
+        entry.boarding_events.sort_by(|a, b| {
+            a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        if entry.status == AnimRunStatus::Paused {
+            entry.status = AnimRunStatus::Playing;
+            self.playing = true;
+        }
+        Some(trig)
+    }
+
     pub fn play_all_routes(&mut self, anims: &[Anim]) {
         self.play_test_mode = true;
         for a in anims {
@@ -1850,6 +1932,10 @@ impl PlaybackState {
                 twg_shared::traffic_diversion::parse_traffic_diversion_config(a).has_playable_setup()
             } else if twg_shared::traffic_staging::is_traffic_staging_anim(a) {
                 twg_shared::traffic_staging::parse_traffic_staging_config(a).has_playable_setup()
+            } else if twg_shared::traffic_gate::is_traffic_gate_anim(a) {
+                twg_shared::traffic_gate::parse_traffic_gate_config(a).has_playable_setup()
+            } else if twg_shared::traffic_boarding::is_traffic_boarding_anim(a) {
+                twg_shared::traffic_boarding::parse_traffic_boarding_config(a).has_playable_setup()
             } else if twg_shared::shoot_anim::is_shoot_anim(a)
                 || twg_shared::pointer_anim::is_pointer_arrow_anim(a)
             {
@@ -2127,6 +2213,24 @@ pub struct AppState {
     /// - `Some((anim_id, kind))`: append/replace a lane in the specified stage of `anim_id`
     pub drawing_staging_target: Option<(Uuid, DrawingStagingKind)>,
     pub new_traffic_staging_name: String,
+    /// Target for `ToolMode::DrawTrafficGateLane`:
+    /// - `None`: create a new `Gate Tiket` animation (drawing first Booth lane `Gardu 1`)
+    /// - `Some((anim_id, kind))`: append an Approach, Booth, or Exit lane to `anim_id`
+    pub drawing_gate_target: Option<(Uuid, DrawingGateKind)>,
+    pub new_traffic_gate_name: String,
+    /// Offset distance (m) used by "+ Duplikat Gardu Sejajar" in `Gate Tiket` Inspector.
+    pub gate_parallel_offset_m: f64,
+    pub gate_parallel_to_right: bool,
+    /// Target when `tool_mode == DrawTrafficBoardingLane`:
+    /// - `None`: create a new `Masuk Kapal / Gedung` animation (drawing first Waiting lane `Antrean 1`)
+    /// - `Some((anim_id, kind))`: draw Spawn/Waiting/Entry/VesselArrival/VesselDeparture on `anim_id`
+    pub drawing_boarding_target: Option<(Uuid, DrawingBoardingKind)>,
+    pub new_traffic_boarding_name: String,
+    pub boarding_parallel_offset_m: f64,
+    pub boarding_parallel_to_right: bool,
+    /// Idle Plot-Editor vessel calibration preview `(anim_id, vessel_pool_idx)` at the docking berth.
+    pub boarding_vessel_preview: Option<(Uuid, usize)>,
+    pub boarding_vessel_search: String,
     /// Live runtime status snapshots for active `traffic_queue` / `traffic_gridlock` / `traffic_manual` animations.
     pub traffic_queue_live_status: HashMap<Uuid, twg_shared::traffic_queue::TrafficQueueLiveStatus>,
     /// Live runtime status snapshots for active `traffic_diversion` animations.
@@ -2135,6 +2239,11 @@ pub struct AppState {
     /// Live runtime status snapshots for active `traffic_staging` animations.
     pub traffic_staging_live_status:
         HashMap<Uuid, twg_shared::traffic_staging::TrafficStagingLiveStatus>,
+    /// Live runtime status snapshots for active `traffic_gate` animations.
+    pub traffic_gate_live_status: HashMap<Uuid, twg_shared::traffic_gate::TrafficGateLiveStatus>,
+    /// Live runtime status snapshots for active `traffic_boarding` animations.
+    pub traffic_boarding_live_status:
+        HashMap<Uuid, twg_shared::traffic_boarding::TrafficBoardingLiveStatus>,
     pub traffic_pool_search: String,
     pub traffic_pool_category_filter: Option<String>,
     pub traffic_reverse_offset_m: f64,
@@ -2521,9 +2630,21 @@ impl AppState {
             new_traffic_diversion_name: "Pengalihan Arus 1".to_string(),
             drawing_staging_target: None,
             new_traffic_staging_name: "Antrean Berantai 1".to_string(),
+            drawing_gate_target: None,
+            new_traffic_gate_name: "Gate Tiket 1".to_string(),
+            gate_parallel_offset_m: 4.5,
+            gate_parallel_to_right: true,
+            drawing_boarding_target: None,
+            new_traffic_boarding_name: "Masuk Kapal / Gedung 1".to_string(),
+            boarding_parallel_offset_m: 4.0,
+            boarding_parallel_to_right: true,
+            boarding_vessel_preview: None,
+            boarding_vessel_search: String::new(),
             traffic_queue_live_status: HashMap::new(),
             traffic_diversion_live_status: HashMap::new(),
             traffic_staging_live_status: HashMap::new(),
+            traffic_gate_live_status: HashMap::new(),
+            traffic_boarding_live_status: HashMap::new(),
             audio_asset_search: String::new(),
             audio_status: HashMap::new(),
             scenario_audio_enabled: crate::settings::load_audio_output(),
@@ -2800,6 +2921,19 @@ impl AppState {
                         "Pengalihan Arus"
                     } else if twg_shared::traffic_staging::is_traffic_staging_anim(a) {
                         "Antrean Berantai"
+                    } else if twg_shared::traffic_gate::is_traffic_gate_anim(a) {
+                        "Gate Tiket"
+                    } else if twg_shared::traffic_boarding::is_traffic_boarding_anim(a) {
+                        match twg_shared::traffic_boarding::parse_traffic_boarding_config(a)
+                            .target_mode
+                        {
+                            twg_shared::traffic_boarding::BoardingTargetMode::Vessel => {
+                                "Boarding Kapal"
+                            }
+                            twg_shared::traffic_boarding::BoardingTargetMode::Building => {
+                                "Masuk Gedung"
+                            }
+                        }
                     } else if twg_shared::particle_anim::is_particle_anim(a) {
                         "Particle Animation"
                     } else if twg_shared::pointer_anim::is_pointer_arrow_anim(a) {

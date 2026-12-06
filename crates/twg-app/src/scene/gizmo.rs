@@ -21,6 +21,12 @@ use twg_shared::{
     traffic_staging::{
         is_traffic_staging_anim, parse_traffic_staging_config, write_traffic_staging_config,
     },
+    traffic_gate::{
+        is_traffic_gate_anim, parse_traffic_gate_config, write_traffic_gate_config,
+    },
+    traffic_boarding::{
+        is_traffic_boarding_anim, parse_traffic_boarding_config, write_traffic_boarding_config,
+    },
 };
 use uuid::Uuid;
 
@@ -1192,10 +1198,16 @@ pub fn update_gizmo_drag(
                     && (is_traffic_flow_or_signal(a)
                         || is_traffic_queue_anim(a)
                         || is_traffic_diversion_anim(a)
-                        || is_traffic_staging_anim(a))
+                        || is_traffic_staging_anim(a)
+                        || is_traffic_gate_anim(a)
+                        || is_traffic_boarding_anim(a))
             })
             .and_then(|a| {
-                let pool = if is_traffic_staging_anim(a) {
+                let pool = if is_traffic_boarding_anim(a) {
+                    parse_traffic_boarding_config(a).vehicle_pool
+                } else if is_traffic_gate_anim(a) {
+                    parse_traffic_gate_config(a).vehicle_pool
+                } else if is_traffic_staging_anim(a) {
                     parse_traffic_staging_config(a).vehicle_pool
                 } else if is_traffic_diversion_anim(a) {
                     parse_traffic_diversion_config(a).vehicle_pool
@@ -1213,9 +1225,35 @@ pub fn update_gizmo_drag(
                 && (is_traffic_flow_or_signal(a)
                     || is_traffic_queue_anim(a)
                     || is_traffic_diversion_anim(a)
-                    || is_traffic_staging_anim(a))
+                    || is_traffic_staging_anim(a)
+                    || is_traffic_gate_anim(a)
+                    || is_traffic_boarding_anim(a))
         }) {
-            let updated_entry = if is_traffic_staging_anim(anim) {
+            let updated_entry = if is_traffic_boarding_anim(anim) {
+                let mut cfg = parse_traffic_boarding_config(anim);
+                if let Some(entry) = cfg.vehicle_pool.get_mut(pool_idx) {
+                    entry.scale = new_scale;
+                    if let Some(ml) = synced_len {
+                        entry.length_m = ml;
+                    }
+                    write_traffic_boarding_config(anim, &cfg);
+                    true
+                } else {
+                    false
+                }
+            } else if is_traffic_gate_anim(anim) {
+                let mut cfg = parse_traffic_gate_config(anim);
+                if let Some(entry) = cfg.vehicle_pool.get_mut(pool_idx) {
+                    entry.scale = new_scale;
+                    if let Some(ml) = synced_len {
+                        entry.length_m = ml;
+                    }
+                    write_traffic_gate_config(anim, &cfg);
+                    true
+                } else {
+                    false
+                }
+            } else if is_traffic_staging_anim(anim) {
                 let mut cfg = parse_traffic_staging_config(anim);
                 if let Some(entry) = cfg.vehicle_pool.get_mut(pool_idx) {
                     entry.scale = new_scale;

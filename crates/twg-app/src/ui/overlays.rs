@@ -10,7 +10,10 @@ use crate::{
         tactical_arrow::TacticalArrowVisualPool, terrain::TerrainPreset,
         terrain_sculpt::TerrainSculptState,
     },
-    state::{AnimRunStatus, AppState, DrawingStagingKind, PlaybackState, ToolMode},
+    state::{
+        AnimRunStatus, AppState, DrawingBoardingKind, DrawingGateKind, DrawingStagingKind,
+        PlaybackState, ToolMode,
+    },
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -516,6 +519,28 @@ pub fn draw_projected_labels(
                     Some((_, DrawingStagingKind::Stage56For(_))) => "Jalur 5-6 Merge A-C (menuju Titik 6)",
                     Some((_, DrawingStagingKind::Stage67)) => "Jalur 6-7 Jalur Akhir (menuju Titik 7)",
                     None => "Jalur 1-2 Pendekat Baru (Antrean Berantai)",
+                },
+                state.draft_points_lnglat.len()
+            ),
+            ToolMode::DrawTrafficGateLane => format!(
+                "Gambar {} ({} titik) — Min 2 titik, Enter selesai, Backspace undo, Esc batal",
+                match state.drawing_gate_target {
+                    Some((_, DrawingGateKind::Approach)) => "Jalur Pendekat Masuk (Gate Tiket)",
+                    Some((_, DrawingGateKind::Booth)) => "Jalur Gardu Baru (Gate Tiket + Palang 3D)",
+                    Some((_, DrawingGateKind::Exit)) => "Jalur Keluar (Gate Tiket)",
+                    None => "Jalur Gardu 1 (Gate Tiket + Palang 3D)",
+                },
+                state.draft_points_lnglat.len()
+            ),
+            ToolMode::DrawTrafficBoardingLane => format!(
+                "Gambar {} ({} titik) — Min 2 titik, Enter selesai, Backspace undo, Esc batal",
+                match state.drawing_boarding_target {
+                    Some((_, DrawingBoardingKind::Spawn)) => "Jalur Spawn (Pink)",
+                    Some((_, DrawingBoardingKind::Waiting)) => "Jalur Antrean / Waiting (Biru)",
+                    Some((_, DrawingBoardingKind::Entry)) => "Jalur Masuk Kapal / Gedung (Merah)",
+                    Some((_, DrawingBoardingKind::VesselArrival)) => "Jalur Kapal Datang -> Dermaga (Cyan)",
+                    Some((_, DrawingBoardingKind::VesselDeparture)) => "Jalur Kapal Pergi -> Laut (Kuning)",
+                    None => "Jalur Antrean 1 (Biru — Masuk Kapal / Gedung)",
                 },
                 state.draft_points_lnglat.len()
             ),

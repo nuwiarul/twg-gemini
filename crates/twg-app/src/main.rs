@@ -1507,6 +1507,9 @@ fn process_net_events_system(
                     twg_shared::traffic_diversion::is_traffic_diversion_anim(&a);
                 let is_traffic_staging =
                     twg_shared::traffic_staging::is_traffic_staging_anim(&a);
+                let is_traffic_gate = twg_shared::traffic_gate::is_traffic_gate_anim(&a);
+                let is_traffic_boarding =
+                    twg_shared::traffic_boarding::is_traffic_boarding_anim(&a);
                 let is_shoot = twg_shared::shoot_anim::is_shoot_anim(&a);
                 let is_pointer = twg_shared::pointer_anim::is_pointer_arrow_anim(&a);
                 let is_model_action = twg_shared::model_action_anim::is_model_action_anim(&a);
@@ -1530,6 +1533,8 @@ fn process_net_events_system(
                     && !is_traffic_queue
                     && !is_traffic_diversion
                     && !is_traffic_staging
+                    && !is_traffic_gate
+                    && !is_traffic_boarding
                     && !is_shoot
                     && !is_pointer
                     && !is_model_action
@@ -1614,6 +1619,14 @@ fn process_net_events_system(
                 } else if is_traffic_staging {
                     state.status_banner = Some(format!(
                         "Antrean Berantai '{anim_name}' dibuat — lanjutkan menggambar Jalur 2-3, Pasangan 4-5 & 5-6, dan Jalur 6-7 di Inspector!"
+                    ));
+                } else if is_traffic_gate {
+                    state.status_banner = Some(format!(
+                        "Gate Tiket '{anim_name}' dibuat — klik '+ Duplikat Gardu Sejajar' atau atur mode Lancar/Macet & posisi palang di Inspector!"
+                    ));
+                } else if is_traffic_boarding {
+                    state.status_banner = Some(format!(
+                        "Masuk Kapal / Gedung '{anim_name}' dibuat — lengkapi jalur Pink/Biru/Merah dan Pool Kapal atau Kapasitas Gedung di Inspector!"
                     ));
                 } else if is_shoot {
                     let kind_label = twg_shared::shoot_anim::shoot_anim_kind(
@@ -2339,6 +2352,42 @@ fn process_net_events_system(
                                 .get("trigger_elapsed_sec")
                                 .and_then(|v| v.as_f64());
                             playback.push_diversion_toggle(aid, is_div, trig);
+                        }
+                    }
+                    "traffic_gate_action" => {
+                        if let Some(aid) = msg
+                            .payload
+                            .get("anim_id")
+                            .and_then(|v| v.as_str())
+                            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                            && let Some(act_val) = msg.payload.get("gate_action")
+                            && let Ok(act) = serde_json::from_value::<
+                                twg_shared::traffic_gate::GateLiveAction,
+                            >(act_val.clone())
+                        {
+                            let trig = msg
+                                .payload
+                                .get("trigger_elapsed_sec")
+                                .and_then(|v| v.as_f64());
+                            playback.push_gate_action(aid, act, trig);
+                        }
+                    }
+                    "traffic_boarding_action" => {
+                        if let Some(aid) = msg
+                            .payload
+                            .get("anim_id")
+                            .and_then(|v| v.as_str())
+                            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                            && let Some(act_val) = msg.payload.get("boarding_action")
+                            && let Ok(act) = serde_json::from_value::<
+                                twg_shared::traffic_boarding::BoardingLiveAction,
+                            >(act_val.clone())
+                        {
+                            let trig = msg
+                                .payload
+                                .get("trigger_elapsed_sec")
+                                .and_then(|v| v.as_f64());
+                            playback.push_boarding_action(aid, act, trig);
                         }
                     }
                     "water_sink_play" => {

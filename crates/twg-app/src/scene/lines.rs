@@ -16,6 +16,13 @@ use twg_shared::{
         StagingLaneRef, is_traffic_staging_anim, parse_traffic_staging_config,
         preview_auto_56_67_bridges, preview_auto_zone34_bridges,
     },
+    traffic_gate::{
+        GateLaneRef, is_traffic_gate_anim, parse_traffic_gate_config, preview_auto_gate_bridges,
+    },
+    traffic_boarding::{
+        BoardingLaneRef, BoardingTargetMode, is_traffic_boarding_anim,
+        parse_traffic_boarding_config, preview_auto_boarding_bridges,
+    },
 };
 use uuid::Uuid;
 
@@ -31,7 +38,10 @@ use crate::{
         terrain::{TerrainHeightCache, apply_terrain_elevation},
         traffic::resolve_traffic_scale_preview_poses,
     },
-    state::{AppState, DrawingStagingKind, PlaybackState, SelectedEntity, ToolMode},
+    state::{
+        AppState, DrawingBoardingKind, DrawingGateKind, DrawingStagingKind, PlaybackState,
+        SelectedEntity, ToolMode,
+    },
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -839,6 +849,313 @@ pub fn draw_lines_and_routes_system(
                 }
                 continue;
             }
+            if is_traffic_gate_anim(anim) {
+                let cfg = parse_traffic_gate_config(anim);
+                let is_selected =
+                    matches!(state.selected, SelectedEntity::Anim(id) if id == anim.id);
+                let editing_encoded = if route_edit.is_editing(anim.id) {
+                    route_edit.traffic_lane_idx
+                } else {
+                    None
+                };
+                let is_hovered = matches!(
+                    gizmo_state.hovered_entity,
+                    Some(SelectedEntity::Anim(id)) if id == anim.id
+                );
+
+                let draw_gate_poly = |gizmos: &mut Gizmos,
+                                      geom: &[[f64; 3]],
+                                      enabled: bool,
+                                      encoded: usize,
+                                      base_col: Color| {
+                    if geom.len() < 2 {
+                        return;
+                    }
+                    let is_editing_part = editing_encoded == Some(encoded);
+                    let col = if !enabled {
+                        Color::srgba(0.45, 0.50, 0.58, 0.45)
+                    } else if is_editing_part {
+                        Color::srgb(0.20, 0.98, 0.68)
+                    } else if is_hovered {
+                        Color::srgb(1.0, 0.86, 0.28)
+                    } else {
+                        base_col
+                    };
+                    let pts: Vec<Vec3> = geom
+                        .iter()
+                        .map(|p| {
+                            Vec3::from_array(
+                                state
+                                    .geo_anchor
+                                    .lng_lat_alt_to_local(p[0], p[1], p[2].max(0.45)),
+                            )
+                        })
+                        .collect();
+                    for w in pts.windows(2) {
+                        gizmos.line(w[0], w[1], col);
+                        if is_selected || is_hovered || is_editing_part {
+                            gizmos.line(w[0] + Vec3::Y * 0.12, w[1] + Vec3::Y * 0.12, col);
+                        }
+                        let seg = w[1] - w[0];
+                        let seg_len = Vec2::new(seg.x, seg.z).length();
+                        if seg_len >= 4.0 {
+                            let fwd = Vec3::new(seg.x, 0.0, seg.z).normalize_or_zero();
+                            let right = Vec3::new(-fwd.z, 0.0, fwd.x);
+                            let arrow_count = ((seg_len / 20.0).floor() as usize).clamp(1, 10);
+                            for k in 0..arrow_count {
+                                let t = (k as f32 + 0.5) / arrow_count as f32;
+                                let tip = w[0].lerp(w[1], t) + fwd * 0.85;
+                                let wing_back = tip - fwd * 1.8;
+                                gizmos.line(tip, wing_back + right * 0.9, col);
+                                gizmos.line(tip, wing_back - right * 0.9, col);
+                            }
+                        }
+                    }
+                };
+
+                // Approach lanes: Sky Blue
+                for (i, l) in cfg.approach_lanes.iter().enumerate() {
+                    draw_gate_poly(
+                        &mut gizmos,
+                        &l.geom,
+                        l.enabled,
+                        GateLaneRef::Approach(i).encode(),
+                        Color::srgb(0.22, 0.74, 0.98),
+                    );
+                }
+                // Booth lanes: Gold/Amber if initially open, Crimson if initially closed
+                for (i, b) in cfg.booth_lanes.iter().enumerate() {
+                    let bcol = if b.initially_open {
+                        Color::srgb(0.98, 0.74, 0.14)
+                    } else {
+                        Color::srgb(0.94, 0.27, 0.30)
+                    };
+                    draw_gate_poly(
+                        &mut gizmos,
+                        &b.geom,
+                        b.enabled,
+                        GateLaneRef::Booth(i).encode(),
+                        bcol,
+                    );
+                }
+                // Exit lanes: Emerald Green
+                for (i, l) in cfg.exit_lanes.iter().enumerate() {
+                    draw_gate_poly(
+                        &mut gizmos,
+                        &l.geom,
+                        l.enabled,
+                        GateLaneRef::Exit(i).encode(),
+                        Color::srgb(0.10, 0.88, 0.56),
+                    );
+                }
+                // Auto fan-out (Approach -> Booth) & fan-in (Booth -> Exit) preview bridges
+                let (fan_out, fan_in) = preview_auto_gate_bridges(&cfg, state.geo_anchor);
+                let br_alpha = if is_selected { 0.62 } else { 0.28 };
+                for br in &fan_out {
+                    for w in br.windows(2) {
+                        gizmos.line(
+                            Vec3::from_array(w[0]),
+                            Vec3::from_array(w[1]),
+                            Color::srgba(0.38, 0.82, 0.98, br_alpha),
+                        );
+                    }
+                }
+                for br in &fan_in {
+                    for w in br.windows(2) {
+                        gizmos.line(
+                            Vec3::from_array(w[0]),
+                            Vec3::from_array(w[1]),
+                            Color::srgba(0.24, 0.92, 0.66, br_alpha),
+                        );
+                    }
+                }
+
+                // Scale preview footprints
+                for sp in resolve_traffic_scale_preview_poses(&state) {
+                    if sp.anim_id != anim.id {
+                        continue;
+                    }
+                    let yaw = sp.road_yaw_deg.to_radians();
+                    let fwd = Vec3::new(yaw.sin(), 0.0, yaw.cos());
+                    let right = Vec3::new(-fwd.z, 0.0, fwd.x);
+                    let half_l = (sp.visual_length_m * 0.5).max(0.75);
+                    let half_w = (sp.visual_width_m * 0.5).max(0.6);
+                    let base = Vec3::new(sp.world_pos.x, sp.world_pos.y + 0.14, sp.world_pos.z);
+                    let fl = base + fwd * half_l - right * half_w;
+                    let fr = base + fwd * half_l + right * half_w;
+                    let br = base - fwd * half_l + right * half_w;
+                    let bl = base - fwd * half_l - right * half_w;
+                    let box_col = if sp.is_active_gizmo {
+                        Color::srgb(0.22, 0.92, 0.98)
+                    } else {
+                        Color::srgb(0.98, 0.68, 0.16)
+                    };
+                    gizmos.line(fl, fr, box_col);
+                    gizmos.line(fr, br, box_col);
+                    gizmos.line(br, bl, box_col);
+                    gizmos.line(bl, fl, box_col);
+                }
+                continue;
+            }
+            if is_traffic_boarding_anim(anim) {
+                let cfg = parse_traffic_boarding_config(anim);
+                let is_selected =
+                    matches!(state.selected, SelectedEntity::Anim(id) if id == anim.id);
+                let editing_encoded = if route_edit.is_editing(anim.id) {
+                    route_edit.traffic_lane_idx
+                } else {
+                    None
+                };
+                let is_hovered = matches!(
+                    gizmo_state.hovered_entity,
+                    Some(SelectedEntity::Anim(id)) if id == anim.id
+                );
+
+                let draw_brd_poly = |gizmos: &mut Gizmos,
+                                     geom: &[[f64; 3]],
+                                     enabled: bool,
+                                     encoded: usize,
+                                     base_col: Color| {
+                    if geom.len() < 2 {
+                        return;
+                    }
+                    let is_ed = editing_encoded == Some(encoded);
+                    let col = if !enabled {
+                        Color::srgba(0.42, 0.48, 0.56, 0.35)
+                    } else if is_ed {
+                        Color::srgb(0.24, 0.95, 0.72)
+                    } else if is_selected {
+                        base_col
+                    } else if is_hovered {
+                        Color::srgb(0.99, 0.88, 0.45)
+                    } else {
+                        base_col.with_alpha(0.68)
+                    };
+                    let pts: Vec<Vec3> = geom
+                        .iter()
+                        .map(|p| {
+                            Vec3::from_array(
+                                state
+                                    .geo_anchor
+                                    .lng_lat_alt_to_local(p[0], p[1], p[2].max(0.45)),
+                            )
+                        })
+                        .collect();
+                    for w in pts.windows(2) {
+                        gizmos.line(w[0], w[1], col);
+                        let seg = w[1] - w[0];
+                        let seg_len = Vec2::new(seg.x, seg.z).length();
+                        if seg_len >= 4.0 {
+                            let fwd = Vec3::new(seg.x, 0.0, seg.z).normalize_or_zero();
+                            let right = Vec3::new(-fwd.z, 0.0, fwd.x);
+                            let arrow_count = ((seg_len / 20.0).floor() as usize).clamp(1, 10);
+                            for k in 0..arrow_count {
+                                let t = (k as f32 + 0.5) / arrow_count as f32;
+                                let tip = w[0].lerp(w[1], t) + fwd * 0.85;
+                                let wing_back = tip - fwd * 1.8;
+                                gizmos.line(tip, wing_back + right * 0.9, col);
+                                gizmos.line(tip, wing_back - right * 0.9, col);
+                            }
+                        }
+                    }
+                };
+
+                // Pink: Spawn lanes
+                for (i, l) in cfg.spawn_lanes.iter().enumerate() {
+                    draw_brd_poly(
+                        &mut gizmos,
+                        &l.geom,
+                        l.enabled,
+                        BoardingLaneRef::Spawn(i).encode(),
+                        Color::srgb(0.98, 0.48, 0.72),
+                    );
+                }
+                // Blue: Waiting / Holding lanes
+                for (i, l) in cfg.waiting_lanes.iter().enumerate() {
+                    draw_brd_poly(
+                        &mut gizmos,
+                        &l.geom,
+                        l.enabled,
+                        BoardingLaneRef::Waiting(i).encode(),
+                        Color::srgb(0.24, 0.54, 0.98),
+                    );
+                }
+                // Red: Final Entry / Ramp lanes
+                for (i, l) in cfg.entry_lanes.iter().enumerate() {
+                    draw_brd_poly(
+                        &mut gizmos,
+                        &l.geom,
+                        l.enabled,
+                        BoardingLaneRef::Entry(i).encode(),
+                        Color::srgb(0.95, 0.24, 0.26),
+                    );
+                }
+                // Sea routes (Vessel Mode): Cyan = Arrival, Amber/Gold = Departure
+                if cfg.target_mode == BoardingTargetMode::Vessel {
+                    draw_brd_poly(
+                        &mut gizmos,
+                        &cfg.vessel_arrival_geom,
+                        true,
+                        BoardingLaneRef::VesselArrival.encode(),
+                        Color::srgb(0.12, 0.84, 0.96),
+                    );
+                    draw_brd_poly(
+                        &mut gizmos,
+                        &cfg.vessel_departure_geom,
+                        true,
+                        BoardingLaneRef::VesselDeparture.encode(),
+                        Color::srgb(0.96, 0.78, 0.20),
+                    );
+                }
+                // Auto transition preview curves: Orange (Pink -> Blue) & Green (Blue -> Red)
+                let (orange_br, green_br) = preview_auto_boarding_bridges(&cfg, state.geo_anchor);
+                let br_alpha = if is_selected { 0.72 } else { 0.34 };
+                for br in &orange_br {
+                    for w in br.windows(2) {
+                        gizmos.line(
+                            Vec3::from_array(w[0]),
+                            Vec3::from_array(w[1]),
+                            Color::srgba(0.98, 0.56, 0.14, br_alpha),
+                        );
+                    }
+                }
+                for br in &green_br {
+                    for w in br.windows(2) {
+                        gizmos.line(
+                            Vec3::from_array(w[0]),
+                            Vec3::from_array(w[1]),
+                            Color::srgba(0.14, 0.86, 0.42, br_alpha),
+                        );
+                    }
+                }
+
+                // Scale preview footprints
+                for sp in resolve_traffic_scale_preview_poses(&state) {
+                    if sp.anim_id != anim.id {
+                        continue;
+                    }
+                    let yaw = sp.road_yaw_deg.to_radians();
+                    let fwd = Vec3::new(yaw.sin(), 0.0, yaw.cos());
+                    let right = Vec3::new(-fwd.z, 0.0, fwd.x);
+                    let half_l = (sp.visual_length_m * 0.5).max(0.75);
+                    let half_w = (sp.visual_width_m * 0.5).max(0.6);
+                    let base = Vec3::new(sp.world_pos.x, sp.world_pos.y + 0.14, sp.world_pos.z);
+                    let fl = base + fwd * half_l - right * half_w;
+                    let fr = base + fwd * half_l + right * half_w;
+                    let br = base - fwd * half_l + right * half_w;
+                    let bl = base - fwd * half_l - right * half_w;
+                    let box_col = if sp.is_active_gizmo {
+                        Color::srgb(0.22, 0.92, 0.98)
+                    } else {
+                        Color::srgb(0.98, 0.68, 0.16)
+                    };
+                    gizmos.line(fl, fr, box_col);
+                    gizmos.line(fr, br, box_col);
+                    gizmos.line(br, bl, box_col);
+                    gizmos.line(bl, fl, box_col);
+                }
+                continue;
+            }
             if anim.geom.len() < 2 {
                 continue;
             }
@@ -1099,6 +1416,8 @@ pub fn draw_lines_and_routes_system(
             | ToolMode::DrawTrafficQueueLane
             | ToolMode::DrawTrafficDiversionLane
             | ToolMode::DrawTrafficStagingLane
+            | ToolMode::DrawTrafficGateLane
+            | ToolMode::DrawTrafficBoardingLane
             | ToolMode::DrawWaterPolygon
             | ToolMode::DrawTacticalArrow
             | ToolMode::DrawTornadoPath
@@ -1111,6 +1430,20 @@ pub fn draw_lines_and_routes_system(
         } else if state.tool_mode == ToolMode::DrawTacticalArrow {
             let (hex, _) = state.new_tactical_arrow_preset.default_colors();
             parse_hex_color(hex, 1.0)
+        } else if state.tool_mode == ToolMode::DrawTrafficGateLane {
+            match state.drawing_gate_target {
+                Some((_, DrawingGateKind::Approach)) => Color::srgb(0.22, 0.74, 0.98),
+                Some((_, DrawingGateKind::Exit)) => Color::srgb(0.10, 0.88, 0.56),
+                _ => Color::srgb(0.98, 0.74, 0.14),
+            }
+        } else if state.tool_mode == ToolMode::DrawTrafficBoardingLane {
+            match state.drawing_boarding_target {
+                Some((_, DrawingBoardingKind::Spawn)) => Color::srgb(0.98, 0.48, 0.72),
+                Some((_, DrawingBoardingKind::Entry)) => Color::srgb(0.95, 0.24, 0.26),
+                Some((_, DrawingBoardingKind::VesselArrival)) => Color::srgb(0.12, 0.84, 0.96),
+                Some((_, DrawingBoardingKind::VesselDeparture)) => Color::srgb(0.96, 0.78, 0.20),
+                _ => Color::srgb(0.24, 0.54, 0.98),
+            }
         } else if state.tool_mode == ToolMode::DrawTrafficStagingLane {
             match state.drawing_staging_target {
                 Some((_, DrawingStagingKind::Stage23)) => Color::srgb(0.24, 0.54, 0.98),
