@@ -235,10 +235,10 @@ fn vessel_unload_then_load_finishes_unloading_before_boarding_starts() {
     // Validation must require unload_lanes when any ship is UnloadThenLoad
     assert!(!cfg.has_playable_setup());
 
-    // Add Purple unload lane from docked ship ramp out to exit endpoint
+    // Add short Purple unload lane (18m <= 22m Red entry lane) -> must wait until all 5 cars exit end
     cfg.unload_lanes.push(BoardingLane::new(
         "Bongkar 1",
-        vec![pt(anchor, 30.0, 12.0), pt(anchor, -15.0, 12.0)],
+        vec![pt(anchor, 30.0, 12.0), pt(anchor, 12.0, 12.0)],
     ));
     cfg.unload_interval_sec = 0.8;
     assert!(cfg.has_playable_setup());
@@ -497,5 +497,50 @@ fn vessel_docking_and_departure_maneuver_keeps_bow_forward_when_cruising() {
     assert!(
         (shortest_angle_delta_deg(p0.rot_y_deg as f64, p90.rot_y_deg as f64) - 90.0).abs() < 1e-2,
         "Idle berth preview should rotate by dock_rot_y_deg"
+    );
+}
+
+#[test]
+fn long_unload_lane_starts_boarding_once_last_vehicle_clears_entry_length() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let mut cfg = sample_vessel_config(anchor);
+    // Red entry lane is 22m (`8..30`). Add a very long 220m Purple unload lane (`30..-190`).
+    cfg.vessel_pool[0].activity_mode = VesselActivityMode::UnloadThenLoad;
+    cfg.vessel_pool[0].unload_count = 4;
+    cfg.vessel_pool[0].capacity = 6;
+    cfg.unload_lanes.push(BoardingLane::new(
+        "Bongkar Panjang",
+        vec![pt(anchor, 30.0, 12.0), pt(anchor, -190.0, 12.0)],
+    ));
+    cfg.unload_interval_sec = 0.7;
+
+    let mut eng = TrafficBoardingSimEngine::new(&cfg, anchor);
+    let mut boarding_started_while_unloaded_still_driving = false;
+
+    for step in 1..=600 {
+        let t = step as f64 * 0.1;
+        eng.advance_to(t, &[]);
+        let st = eng.live_status();
+        // Once boarding opens on Ship A #1, the 4 unloaded cars should NOT have reached the 220m
+        // far endpoint yet (`total_unloaded < 4`), proving we used `L_entry = 22m` as clearance!
+        if st.vessels_departed == 0
+            && st.boarding_open
+            && st.total_unloaded < 4
+        {
+            boarding_started_while_unloaded_still_driving = true;
+            break;
+        }
+    }
+
+    assert!(
+        boarding_started_while_unloaded_still_driving,
+        "With a 220m unload lane vs 22m entry lane, boarding MUST start as soon as the last unloaded car passes 22m instead of waiting for 220m!"
+    );
+
+    // Advance further so all 4 unloaded cars finish driving smoothly to the 220m endpoint
+    eng.advance_to(90.0, &[]);
+    assert!(
+        eng.live_status().total_unloaded >= 4,
+        "Unloaded vehicles must still continue all the way to the end of the 220m unload lane"
     );
 }

@@ -1884,6 +1884,7 @@ impl TrafficPortRuntime {
 
             let green_red_count = self.count_berth_green_red_vehicles(b_idx);
             let waiting_count = self.count_berth_waiting_vehicles(b_idx);
+            let unload_ramp_clear = self.is_berth_unloading_ramp_clear(b_idx);
             let arrival_len = self.berths[b_idx]
                 .arrival_poly
                 .as_ref()
@@ -1930,8 +1931,8 @@ impl TrafficPortRuntime {
                                 ship.unload_rr_idx = (lane + 1) % n_unload;
                                 spawn_unload_lane = Some(lane);
                             }
-                        } else if ship.unloaded_spawned >= ship.unload_target {
-                            // Done unloading! If spawn is paused & no waiting cars, depart immediately.
+                        } else if ship.unloaded_spawned >= ship.unload_target && unload_ramp_clear {
+                            // Done unloading and last unloaded vehicle cleared `min(L_unload, L_entry)`!
                             if self.spawn_paused && waiting_count == 0 && green_red_count == 0 {
                                 should_depart = true;
                             } else {
@@ -2019,6 +2020,46 @@ impl TrafficPortRuntime {
                 )
             })
             .count()
+    }
+
+    /// Returns `true` when no unloaded vehicle at `berth_idx` is still obstructing the ship ramp:
+    /// - If `L_unload > L_entry` (long unload lane): cleared once rear (`s - length_m * 0.5`) >= `L_entry`.
+    /// - If `L_unload <= L_entry` (short unload lane): cleared once all unloaded vehicles leave `BerthUnload`.
+    fn is_berth_unloading_ramp_clear(&self, berth_idx: usize) -> bool {
+        let Some(berth) = self.berths.get(berth_idx) else {
+            return true;
+        };
+        let max_entry_len = berth
+            .entry_polys
+            .iter()
+            .map(|p| p.total_len)
+            .fold(0.0_f64, f64::max);
+
+        for v in &self.vehicles {
+            if let PortSegment::BerthUnload {
+                berth_idx: b,
+                unload_idx,
+            } = v.seg
+            {
+                if b != berth_idx {
+                    continue;
+                }
+                let unload_len = berth
+                    .unload_polys
+                    .get(unload_idx)
+                    .map(|p| p.total_len)
+                    .unwrap_or(0.0);
+                if unload_len > max_entry_len && max_entry_len > 0.5 {
+                    let rear_s = v.s - v.length_m * 0.5;
+                    if rear_s < max_entry_len {
+                        return false;
+                    }
+                } else {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     fn berth_can_board(&self, berth_idx: usize) -> bool {

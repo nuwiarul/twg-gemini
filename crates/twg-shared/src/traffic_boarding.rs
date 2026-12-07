@@ -1911,6 +1911,39 @@ impl TrafficBoardingSimEngine {
             .count()
     }
 
+    /// Returns `true` when no unloaded vehicle is still inside the ramp clearance zone:
+    /// - If `L_unload > L_entry` (long Purple unload lane): cleared once the rear of every
+    ///   unloaded vehicle (`s - length_m * 0.5`) has passed `L_entry` (longest Red entry lane),
+    ///   so boarding starts immediately while unloaded vehicles continue to the end of Purple.
+    /// - If `L_unload <= L_entry` (short Purple unload lane): cleared once every unloaded vehicle
+    ///   reaches the end of the Purple lane and exits.
+    fn is_unloading_ramp_clear(&self) -> bool {
+        let max_entry_len = self
+            .entry_lanes
+            .iter()
+            .map(|l| l.poly.total_len)
+            .fold(0.0_f64, f64::max);
+
+        for v in &self.vehicles {
+            if let BoardingVehicleStage::Unload { lane_idx } = v.stage {
+                let unload_len = self
+                    .unload_lanes
+                    .get(lane_idx)
+                    .map(|l| l.poly.total_len)
+                    .unwrap_or(0.0);
+                if unload_len > max_entry_len && max_entry_len > 0.5 {
+                    let rear_s = v.s - v.length_m * 0.5;
+                    if rear_s < max_entry_len {
+                        return false;
+                    }
+                } else {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     fn count_vehicles_waiting_on_land(&self) -> usize {
         self.vehicles
             .iter()
@@ -2066,7 +2099,7 @@ impl TrafficBoardingSimEngine {
 
     fn update_target_state(&mut self, dt: f64) {
         let boarding_zone_empty = self.count_vehicles_in_boarding_zone() == 0;
-        let unloading_zone_empty = self.count_vehicles_unloading() == 0;
+        let unloading_ramp_clear = self.is_unloading_ramp_clear();
         let land_queue_empty = self.count_vehicles_waiting_on_land() == 0;
         let has_unload_lanes = !self.unload_lanes.is_empty();
 
@@ -2123,9 +2156,10 @@ impl TrafficBoardingSimEngine {
                         VesselPhase::Unloading => {
                             let done_spawn =
                                 v.forced_finish_unload || v.unloaded_spawned >= v.unload_count;
-                            // Wait until every unloaded vehicle has finished leaving the unload lane
-                            // before opening the boarding ramp so unloading & loading never collide!
-                            if done_spawn && unloading_zone_empty {
+                            // Wait until every unloaded vehicle has cleared the ramp zone
+                            // (`min(L_unload, L_entry)`) before opening the boarding ramp so
+                            // unloading & loading never collide while long unload lanes don't stall!
+                            if done_spawn && unloading_ramp_clear {
                                 v.phase = VesselPhase::Boarding;
                             }
                         }
