@@ -25,6 +25,9 @@ use twg_shared::{
         TrafficBoardingSimEngine, is_traffic_boarding_anim, parse_traffic_boarding_config,
         resolve_idle_boarding_vessel_pose,
     },
+    traffic_port::{
+        TrafficPortRuntime, is_traffic_port_anim, parse_traffic_port_config,
+    },
 };
 use uuid::Uuid;
 
@@ -137,7 +140,8 @@ pub fn resolve_traffic_scale_preview_poses(state: &AppState) -> Vec<TrafficScale
                 || is_traffic_diversion_anim(a)
                 || is_traffic_staging_anim(a)
                 || is_traffic_gate_anim(a)
-                || is_traffic_boarding_anim(a))
+                || is_traffic_boarding_anim(a)
+                || is_traffic_port_anim(a))
     }) else {
         return Vec::new();
     };
@@ -146,7 +150,13 @@ pub fn resolve_traffic_scale_preview_poses(state: &AppState) -> Vec<TrafficScale
         Vec<twg_shared::traffic_anim::TrafficVehicleEntry>,
         f32,
         f32,
-    ) = if is_traffic_boarding_anim(anim) {
+    ) = if is_traffic_port_anim(anim) {
+        let cfg = parse_traffic_port_config(anim);
+        let Some(geom) = cfg.all_geoms().first().map(|g| g.to_vec()) else {
+            return Vec::new();
+        };
+        (geom, cfg.vehicle_pool, 3.6_f32, 1.0_f32)
+    } else if is_traffic_boarding_anim(anim) {
         let cfg = parse_traffic_boarding_config(anim);
         let Some(geom) = cfg.first_valid_geom() else {
             return Vec::new();
@@ -479,6 +489,12 @@ struct ActiveTrafficBoardingSim {
     engine: TrafficBoardingSimEngine,
 }
 
+struct ActiveTrafficPortSim {
+    config_sig: u64,
+    applied_events: usize,
+    engine: TrafficPortRuntime,
+}
+
 /// Shared procedural 3D meshes & materials for animated `Gate Tiket` Boom Barriers (*Palang Pintu*).
 struct GateBarrierAssets {
     plinth_mesh: Handle<Mesh>,
@@ -515,6 +531,7 @@ pub struct TrafficVisualPool {
     staging_sims: HashMap<Uuid, ActiveTrafficStagingSim>,
     gate_sims: HashMap<Uuid, ActiveTrafficGateSim>,
     boarding_sims: HashMap<Uuid, ActiveTrafficBoardingSim>,
+    port_sims: HashMap<Uuid, ActiveTrafficPortSim>,
     scene_handles: HashMap<String, Handle<WorldAsset>>,
     fallback_body_mesh: Option<Handle<Mesh>>,
     fallback_cabin_mesh: Option<Handle<Mesh>>,
@@ -1136,6 +1153,7 @@ pub fn traffic_visual_system(
         state.traffic_staging_live_status.clear();
         state.traffic_gate_live_status.clear();
         state.traffic_boarding_live_status.clear();
+        state.traffic_port_live_status.clear();
         state.traffic_signal_live_status.clear();
         for slot in &mut pool.slots {
             slot.in_use_by = None;
@@ -1185,6 +1203,7 @@ pub fn traffic_visual_system(
     let mut active_staging_anim_ids: HashSet<Uuid> = HashSet::new();
     let mut active_gate_anim_ids: HashSet<Uuid> = HashSet::new();
     let mut active_boarding_anim_ids: HashSet<Uuid> = HashSet::new();
+    let mut active_port_anim_ids: HashSet<Uuid> = HashSet::new();
     let mut completed_queue_anim_ids: Vec<Uuid> = Vec::new();
     let mut live_queue_statuses: HashMap<Uuid, twg_shared::traffic_queue::TrafficQueueLiveStatus> =
         HashMap::new();
@@ -1201,6 +1220,10 @@ pub fn traffic_visual_system(
     let mut live_boarding_statuses: HashMap<
         Uuid,
         twg_shared::traffic_boarding::TrafficBoardingLiveStatus,
+    > = HashMap::new();
+    let mut live_port_statuses: HashMap<
+        Uuid,
+        twg_shared::traffic_port::TrafficPortLiveStatus,
     > = HashMap::new();
     let mut active_poses: Vec<(Uuid, TrafficVehiclePose)> = Vec::new();
 
@@ -1235,7 +1258,14 @@ pub fn traffic_visual_system(
         let is_staging = is_traffic_staging_anim(anim);
         let is_gate = is_traffic_gate_anim(anim);
         let is_boarding = is_traffic_boarding_anim(anim);
-        if (!is_flow && !is_queue && !is_diversion && !is_staging && !is_gate && !is_boarding)
+        let is_port = is_traffic_port_anim(anim);
+        if (!is_flow
+            && !is_queue
+            && !is_diversion
+            && !is_staging
+            && !is_gate
+            && !is_boarding
+            && !is_port)
             || state.hidden_entity_ids.contains(&anim.id)
         {
             continue;
@@ -1420,6 +1450,49 @@ pub fn traffic_visual_system(
             for pose in sim.engine.active_poses() {
                 active_poses.push((anim.id, pose));
             }
+        } else if is_port {
+            let cfg = parse_traffic_port_config(anim);
+            if !cfg.has_playable_setup() {
+                continue;
+            }
+
+            active_port_anim_ids.insert(anim.id);
+            let sig = cfg.config_signature(state.geo_anchor);
+            let sim = pool
+                .port_sims
+                .entry(anim.id)
+                .or_insert_with(|| ActiveTrafficPortSim {
+                    config_sig: sig,
+                    applied_events: 0,
+                    engine: TrafficPortRuntime::new(&cfg, state.geo_anchor),
+                });
+            let needs_reset = sim.config_sig != sig
+                || track.distance_m + 0.05 < sim.engine.sim_time()
+                || track.port_events.len() < sim.applied_events;
+            if needs_reset {
+                sim.config_sig = sig;
+                sim.applied_events = 0;
+                sim.engine = TrafficPortRuntime::new(&cfg, state.geo_anchor);
+            }
+
+            while sim.applied_events < track.port_events.len() {
+                let (ev_t, ev_act) = track.port_events[sim.applied_events];
+                if ev_t <= track.distance_m + 1e-6 {
+                    if ev_t > sim.engine.sim_time() {
+                        sim.engine.advance_to(ev_t);
+                    }
+                    sim.engine.apply_action(ev_act);
+                    sim.applied_events += 1;
+                } else {
+                    break;
+                }
+            }
+            sim.engine.advance_to(track.distance_m);
+            live_port_statuses.insert(anim.id, sim.engine.live_status());
+            live_gate_barriers.insert(anim.id, sim.engine.sample_barrier_poses());
+            for pose in sim.engine.sample_poses() {
+                active_poses.push((anim.id, pose));
+            }
         }
     }
 
@@ -1442,6 +1515,7 @@ pub fn traffic_visual_system(
     state.traffic_staging_live_status = live_staging_statuses;
     state.traffic_gate_live_status = live_gate_statuses;
     state.traffic_boarding_live_status = live_boarding_statuses;
+    state.traffic_port_live_status = live_port_statuses;
     state.traffic_signal_live_status = live_signal_statuses.clone();
 
     sync_procedural_traffic_lights(
@@ -1477,6 +1551,8 @@ pub fn traffic_visual_system(
         .retain(|id, _| active_gate_anim_ids.contains(id));
     pool.boarding_sims
         .retain(|id, _| active_boarding_anim_ids.contains(id));
+    pool.port_sims
+        .retain(|id, _| active_port_anim_ids.contains(id));
 
     let wanted_keys: HashMap<(Uuid, u64), &str> = active_poses
         .iter()
@@ -1734,16 +1810,23 @@ fn sync_procedural_gate_barriers(
 ) {
     let mut wanted: Vec<((Uuid, Uuid), GateBarrierVisualPose)> = Vec::new();
     for anim in &state.anims {
-        if !is_traffic_gate_anim(anim) || state.hidden_entity_ids.contains(&anim.id) {
+        if (!is_traffic_gate_anim(anim) && !is_traffic_port_anim(anim))
+            || state.hidden_entity_ids.contains(&anim.id)
+        {
             continue;
         }
         if let Some(live_list) = live_barriers.get(&anim.id) {
             for bp in live_list {
                 wanted.push(((anim.id, bp.booth_id), bp.clone()));
             }
-        } else {
+        } else if is_traffic_gate_anim(anim) {
             let cfg = parse_traffic_gate_config(anim);
             for bp in resolve_idle_gate_barrier_poses(&cfg, state.geo_anchor) {
+                wanted.push(((anim.id, bp.booth_id), bp));
+            }
+        } else if is_traffic_port_anim(anim) {
+            let cfg = parse_traffic_port_config(anim);
+            for bp in TrafficPortRuntime::sample_static_barrier_preview(&cfg, state.geo_anchor) {
                 wanted.push(((anim.id, bp.booth_id), bp));
             }
         }

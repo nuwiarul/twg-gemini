@@ -32,6 +32,9 @@ use twg_shared::{
         BoardingLiveAction, BoardingTargetMode, is_traffic_boarding_anim,
         parse_traffic_boarding_config,
     },
+    traffic_port::{
+        PortAlertStatus, PortLiveAction, is_traffic_port_anim, parse_traffic_port_config,
+    },
 };
 use uuid::Uuid;
 
@@ -52,7 +55,8 @@ use crate::{
         topbar::{
             broadcast_tactical_anim_cmd, broadcast_tactical_boarding_action_cmd,
             broadcast_tactical_diversion_toggle_cmd, broadcast_tactical_gate_action_cmd,
-            broadcast_tactical_queue_clear_cmd, broadcast_tactical_queue_manual_cmd,
+            broadcast_tactical_port_action_cmd, broadcast_tactical_queue_clear_cmd,
+            broadcast_tactical_queue_manual_cmd,
             broadcast_tactical_staging_action_cmd, broadcast_tactical_water_sink_cmd,
         },
     },
@@ -530,6 +534,7 @@ pub fn draw_play_animation_panel(
             let mut action_staging_live: Option<(Uuid, StagingLiveAction)> = None;
             let mut action_gate_live: Option<(Uuid, GateLiveAction)> = None;
             let mut action_boarding_live: Option<(Uuid, BoardingLiveAction)> = None;
+            let mut action_port_live: Option<(Uuid, PortLiveAction)> = None;
 
             let selected_cat = playback.play_panel_category;
             let search_query = playback.play_panel_search.trim().to_lowercase();
@@ -925,6 +930,7 @@ pub fn draw_play_animation_panel(
                         let is_traffic_staging = is_traffic_staging_anim(anim);
                         let is_traffic_gate = is_traffic_gate_anim(anim);
                         let is_traffic_boarding = is_traffic_boarding_anim(anim);
+                        let is_traffic_port = is_traffic_port_anim(anim);
                         let is_pointer = is_pointer_arrow_anim(anim);
                         let is_spawn_hide = is_spawn_hide_anim(anim);
                         let is_group = is_group_anim(anim);
@@ -986,6 +992,11 @@ pub fn draw_play_animation_panel(
                         };
                         let tb_live = if is_traffic_boarding {
                             state.traffic_boarding_live_status.get(&anim.id).cloned()
+                        } else {
+                            None
+                        };
+                        let tp_live = if is_traffic_port {
+                            state.traffic_port_live_status.get(&anim.id).cloned()
                         } else {
                             None
                         };
@@ -1405,6 +1416,27 @@ pub fn draw_play_animation_panel(
                                             egui::Color32::from_rgb(245, 158, 11),
                                         )
                                     }
+                                } else if is_traffic_port {
+                                    match tp_live.as_ref().map(|s| s.alert_status).unwrap_or_default() {
+                                        PortAlertStatus::Hijau => (
+                                            "STATUS HIJAU",
+                                            egui::Color32::from_rgb(6, 78, 59),
+                                            egui::Color32::from_rgb(110, 231, 183),
+                                            egui::Color32::from_rgb(16, 185, 129),
+                                        ),
+                                        PortAlertStatus::Kuning => (
+                                            "STATUS KUNING",
+                                            egui::Color32::from_rgb(120, 53, 15),
+                                            egui::Color32::from_rgb(253, 230, 138),
+                                            egui::Color32::from_rgb(245, 158, 11),
+                                        ),
+                                        PortAlertStatus::Merah => (
+                                            "STATUS MERAH",
+                                            egui::Color32::from_rgb(127, 29, 29),
+                                            egui::Color32::from_rgb(254, 202, 202),
+                                            egui::Color32::from_rgb(239, 68, 68),
+                                        ),
+                                    }
                                 } else if is_pointer {
                                     (
                                         "MENUNJUK",
@@ -1606,6 +1638,8 @@ pub fn draw_play_animation_panel(
                                                 egui::Color32::from_rgb(196, 181, 253),
                                             ),
                                         }
+                                    } else if is_traffic_port {
+                                        ("[PELABUHAN TERPADU]", egui::Color32::from_rgb(45, 212, 191))
                                     } else if is_multi {
                                         if parse_multi_route_config(anim).formation
                                             == RouteFormationKind::Patwal
@@ -2806,6 +2840,253 @@ pub fn draw_play_animation_panel(
                                                 );
                                             }
                                             ui.add_space(4.0);
+                                        } else if is_traffic_port {
+                                            if let Some(ref st) = tp_live {
+                                                ui.horizontal(|ui| {
+                                                    let w3 = ((ui.available_width() - 8.0) / 3.0)
+                                                        .floor()
+                                                        .max(54.0);
+                                                    for al in PortAlertStatus::ALL {
+                                                        let active = st.alert_status == *al;
+                                                        let col = match al {
+                                                            PortAlertStatus::Hijau => {
+                                                                egui::Color32::from_rgb(5, 150, 105)
+                                                            }
+                                                            PortAlertStatus::Kuning => {
+                                                                egui::Color32::from_rgb(202, 138, 4)
+                                                            }
+                                                            PortAlertStatus::Merah => {
+                                                                egui::Color32::from_rgb(185, 28, 28)
+                                                            }
+                                                        };
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(
+                                                                        al.short_label(),
+                                                                    )
+                                                                    .size(9.5)
+                                                                    .strong()
+                                                                    .color(egui::Color32::WHITE),
+                                                                )
+                                                                .fill(if active {
+                                                                    col
+                                                                } else {
+                                                                    egui::Color32::from_rgb(
+                                                                        30, 41, 59,
+                                                                    )
+                                                                })
+                                                                .min_size(egui::vec2(w3, 21.0)),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            action_port_live = Some((
+                                                                anim.id,
+                                                                PortLiveAction::SetAlertStatus {
+                                                                    status: *al,
+                                                                },
+                                                            ));
+                                                        }
+                                                    }
+                                                });
+                                                ui.add_space(3.0);
+
+                                                let w2 = ((ui.available_width()
+                                                    - ui.spacing().item_spacing.x)
+                                                    * 0.5)
+                                                    .floor()
+                                                    .max(60.0);
+                                                ui.horizontal(|ui| {
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                egui::RichText::new(
+                                                                    if st.spawn_paused {
+                                                                        "RESUME SPAWN"
+                                                                    } else {
+                                                                        "STOP SPAWN"
+                                                                    },
+                                                                )
+                                                                .size(9.5)
+                                                                .strong()
+                                                                .color(egui::Color32::WHITE),
+                                                            )
+                                                            .fill(if st.spawn_paused {
+                                                                egui::Color32::from_rgb(5, 150, 105)
+                                                            } else {
+                                                                egui::Color32::from_rgb(185, 28, 28)
+                                                            })
+                                                            .min_size(egui::vec2(w2, 21.0)),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        action_port_live = Some((
+                                                            anim.id,
+                                                            PortLiveAction::SetSpawnPaused {
+                                                                paused: !st.spawn_paused,
+                                                            },
+                                                        ));
+                                                    }
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                egui::RichText::new(
+                                                                    if st.weather_hold {
+                                                                        "BUKA PELAYARAN"
+                                                                    } else {
+                                                                        "CUACA BURUK"
+                                                                    },
+                                                                )
+                                                                .size(9.5)
+                                                                .strong()
+                                                                .color(egui::Color32::WHITE),
+                                                            )
+                                                            .fill(if st.weather_hold {
+                                                                egui::Color32::from_rgb(
+                                                                    14, 116, 144,
+                                                                )
+                                                            } else {
+                                                                egui::Color32::from_rgb(71, 85, 105)
+                                                            })
+                                                            .min_size(egui::vec2(w2, 21.0)),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        action_port_live = Some((
+                                                            anim.id,
+                                                            PortLiveAction::SetWeatherHold {
+                                                                active: !st.weather_hold,
+                                                            },
+                                                        ));
+                                                    }
+                                                });
+                                                ui.add_space(3.0);
+
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new(
+                                                                if st.gate_free_flow {
+                                                                    "GATE: FREE FLOW AKTIF (Klik Matikan)"
+                                                                } else {
+                                                                    "GATE: FREE FLOW (Angkat Semua Palang)"
+                                                                },
+                                                            )
+                                                            .size(9.5)
+                                                            .strong()
+                                                            .color(egui::Color32::WHITE),
+                                                        )
+                                                        .fill(if st.gate_free_flow {
+                                                            egui::Color32::from_rgb(202, 138, 4)
+                                                        } else {
+                                                            egui::Color32::from_rgb(51, 65, 85)
+                                                        })
+                                                        .min_size(egui::vec2(
+                                                            ui.available_width(),
+                                                            20.0,
+                                                        )),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action_port_live = Some((
+                                                        anim.id,
+                                                        PortLiveAction::SetGateFreeFlow {
+                                                            active: !st.gate_free_flow,
+                                                        },
+                                                    ));
+                                                }
+
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "Z1:{} • Gate:{} • Dermaga:{} • Muat:{} • Bongkar:{}",
+                                                        st.zone1_vehicles,
+                                                        st.zone2_vehicles,
+                                                        st.zone3_vehicles,
+                                                        st.total_boarded,
+                                                        st.total_unloaded,
+                                                    ))
+                                                    .size(9.0)
+                                                    .color(egui::Color32::from_rgb(148, 163, 184)),
+                                                );
+
+                                                for b in &st.berths {
+                                                    ui.horizontal(|ui| {
+                                                        let b_col = if !b.is_open {
+                                                            egui::Color32::from_rgb(248, 113, 113)
+                                                        } else if b.is_unloading {
+                                                            egui::Color32::from_rgb(192, 132, 252)
+                                                        } else {
+                                                            egui::Color32::from_rgb(56, 189, 248)
+                                                        };
+                                                        ui.label(
+                                                            egui::RichText::new(format!(
+                                                                "{}: {} ({}/{}) Q:{}",
+                                                                b.name,
+                                                                b.vessel_phase,
+                                                                if b.is_unloading {
+                                                                    b.unloaded_count
+                                                                } else {
+                                                                    b.boarded_count
+                                                                },
+                                                                if b.is_unloading {
+                                                                    b.unload_target
+                                                                } else {
+                                                                    b.vessel_capacity
+                                                                },
+                                                                b.waiting_count
+                                                            ))
+                                                            .size(9.0)
+                                                            .color(b_col),
+                                                        );
+                                                        ui.with_layout(
+                                                            egui::Layout::right_to_left(
+                                                                egui::Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                if ui
+                                                                    .small_button(if b.is_open {
+                                                                        "Tutup"
+                                                                    } else {
+                                                                        "Buka"
+                                                                    })
+                                                                    .clicked()
+                                                                {
+                                                                    action_port_live = Some((
+                                                                        anim.id,
+                                                                        PortLiveAction::SetBerthOpen {
+                                                                            berth_idx: b.source_idx,
+                                                                            is_open: !b.is_open,
+                                                                        },
+                                                                    ));
+                                                                }
+                                                                if b.is_unloading
+                                                                    && ui
+                                                                        .small_button("Sls Bkr")
+                                                                        .clicked()
+                                                                {
+                                                                    action_port_live = Some((
+                                                                        anim.id,
+                                                                        PortLiveAction::FinishBerthUnloadEarly {
+                                                                            berth_idx: b.source_idx,
+                                                                        },
+                                                                    ));
+                                                                } else if ui
+                                                                    .small_button("Brgkt")
+                                                                    .clicked()
+                                                                {
+                                                                    action_port_live = Some((
+                                                                        anim.id,
+                                                                        PortLiveAction::ForceDepartBerthVessel {
+                                                                            berth_idx: b.source_idx,
+                                                                        },
+                                                                    ));
+                                                                }
+                                                            },
+                                                        );
+                                                    });
+                                                }
+                                            }
+                                            ui.add_space(4.0);
                                         } else if is_traffic_staging
                                             && let Some(ref st) = tst_live
                                         {
@@ -3079,6 +3360,10 @@ pub fn draw_play_animation_panel(
             } else if let Some((aid, act)) = action_boarding_live {
                 if let Some(trig_sec) = playback.push_boarding_action(aid, act, None) {
                     broadcast_tactical_boarding_action_cmd(state, ws, aid, act, trig_sec);
+                }
+            } else if let Some((aid, act)) = action_port_live {
+                if let Some(trig_sec) = playback.push_port_action(aid, act, None) {
+                    broadcast_tactical_port_action_cmd(state, ws, aid, act, trig_sec);
                 }
             }
 
@@ -3542,6 +3827,16 @@ fn anim_matches_play_search(
         for v in &cfg.vehicle_pool {
             haystack.push(' ');
             haystack.push_str(&v.name);
+        }
+    } else if is_traffic_port_anim(anim) {
+        let cfg = parse_traffic_port_config(anim);
+        haystack.push_str(
+            " pelabuhan terpadu gilimanuk dermaga mb ponton lcm feri ferry gate tiket kargo hijau kuning merah bongkar muat ",
+        );
+        haystack.push_str(cfg.initial_alert_status.label());
+        for b in &cfg.berths {
+            haystack.push(' ');
+            haystack.push_str(&b.name);
         }
     } else if is_multi_route_anim(anim) {
         let cfg = parse_multi_route_config(anim);

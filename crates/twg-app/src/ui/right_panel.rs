@@ -61,6 +61,9 @@ use twg_shared::{
         BoardingVesselEntry, VesselActivityMode, VesselOrderMode, build_parallel_boarding_lane,
         is_traffic_boarding_anim, parse_traffic_boarding_config, write_traffic_boarding_config,
     },
+    traffic_port::{
+        PortAlertStatus, PortLiveAction, is_traffic_port_anim, parse_traffic_port_config,
+    },
     ws::TacticalCommand,
 };
 use uuid::Uuid;
@@ -185,6 +188,8 @@ pub fn draw_right_panel(
                                         egui::Color32::from_rgb(124, 58, 237),
                                     ),
                                 }
+                            } else if anim_ref.is_some_and(is_traffic_port_anim) {
+                                ("PELABUHAN TERPADU", egui::Color32::from_rgb(15, 118, 110))
                             } else if anim_ref.is_some_and(is_traffic_anim) {
                                 ("TRAFFIC ANIM", egui::Color32::from_rgb(217, 119, 6))
                             } else {
@@ -3790,6 +3795,7 @@ fn draw_editor_preview_card(
     let is_staging = is_traffic_staging_anim(a);
     let is_gate = is_traffic_gate_anim(a);
     let is_boarding = is_traffic_boarding_anim(a);
+    let is_port = is_traffic_port_anim(a);
     let can_preview = if is_group {
         !parse_group_anim_config(a).items.is_empty()
     } else {
@@ -3878,6 +3884,14 @@ fn draw_editor_preview_card(
             format!("Belum lengkap: {}", missing.join(", "))
         } else {
             "Lengkapi jalur Pink/Biru/Merah dan pengaturan Kapal/Gedung".into()
+        }
+    } else if is_port {
+        let pcfg = parse_traffic_port_config(a);
+        let missing = pcfg.missing_parts_labels();
+        if !missing.is_empty() {
+            format!("Belum lengkap: {}", missing.join(", "))
+        } else {
+            "Lengkapi minimal 1 Gardu, 1 Dermaga (Tunggu+Ramp), dan Pool Kendaraan".into()
         }
     } else {
         "Pilih minimal 1 Unit / Model 3D dan 2 titik rute terlebih dahulu".into()
@@ -4438,6 +4452,126 @@ fn draw_editor_preview_card(
                             );
                         }
                         ui.add_space(4.0);
+                    } else if is_port {
+                        if let Some(st) = state.traffic_port_live_status.get(&a.id).cloned() {
+                            ui.horizontal(|ui| {
+                                let w3 = ((ui.available_width() - 8.0) / 3.0).floor().max(54.0);
+                                for al in PortAlertStatus::ALL {
+                                    let active = st.alert_status == *al;
+                                    let col = match al {
+                                        PortAlertStatus::Hijau => {
+                                            egui::Color32::from_rgb(5, 150, 105)
+                                        }
+                                        PortAlertStatus::Kuning => {
+                                            egui::Color32::from_rgb(202, 138, 4)
+                                        }
+                                        PortAlertStatus::Merah => {
+                                            egui::Color32::from_rgb(185, 28, 28)
+                                        }
+                                    };
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new(al.short_label())
+                                                    .size(9.5)
+                                                    .strong()
+                                                    .color(egui::Color32::WHITE),
+                                            )
+                                            .fill(if active {
+                                                col
+                                            } else {
+                                                egui::Color32::from_rgb(30, 41, 59)
+                                            })
+                                            .min_size(egui::vec2(w3, 21.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        playback.push_port_action(
+                                            a.id,
+                                            PortLiveAction::SetAlertStatus { status: *al },
+                                            None,
+                                        );
+                                    }
+                                }
+                            });
+                            ui.add_space(3.0);
+                            let hw = ((ui.available_width() - ui.spacing().item_spacing.x) * 0.5)
+                                .floor()
+                                .max(60.0);
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(if st.spawn_paused {
+                                                "Resume Spawn"
+                                            } else {
+                                                "Stop Spawn"
+                                            })
+                                            .size(9.5)
+                                            .strong()
+                                            .color(egui::Color32::WHITE),
+                                        )
+                                        .fill(if st.spawn_paused {
+                                            egui::Color32::from_rgb(5, 150, 105)
+                                        } else {
+                                            egui::Color32::from_rgb(185, 28, 28)
+                                        })
+                                        .min_size(egui::vec2(hw, 21.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    playback.push_port_action(
+                                        a.id,
+                                        PortLiveAction::SetSpawnPaused {
+                                            paused: !st.spawn_paused,
+                                        },
+                                        None,
+                                    );
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(if st.weather_hold {
+                                                "Buka Pelayaran"
+                                            } else {
+                                                "Cuaca Buruk"
+                                            })
+                                            .size(9.5)
+                                            .strong()
+                                            .color(egui::Color32::WHITE),
+                                        )
+                                        .fill(if st.weather_hold {
+                                            egui::Color32::from_rgb(14, 116, 144)
+                                        } else {
+                                            egui::Color32::from_rgb(71, 85, 105)
+                                        })
+                                        .min_size(egui::vec2(hw, 21.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    playback.push_port_action(
+                                        a.id,
+                                        PortLiveAction::SetWeatherHold {
+                                            active: !st.weather_hold,
+                                        },
+                                        None,
+                                    );
+                                }
+                            });
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Z1:{} • Z2:{} • Z3:{} • Muat:{} • Bongkar:{}",
+                                    st.zone1_vehicles,
+                                    st.zone2_vehicles,
+                                    st.zone3_vehicles,
+                                    st.total_boarded,
+                                    st.total_unloaded,
+                                ))
+                                .size(9.0)
+                                .color(egui::Color32::from_rgb(148, 163, 184)),
+                            );
+                        }
+                        ui.add_space(4.0);
                     } else if is_staging {
                         let st_opt = state.traffic_staging_live_status.get(&a.id).cloned();
                         let is_sp_paused = st_opt.as_ref().is_some_and(|s| s.spawn_paused);
@@ -4943,6 +5077,11 @@ fn draw_anim_inspector(
     } else if is_traffic_boarding_anim(&a) {
         draw_editor_preview_card(ui, state, playback, route_edit, &a);
         draw_traffic_boarding_inspector_cards(
+            ui, state, tcam, playback, route_edit, &mut a, editable,
+        );
+    } else if is_traffic_port_anim(&a) {
+        draw_editor_preview_card(ui, state, playback, route_edit, &a);
+        super::traffic_port_inspector::draw_traffic_port_inspector_cards(
             ui, state, tcam, playback, route_edit, &mut a, editable,
         );
     } else if is_group_anim(&a) {
@@ -16543,7 +16682,10 @@ fn draw_traffic_boarding_inspector_cards(
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Rotasi Y:");
+                                ui.label("Rotasi Jalan 3D:")
+                                    .on_hover_text(
+                                        "Kalibrasi haluan depan model 3D saat berlayar di laut (default 0° agar moncong depan lurus searah lintasan)",
+                                    );
                                 let prev = cfg.vessel_pool[idx].rot_y_offset_deg;
                                 numeric_spinner(
                                     ui,
@@ -16560,6 +16702,78 @@ fn draw_traffic_boarding_inspector_cards(
                                     },
                                 );
                                 if (cfg.vessel_pool[idx].rot_y_offset_deg - prev).abs() > 1e-6 {
+                                    cfg_changed = true;
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Rotasi Datang (Sandar):")
+                                    .on_hover_text(
+                                        "Sudut Y relatif saat kapal parkir/sandar di dermaga (0° lurus, 180° putar mundur masuk ramp, ±90° menyamping). Saat berlayar di laut tetap memakai moncong depan.",
+                                    );
+                                let prev = cfg.vessel_pool[idx].dock_rot_y_deg;
+                                numeric_spinner(
+                                    ui,
+                                    ("tb_v_dry", vid),
+                                    &mut cfg.vessel_pool[idx].dock_rot_y_deg,
+                                    SpinnerConfig {
+                                        min: -180.0,
+                                        max: 180.0,
+                                        step: 15.0,
+                                        drag_speed: 1.0,
+                                        decimals: 0,
+                                        suffix: "°",
+                                        wrap_around: false,
+                                    },
+                                );
+                                if (cfg.vessel_pool[idx].dock_rot_y_deg - prev).abs() > 1e-6 {
+                                    cfg_changed = true;
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Rotasi Berangkat:")
+                                    .on_hover_text(
+                                        "Sudut manuver awal saat lepas sandar (0° otomatis putar halus dari posisi sandar ke haluan berangkat; ±90° atur arah putar kanan/kiri; 180° mundur dulu). Setelah keluar zona manuver, kapal kembali lurus moncong depan.",
+                                    );
+                                let prev = cfg.vessel_pool[idx].departure_rot_y_deg;
+                                numeric_spinner(
+                                    ui,
+                                    ("tb_v_depry", vid),
+                                    &mut cfg.vessel_pool[idx].departure_rot_y_deg,
+                                    SpinnerConfig {
+                                        min: -180.0,
+                                        max: 180.0,
+                                        step: 15.0,
+                                        drag_speed: 1.0,
+                                        decimals: 0,
+                                        suffix: "°",
+                                        wrap_around: false,
+                                    },
+                                );
+                                if (cfg.vessel_pool[idx].departure_rot_y_deg - prev).abs() > 1e-6 {
+                                    cfg_changed = true;
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Jarak Manuver:")
+                                    .on_hover_text(
+                                        "Jarak dari dermaga (meter) tempat kapal mulai berputar halus saat parkir datang & saat lepas sandar berangkat.",
+                                    );
+                                let prev = cfg.vessel_pool[idx].maneuver_distance_m;
+                                numeric_spinner(
+                                    ui,
+                                    ("tb_v_mand", vid),
+                                    &mut cfg.vessel_pool[idx].maneuver_distance_m,
+                                    SpinnerConfig {
+                                        min: 2.0,
+                                        max: 200.0,
+                                        step: 2.0,
+                                        drag_speed: 0.5,
+                                        decimals: 0,
+                                        suffix: " m",
+                                        wrap_around: false,
+                                    },
+                                );
+                                if (cfg.vessel_pool[idx].maneuver_distance_m - prev).abs() > 1e-6 {
                                     cfg_changed = true;
                                 }
                             });

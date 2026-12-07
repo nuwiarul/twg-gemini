@@ -63,6 +63,10 @@ use twg_shared::{
         BoardingLane, BoardingVesselEntry, TRAFFIC_BOARDING_ANIM_TYPE, TrafficBoardingConfig,
         is_traffic_boarding_anim, parse_traffic_boarding_config, write_traffic_boarding_config,
     },
+    traffic_port::{
+        TRAFFIC_PORT_ANIM_TYPE, TrafficPortConfig, is_traffic_port_anim,
+        parse_traffic_port_config, write_traffic_port_config,
+    },
 };
 use uuid::Uuid;
 
@@ -120,8 +124,8 @@ use crate::{
         viewport_shading::IgnoreViewportShading,
     },
     state::{
-        AppScreen, AppState, DrawingBoardingKind, DrawingGateKind, DrawingStagingKind,
-        PlaybackState, SelectedEntity, ToolMode, UiPointerState,
+        AppScreen, AppState, DrawingBoardingKind, DrawingGateKind, DrawingPortKind,
+        DrawingStagingKind, PlaybackState, SelectedEntity, ToolMode, UiPointerState,
     },
 };
 
@@ -4930,6 +4934,7 @@ pub fn map_interaction_system(
                     && !is_traffic_staging_anim(a)
                     && !is_traffic_gate_anim(a)
                     && !is_traffic_boarding_anim(a)
+                    && !is_traffic_port_anim(a)
                     && a.geom.len() >= 2
             })
         && route_edit.editing_anim_id != Some(sel_id)
@@ -5082,6 +5087,7 @@ pub fn map_interaction_system(
                     | ToolMode::DrawTrafficStagingLane
                     | ToolMode::DrawTrafficGateLane
                     | ToolMode::DrawTrafficBoardingLane
+                    | ToolMode::DrawTrafficPortLane
             )
             && !state.draft_points_lnglat.is_empty()
         {
@@ -5151,6 +5157,14 @@ pub fn map_interaction_system(
                 state.tool_mode = ToolMode::Select;
                 state.status_banner =
                     Some("Penggambaran Jalur Masuk Kapal / Gedung dibatalkan.".into());
+                return;
+            }
+            if state.tool_mode == ToolMode::DrawTrafficPortLane {
+                state.draft_points_lnglat.clear();
+                state.drawing_port_target = None;
+                state.tool_mode = ToolMode::Select;
+                state.status_banner =
+                    Some("Penggambaran Jalur Pelabuhan Terpadu dibatalkan.".into());
                 return;
             }
             if state.tool_mode == ToolMode::PickShootMarker {
@@ -6467,6 +6481,7 @@ pub fn map_interaction_system(
                     && !is_traffic_staging_anim(a)
                     && !is_traffic_gate_anim(a)
                     && !is_traffic_boarding_anim(a)
+                    && !is_traffic_port_anim(a)
                     && a.geom.len() >= 2
             });
                     let clicked_traffic_lane = clicked_anim.as_ref().and_then(|a| {
@@ -6476,6 +6491,7 @@ pub fn map_interaction_system(
                             || is_traffic_staging_anim(a)
                             || is_traffic_gate_anim(a)
                             || is_traffic_boarding_anim(a)
+                            || is_traffic_port_anim(a)
                         {
                             hit_test_traffic_lane_index(cursor_px, &state, a, camera, cam_gtf)
                                 .or(Some(0))
@@ -6538,7 +6554,8 @@ pub fn map_interaction_system(
         | ToolMode::DrawTrafficDiversionLane
         | ToolMode::DrawTrafficStagingLane
         | ToolMode::DrawTrafficGateLane
-        | ToolMode::DrawTrafficBoardingLane => {
+        | ToolMode::DrawTrafficBoardingLane
+        | ToolMode::DrawTrafficPortLane => {
             if playback.play_test_mode {
                 return;
             }
@@ -10226,6 +10243,284 @@ pub fn finish_active_draft(state: &mut AppState, api: &ApiClientBridge) {
             }
             state.tool_mode = ToolMode::Select;
             state.new_traffic_boarding_name = format!("Masuk Kapal / Gedung {}", brd_cnt + 1);
+        }
+        ToolMode::DrawTrafficPortLane => {
+            if pts.len() < 2 {
+                state.status_banner = Some("Minimal 2 titik untuk jalur Pelabuhan Terpadu.".into());
+                return;
+            }
+            let geom: Vec<[f64; 3]> = pts.iter().map(|p| [p[0], p[1], 0.0]).collect();
+
+            if let Some((target_aid, kind)) = state.drawing_port_target.take() {
+                if let Some(existing) = state
+                    .anims
+                    .iter_mut()
+                    .find(|a| a.id == target_aid && is_traffic_port_anim(a))
+                {
+                    let mut cfg = parse_traffic_port_config(existing);
+                    let desc = match kind {
+                        DrawingPortKind::Stage12 => {
+                            let idx = cfg.stage_12_lanes.len() + 1;
+                            cfg.stage_12_lanes
+                                .push(StagingLane::new(format!("Jalan Utama 1-2 ({idx})"), geom));
+                            format!("Zona 1: Jalur 1-2 ({idx})")
+                        }
+                        DrawingPortKind::Stage23 => {
+                            let idx = cfg.stage_23_lanes.len() + 1;
+                            cfg.stage_23_lanes
+                                .push(StagingLane::new(format!("Antrean Jalan 2-3 ({idx})"), geom));
+                            format!("Zona 1: Jalur 2-3 ({idx})")
+                        }
+                        DrawingPortKind::Stage45New => {
+                            let idx = cfg.stage_456_lanes.len() + 1;
+                            cfg.stage_456_lanes
+                                .push(StagingPairedLane::new(format!("Kargo / Gang {idx}"), geom));
+                            format!("Zona 1: Kargo 4-5 #{idx} (sekarang gambar 5-6 pasangannya)")
+                        }
+                        DrawingPortKind::Stage56ForPair(pair_idx) => {
+                            if let Some(pair) = cfg.stage_456_lanes.get_mut(pair_idx) {
+                                pair.stage_56_geom = geom;
+                            }
+                            format!("Zona 1: Keluar Kargo 5-6 #{}", pair_idx + 1)
+                        }
+                        DrawingPortKind::Stage67 => {
+                            let idx = cfg.stage_67_lanes.len() + 1;
+                            cfg.stage_67_lanes
+                                .push(StagingLane::new(format!("Keluar Kargo 6-7 ({idx})"), geom));
+                            format!("Zona 1: Jalur 6-7 ({idx})")
+                        }
+                        DrawingPortKind::GateBooth => {
+                            let idx = cfg.booth_lanes.len() + 1;
+                            cfg.booth_lanes
+                                .push(GateBoothLane::new(format!("Gardu {idx}"), geom));
+                            format!("Zona 2: Gardu {idx}")
+                        }
+                        DrawingPortKind::BerthConnector(b_idx) => {
+                            let b_name = cfg
+                                .berths
+                                .get(b_idx)
+                                .map(|b| b.name.clone())
+                                .unwrap_or_else(|| format!("Dermaga {}", b_idx + 1));
+                            if let Some(b) = cfg.berths.get_mut(b_idx) {
+                                b.connector_geom = geom;
+                            }
+                            format!("Zona 3: Jalur Penghubung Manual -> {b_name}")
+                        }
+                        DrawingPortKind::BerthWaiting(b_idx) => {
+                            let mut label = format!("Dermaga {}", b_idx + 1);
+                            if let Some(b) = cfg.berths.get_mut(b_idx) {
+                                let n = b.waiting_lanes.len() + 1;
+                                b.waiting_lanes
+                                    .push(BoardingLane::new(format!("Tunggu {n}"), geom));
+                                label = format!("{} (Tunggu {n})", b.name);
+                            }
+                            format!("Zona 3: Kantong Parkir Biru {label}")
+                        }
+                        DrawingPortKind::BerthEntry(b_idx) => {
+                            let mut label = format!("Dermaga {}", b_idx + 1);
+                            if let Some(b) = cfg.berths.get_mut(b_idx) {
+                                let n = b.entry_lanes.len() + 1;
+                                b.entry_lanes
+                                    .push(BoardingLane::new(format!("Masuk Ramp {n}"), geom));
+                                label = format!("{} (Ramp {n})", b.name);
+                            }
+                            format!("Zona 3: Ramp Masuk Merah {label}")
+                        }
+                        DrawingPortKind::BerthUnload(b_idx) => {
+                            let mut label = format!("Dermaga {}", b_idx + 1);
+                            if let Some(b) = cfg.berths.get_mut(b_idx) {
+                                let n = b.unload_lanes.len() + 1;
+                                b.unload_lanes
+                                    .push(BoardingLane::new(format!("Bongkar {n}"), geom));
+                                label = format!("{} (Bongkar {n})", b.name);
+                            }
+                            format!("Zona 3: Jalur Bongkar Ungu {label}")
+                        }
+                        DrawingPortKind::BerthVesselArrival(b_idx) => {
+                            let mut label = format!("Dermaga {}", b_idx + 1);
+                            if let Some(b) = cfg.berths.get_mut(b_idx) {
+                                b.vessel_arrival_geom = geom;
+                                label = b.name.clone();
+                            }
+                            format!("Zona 3: Rute Kapal Datang {label}")
+                        }
+                        DrawingPortKind::BerthVesselDeparture(b_idx) => {
+                            let mut label = format!("Dermaga {}", b_idx + 1);
+                            if let Some(b) = cfg.berths.get_mut(b_idx) {
+                                b.vessel_departure_geom = geom;
+                                label = b.name.clone();
+                            }
+                            format!("Zona 3: Rute Kapal Pergi {label}")
+                        }
+                        DrawingPortKind::UnloadExit => {
+                            let idx = cfg.unload_exit_lanes.len() + 1;
+                            cfg.unload_exit_lanes
+                                .push(BoardingLane::new(format!("Keluar Pelabuhan {idx}"), geom));
+                            format!("Zona 4: Keluar Bongkar Bersama {idx}")
+                        }
+                    };
+                    write_traffic_port_config(existing, &cfg);
+                    let updated_anim = existing.clone();
+                    state.selected = SelectedEntity::Anim(target_aid);
+                    state.anim_edit = Some(updated_anim);
+                    state.dirty_anim_ids.insert(target_aid);
+                    state.status_banner = Some(format!("{desc} ditambahkan!"));
+                }
+                state.tool_mode = ToolMode::Select;
+                return;
+            }
+
+            let Some(sk) = state.active_skenario.clone() else {
+                state.status_banner = Some("Pilih skenario terlebih dahulu.".into());
+                return;
+            };
+            let port_cnt = state
+                .anims
+                .iter()
+                .filter(|a| is_traffic_port_anim(a))
+                .count()
+                + 1;
+            let name = if state.new_traffic_port_name.trim().is_empty() {
+                format!("Pelabuhan Terpadu {port_cnt}")
+            } else {
+                state.new_traffic_port_name.trim().to_string()
+            };
+
+            let mut auto_pool: Vec<TrafficVehicleEntry> = state
+                .catalog
+                .iter()
+                .filter(|m| {
+                    let cat = m.category.to_lowercase();
+                    m.ready
+                        && state.is_model_path_allowed(&m.model_path)
+                        && (cat.contains("kendaraan") || cat.contains("vehicle"))
+                })
+                .take(4)
+                .map(|m| TrafficVehicleEntry {
+                    model_path: m.model_path.clone(),
+                    name: m.name.clone(),
+                    scale: 1.0,
+                    length_m: TrafficVehicleEntry::estimate_length_m(&m.name, &m.model_path),
+                    weight: 1.0,
+                    rot_y_offset_deg: m.default_rotation_deg[1],
+                })
+                .collect();
+            if auto_pool.is_empty() {
+                auto_pool = state
+                    .catalog
+                    .iter()
+                    .filter(|m| m.ready && state.is_model_path_allowed(&m.model_path))
+                    .take(2)
+                    .map(|m| TrafficVehicleEntry {
+                        model_path: m.model_path.clone(),
+                        name: m.name.clone(),
+                        scale: 1.0,
+                        length_m: TrafficVehicleEntry::estimate_length_m(&m.name, &m.model_path),
+                        weight: 1.0,
+                        rot_y_offset_deg: m.default_rotation_deg[1],
+                    })
+                    .collect();
+            }
+
+            let auto_vessels: Vec<BoardingVesselEntry> = state
+                .catalog
+                .iter()
+                .filter(|m| {
+                    let cat = m.category.to_lowercase();
+                    let nm = m.name.to_lowercase();
+                    let mp = m.model_path.to_lowercase();
+                    m.ready
+                        && state.is_model_path_allowed(&m.model_path)
+                        && (cat.contains("kapal")
+                            || cat.contains("laut")
+                            || cat.contains("ship")
+                            || nm.contains("kapal")
+                            || nm.contains("ferry")
+                            || nm.contains("feri")
+                            || nm.contains("kmp")
+                            || nm.contains("ship")
+                            || nm.contains("boat")
+                            || mp.contains("kapal")
+                            || mp.contains("ferry"))
+                })
+                .take(2)
+                .enumerate()
+                .map(|(i, m)| {
+                    let mut entry = BoardingVesselEntry::new(
+                        m.model_path.clone(),
+                        m.name.clone(),
+                        if i == 0 { 35 } else { 55 },
+                    );
+                    entry.rot_y_offset_deg = m.default_rotation_deg[1];
+                    entry
+                })
+                .collect();
+
+            let mut cfg = TrafficPortConfig {
+                booth_lanes: vec![GateBoothLane::new("Gardu 1", geom.clone())],
+                vehicle_pool: auto_pool,
+                default_vessel_pool: auto_vessels,
+                seed: 20_261_206_u64.wrapping_add((state.anims.len() as u64 + 1) * 7919),
+                ..Default::default()
+            };
+            cfg.apply_gilimanuk_preset();
+            let data = serde_json::json!({ "traffic_port": cfg });
+            let sort_order = (state.anims.len() + 1) as i32;
+
+            if state.offline_preview {
+                let now = chrono::Utc::now();
+                let a = Anim {
+                    id: Uuid::new_v4(),
+                    operasi_id: sk.operasi_id,
+                    skenario_id: sk.id,
+                    marker_id: None,
+                    name: name.clone(),
+                    anim_type: TRAFFIC_PORT_ANIM_TYPE.to_string(),
+                    sort_order,
+                    speed: 10.0,
+                    duration_sec: 0.0,
+                    replay: false,
+                    autoplay: false,
+                    geom,
+                    data,
+                    created_by: state.current_user_id(),
+                    allowed_user_ids: Vec::new(),
+                    created_at: now,
+                    updated_at: now,
+                };
+                let aid = a.id;
+                state.selected = SelectedEntity::Anim(aid);
+                state.anim_edit = Some(a.clone());
+                state.marker_edit = None;
+                state.building_edit = None;
+                state.line_edit = None;
+                state.text_edit = None;
+                state.anims.push(a);
+                state.status_banner = Some(format!(
+                    "Pelabuhan Terpadu '{name}' dibuat dengan Gardu 1 & Preset Gilimanuk (4 MB + 3 LCM)! Lengkapi jalur Zona 1..4 di Inspector."
+                ));
+            } else if let Some(auth) = current_auth(state) {
+                api.send(ApiCommand::CreateAnim {
+                    auth,
+                    req: CreateAnimRequest {
+                        operasi_id: sk.operasi_id,
+                        skenario_id: sk.id,
+                        marker_id: None,
+                        name,
+                        anim_type: TRAFFIC_PORT_ANIM_TYPE.to_string(),
+                        sort_order,
+                        speed: 10.0,
+                        duration_sec: 0.0,
+                        replay: false,
+                        autoplay: false,
+                        geom,
+                        data,
+                        allowed_user_ids: Vec::new(),
+                    },
+                });
+            }
+            state.tool_mode = ToolMode::Select;
+            state.new_traffic_port_name = format!("Pelabuhan Terpadu {}", port_cnt + 1);
         }
         _ => {}
     }

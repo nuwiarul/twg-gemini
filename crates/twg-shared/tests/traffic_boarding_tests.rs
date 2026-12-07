@@ -357,3 +357,145 @@ fn stop_spawn_drains_land_queue_keeps_ship_unloading_and_cycling_then_resumes() 
         "Vehicles should resume spawning after Resume Spawn is clicked"
     );
 }
+
+#[test]
+fn vessel_docking_and_departure_maneuver_keeps_bow_forward_when_cruising() {
+    use twg_shared::traffic_boarding::{
+        VesselManeuverStage, compute_vessel_maneuver_yaw_deg, resolve_idle_boarding_vessel_pose,
+        shortest_angle_delta_deg,
+    };
+
+    // Arrival path heading North (0 deg), total length 100m, maneuver zone 25m.
+    // Ship base 3D bow = 0 deg, parks stern-first (dock_rot_y_deg = 180 deg).
+    // Departure path heading South (180 deg) with departure maneuver swing (+90 deg).
+    let yaw_cruise_in = compute_vessel_maneuver_yaw_deg(
+        VesselManeuverStage::Arriving,
+        20.0, // 80m away from berth -> open sea!
+        100.0,
+        0.0,
+        0.0,
+        180.0,
+        0.0,
+        180.0,
+        90.0,
+        25.0,
+    );
+    assert!(
+        shortest_angle_delta_deg(yaw_cruise_in, 0.0).abs() < 1e-4,
+        "Open-sea arrival cruise MUST keep bow forward (0 deg), got {yaw_cruise_in}"
+    );
+
+    // Halfway through docking maneuver (rem = 12.5m of 25m) -> smoothly mid-pivot!
+    let yaw_mid_dock = compute_vessel_maneuver_yaw_deg(
+        VesselManeuverStage::Arriving,
+        87.5,
+        100.0,
+        0.0,
+        0.0,
+        180.0,
+        0.0,
+        180.0,
+        90.0,
+        25.0,
+    );
+    assert!(
+        shortest_angle_delta_deg(yaw_mid_dock, 0.0).abs() > 45.0
+            && shortest_angle_delta_deg(yaw_mid_dock, 180.0).abs() > 45.0,
+        "Mid-maneuver arrival should smoothly pivot toward dock angle, got {yaw_mid_dock}"
+    );
+
+    // At dock (rem = 0m) and Docked phase -> exact dock angle (180 deg)
+    let yaw_at_dock = compute_vessel_maneuver_yaw_deg(
+        VesselManeuverStage::Arriving,
+        100.0,
+        100.0,
+        0.0,
+        0.0,
+        180.0,
+        0.0,
+        180.0,
+        90.0,
+        25.0,
+    );
+    let yaw_docked = compute_vessel_maneuver_yaw_deg(
+        VesselManeuverStage::Docked,
+        100.0,
+        100.0,
+        0.0,
+        0.0,
+        180.0,
+        0.0,
+        180.0,
+        90.0,
+        25.0,
+    );
+    assert!(shortest_angle_delta_deg(yaw_at_dock, 180.0).abs() < 1e-4);
+    assert!(shortest_angle_delta_deg(yaw_docked, 180.0).abs() < 1e-4);
+
+    // Departure at s = 0 MUST start at exact docked yaw (ZERO visual snap!)
+    let yaw_dep_start = compute_vessel_maneuver_yaw_deg(
+        VesselManeuverStage::Departing,
+        0.0,
+        100.0,
+        180.0,
+        0.0,
+        180.0,
+        0.0,
+        180.0,
+        90.0,
+        25.0,
+    );
+    assert!(
+        shortest_angle_delta_deg(yaw_dep_start, yaw_docked).abs() < 1e-4,
+        "Departure start must match docked yaw with zero snap!"
+    );
+
+    // Mid-departure maneuver (u = 0.45 -> s = 11.25m) hits departure_rot_y_deg (+90 -> 270 deg)
+    let yaw_dep_mid = compute_vessel_maneuver_yaw_deg(
+        VesselManeuverStage::Departing,
+        11.25,
+        100.0,
+        180.0,
+        0.0,
+        180.0,
+        0.0,
+        180.0,
+        90.0,
+        25.0,
+    );
+    assert!(
+        shortest_angle_delta_deg(yaw_dep_mid, 270.0).abs() < 1e-4,
+        "Departure maneuver peak should reach dep_start + departure_rot_y_deg (270 deg), got {yaw_dep_mid}"
+    );
+
+    // Open-sea departure cruise (s = 50m >= 25m) MUST return to pure bow-forward (180 deg)
+    let yaw_dep_cruise = compute_vessel_maneuver_yaw_deg(
+        VesselManeuverStage::Departing,
+        50.0,
+        100.0,
+        180.0,
+        0.0,
+        180.0,
+        0.0,
+        180.0,
+        90.0,
+        25.0,
+    );
+    assert!(
+        shortest_angle_delta_deg(yaw_dep_cruise, 180.0).abs() < 1e-4,
+        "Open-sea departure cruise MUST keep bow forward (180 deg), got {yaw_dep_cruise}"
+    );
+
+    // Idle berth preview should reflect dock_rot_y_deg for easy visual calibration
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let mut cfg = sample_vessel_config(anchor);
+    cfg.vessel_pool[0].rot_y_offset_deg = 0.0;
+    cfg.vessel_pool[0].dock_rot_y_deg = 0.0;
+    let p0 = resolve_idle_boarding_vessel_pose(&cfg, anchor, 0).unwrap();
+    cfg.vessel_pool[0].dock_rot_y_deg = 90.0;
+    let p90 = resolve_idle_boarding_vessel_pose(&cfg, anchor, 0).unwrap();
+    assert!(
+        (shortest_angle_delta_deg(p0.rot_y_deg as f64, p90.rot_y_deg as f64) - 90.0).abs() < 1e-2,
+        "Idle berth preview should rotate by dock_rot_y_deg"
+    );
+}

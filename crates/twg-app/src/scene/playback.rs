@@ -23,6 +23,7 @@ use twg_shared::{
     traffic_staging::{is_traffic_staging_anim, parse_traffic_staging_config},
     traffic_gate::{is_traffic_gate_anim, parse_traffic_gate_config},
     traffic_boarding::{is_traffic_boarding_anim, parse_traffic_boarding_config},
+    traffic_port::{is_traffic_port_anim, parse_traffic_port_config},
 };
 use uuid::Uuid;
 
@@ -169,6 +170,7 @@ pub fn playback_system(
                 | ToolMode::DrawTrafficStagingLane
                 | ToolMode::DrawTrafficGateLane
                 | ToolMode::DrawTrafficBoardingLane
+                | ToolMode::DrawTrafficPortLane
                 | ToolMode::DrawTacticalArrow
                 | ToolMode::PickRouteMarker
                 | ToolMode::PickShootMarker
@@ -566,6 +568,22 @@ pub fn playback_system(
         // Masuk Kapal / Gedung (`traffic_boarding`) tracks elapsed seconds continuously
         if is_traffic_boarding_anim(anim) {
             let cfg = parse_traffic_boarding_config(anim);
+            let track = playback.tracks.entry(anim.id).or_default();
+            track.total_length_m = 0.0;
+
+            if track.status == AnimRunStatus::Playing {
+                if !cfg.has_playable_setup() {
+                    track.status = AnimRunStatus::Stopped;
+                } else {
+                    track.distance_m += step_dt;
+                }
+            }
+            continue;
+        }
+
+        // Pelabuhan Terpadu (`traffic_port`) tracks elapsed seconds continuously
+        if is_traffic_port_anim(anim) {
+            let cfg = parse_traffic_port_config(anim);
             let track = playback.tracks.entry(anim.id).or_default();
             track.total_length_m = 0.0;
 

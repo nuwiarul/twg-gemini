@@ -408,6 +408,10 @@ pub fn draw_projected_labels(
                 },
                 state.draft_points_lnglat.len()
             ),
+            ToolMode::DrawTrafficPortLane => format!(
+                "Pelabuhan Terpadu: {} titik — Min 2 titik, Enter selesai, Backspace undo, Esc batal",
+                state.draft_points_lnglat.len()
+            ),
             ToolMode::PlaceTrafficLight => format!(
                 "Mode Pasang Lampu Merah 3D (Fase {}): Klik di atas garis jalur untuk menempelkan lampu — Esc selesai",
                 state.placing_traffic_light_phase_idx + 1

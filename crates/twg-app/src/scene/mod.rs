@@ -279,6 +279,14 @@ pub fn anim_primary_focus_lnglat(
             return Some((p[0], p[1]));
         }
     }
+    if twg_shared::traffic_port::is_traffic_port_anim(anim) {
+        let cfg = twg_shared::traffic_port::parse_traffic_port_config(anim);
+        if let Some(geom) = cfg.all_geoms().first()
+            && let Some(p) = geom.first()
+        {
+            return Some((p[0], p[1]));
+        }
+    }
     if let Some(p) = anim.geom.first() {
         return Some((p[0], p[1]));
     }

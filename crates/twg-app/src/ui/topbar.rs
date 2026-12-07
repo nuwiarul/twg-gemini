@@ -437,6 +437,7 @@ pub fn draw_top_bar(
                         | ToolMode::DrawTrafficStagingLane
                         | ToolMode::DrawTrafficGateLane
                         | ToolMode::DrawTrafficBoardingLane
+                        | ToolMode::DrawTrafficPortLane
                 ) && !state.draft_points_lnglat.is_empty()
                 {
                     let finish_btn = egui::Button::new(
@@ -809,6 +810,33 @@ pub fn broadcast_tactical_boarding_action_cmd(
         payload: serde_json::json!({
             "anim_id": anim_id,
             "boarding_action": action,
+            "trigger_elapsed_sec": trigger_elapsed_sec,
+        }),
+        save_history: false,
+    }));
+}
+
+pub fn broadcast_tactical_port_action_cmd(
+    state: &AppState,
+    ws: &WsClientBridge,
+    anim_id: uuid::Uuid,
+    action: twg_shared::traffic_port::PortLiveAction,
+    trigger_elapsed_sec: f64,
+) {
+    if state.offline_preview || !state.is_tactical_live() {
+        return;
+    }
+    let Some(sk) = &state.active_skenario else {
+        return;
+    };
+    ws.send(WsOutCommand::SendCommand(TacticalCommand {
+        operasi_id: sk.operasi_id,
+        skenario_id: sk.id,
+        marker_id: None,
+        command: "traffic_port_action".into(),
+        payload: serde_json::json!({
+            "anim_id": anim_id,
+            "port_action": action,
             "trigger_elapsed_sec": trigger_elapsed_sec,
         }),
         save_history: false,

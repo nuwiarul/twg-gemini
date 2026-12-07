@@ -33,6 +33,7 @@ use twg_shared::{
     traffic_boarding::{
         BoardingTargetMode, is_traffic_boarding_anim, parse_traffic_boarding_config,
     },
+    traffic_port::{is_traffic_port_anim, parse_traffic_port_config},
 };
 use uuid::Uuid;
 
@@ -5328,6 +5329,7 @@ fn draw_route_create_card(ui: &mut egui::Ui, state: &mut AppState, editable: boo
             | ToolMode::DrawTrafficStagingLane
             | ToolMode::DrawTrafficGateLane
             | ToolMode::DrawTrafficBoardingLane
+            | ToolMode::DrawTrafficPortLane
     );
     let is_picking_unit = state.tool_mode == ToolMode::PickRouteMarker;
     let picking_is_multi = is_picking_unit
@@ -5881,6 +5883,43 @@ fn draw_route_create_card(ui: &mut egui::Ui, state: &mut AppState, editable: boo
                             .into(),
                     );
                 }
+                ui.add_space(4.0);
+                let port_btn = egui::Button::new(
+                    egui::RichText::new("+ Pelabuhan Terpadu (Gilimanuk)")
+                        .size(11.0)
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                )
+                .fill(egui::Color32::from_rgb(15, 118, 110))
+                .min_size(egui::vec2(ui.available_width(), 26.0));
+                if ui
+                    .add_enabled(editable, port_btn)
+                    .on_hover_text(
+                        "Simulasi Pelabuhan Terpadu 4 Zona: Status Hijau/Kuning/Merah (Buka-Tutup Kargo) -> Gate Tiket 3D -> Multi-Dermaga MB & LCM (Preset Gilimanuk 4 MB + 3 LCM) -> Keluar Bongkar",
+                    )
+                    .clicked()
+                {
+                    let p_idx = state
+                        .anims
+                        .iter()
+                        .filter(|a| is_traffic_port_anim(a))
+                        .count()
+                        + 1;
+                    state.tool_mode = ToolMode::DrawTrafficPortLane;
+                    state.drawing_port_target = None;
+                    state.draft_points_lnglat.clear();
+                    state.route_target_marker_id = None;
+                    state.picking_marker_for_anim_id = None;
+                    state.new_traffic_port_name = if p_idx == 1 {
+                        "Pelabuhan Gilimanuk".to_string()
+                    } else {
+                        format!("Pelabuhan Terpadu {p_idx}")
+                    };
+                    state.status_banner = Some(
+                        "Pelabuhan Terpadu: Gambar Gardu 1 (Gate Tiket, min 2 titik), tekan Enter — otomatis dibuat Preset Gilimanuk (4 MB + 3 LCM) di Inspector!"
+                            .into(),
+                    );
+                }
             }
         });
 }
@@ -6036,6 +6075,9 @@ fn draw_ordered_animation_list(
                                 ("MASUK GEDUNG", egui::Color32::from_rgb(124, 58, 237))
                             }
                         }
+                    }
+                    AnimCategory::Route if is_traffic_port_anim(a) => {
+                        ("PELABUHAN TERPADU", egui::Color32::from_rgb(15, 118, 110))
                     }
                     AnimCategory::Route if is_multi => {
                         if parse_multi_route_config(a).formation == RouteFormationKind::Patwal {
@@ -6518,6 +6560,30 @@ fn draw_ordered_animation_list(
                                     cfg.entry_lanes.len()
                                 ),
                             }
+                        } else if is_traffic_port_anim(a) {
+                            let cfg = parse_traffic_port_config(a);
+                            let mb_cnt = cfg
+                                .berths
+                                .iter()
+                                .filter(|b| {
+                                    b.category
+                                        == twg_shared::traffic_port::PortBerthCategory::MbPonton
+                                })
+                                .count();
+                            let lcm_cnt = cfg
+                                .berths
+                                .iter()
+                                .filter(|b| {
+                                    b.category == twg_shared::traffic_port::PortBerthCategory::Lcm
+                                })
+                                .count();
+                            format!(
+                                "{}  •  {} Gardu  •  {} MB + {} LCM",
+                                cfg.initial_alert_status.short_label(),
+                                cfg.booth_lanes.len(),
+                                mb_cnt,
+                                lcm_cnt
+                            )
                         } else if twg_shared::model_action_anim::is_model_action_anim(a) {
                             super::model_action_anim::anim_summary(state, a)
                         } else if twg_shared::dialog_anim::is_dialog_anim(a) {

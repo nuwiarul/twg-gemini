@@ -32,6 +32,7 @@ mod table;
 mod tactical_page;
 mod terrain_inspector;
 mod topbar;
+pub(crate) mod traffic_port_inspector;
 mod update_page;
 mod user_page;
 mod view_gizmo;

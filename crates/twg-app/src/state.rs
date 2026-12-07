@@ -1158,6 +1158,23 @@ pub enum DrawingBoardingKind {
     Unload,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawingPortKind {
+    Stage12,
+    Stage23,
+    Stage45New,
+    Stage56ForPair(usize),
+    Stage67,
+    GateBooth,
+    BerthConnector(usize),
+    BerthWaiting(usize),
+    BerthEntry(usize),
+    BerthUnload(usize),
+    BerthVesselArrival(usize),
+    BerthVesselDeparture(usize),
+    UnloadExit,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ToolMode {
     #[default]
@@ -1178,6 +1195,7 @@ pub enum ToolMode {
     DrawTrafficStagingLane,
     DrawTrafficGateLane,
     DrawTrafficBoardingLane,
+    DrawTrafficPortLane,
     PlaceTrafficLight,
     PlaceBillboard,
     DrawWaterPolygon,
@@ -1223,6 +1241,7 @@ impl ToolMode {
             Self::DrawTrafficStagingLane => "Draw Antrean Berantai",
             Self::DrawTrafficGateLane => "Draw Gate Tiket",
             Self::DrawTrafficBoardingLane => "Draw Masuk Kapal / Gedung",
+            Self::DrawTrafficPortLane => "Draw Pelabuhan Terpadu",
             Self::PlaceTrafficLight => "Pasang Lampu Merah",
             Self::PlaceBillboard => "Pasang Billboard",
             Self::DrawWaterPolygon => "Gambar Area Air",
@@ -1523,6 +1542,8 @@ pub struct AnimRuntimeTrack {
     pub gate_events: Vec<(f64, twg_shared::traffic_gate::GateLiveAction)>,
     /// Deterministic live actions `(elapsed_sec, BoardingLiveAction)` for `Masuk Kapal / Gedung`.
     pub boarding_events: Vec<(f64, twg_shared::traffic_boarding::BoardingLiveAction)>,
+    /// Deterministic live actions `(elapsed_sec, PortLiveAction)` for `Pelabuhan Terpadu`.
+    pub port_events: Vec<(f64, twg_shared::traffic_port::PortLiveAction)>,
 }
 
 impl AnimRuntimeTrack {
@@ -1921,6 +1942,29 @@ impl PlaybackState {
         Some(trig)
     }
 
+    /// Records a live `Pelabuhan Terpadu` action (Alert Status, Gate, Weather Hold, Berth Open/Close, etc.).
+    pub fn push_port_action(
+        &mut self,
+        anim_id: Uuid,
+        action: twg_shared::traffic_port::PortLiveAction,
+        explicit_elapsed_sec: Option<f64>,
+    ) -> Option<f64> {
+        let entry = self.tracks.get_mut(&anim_id)?;
+        if !matches!(entry.status, AnimRunStatus::Playing | AnimRunStatus::Paused) {
+            return None;
+        }
+        let trig = explicit_elapsed_sec.unwrap_or(entry.distance_m).max(0.0);
+        entry.port_events.push((trig, action));
+        entry.port_events.sort_by(|a, b| {
+            a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        if entry.status == AnimRunStatus::Paused {
+            entry.status = AnimRunStatus::Playing;
+            self.playing = true;
+        }
+        Some(trig)
+    }
+
     pub fn play_all_routes(&mut self, anims: &[Anim]) {
         self.play_test_mode = true;
         for a in anims {
@@ -1965,6 +2009,8 @@ impl PlaybackState {
                 twg_shared::traffic_gate::parse_traffic_gate_config(a).has_playable_setup()
             } else if twg_shared::traffic_boarding::is_traffic_boarding_anim(a) {
                 twg_shared::traffic_boarding::parse_traffic_boarding_config(a).has_playable_setup()
+            } else if twg_shared::traffic_port::is_traffic_port_anim(a) {
+                twg_shared::traffic_port::parse_traffic_port_config(a).has_playable_setup()
             } else if twg_shared::shoot_anim::is_shoot_anim(a)
                 || twg_shared::pointer_anim::is_pointer_arrow_anim(a)
             {
@@ -2260,6 +2306,13 @@ pub struct AppState {
     /// Idle Plot-Editor vessel calibration preview `(anim_id, vessel_pool_idx)` at the docking berth.
     pub boarding_vessel_preview: Option<(Uuid, usize)>,
     pub boarding_vessel_search: String,
+    /// Target when `tool_mode == DrawTrafficPortLane`:
+    /// - `None`: create a new `Pelabuhan Terpadu` animation (drawing first Gate Booth `Gardu 1`)
+    /// - `Some((anim_id, kind))`: draw any zone or berth polyline on `anim_id`
+    pub drawing_port_target: Option<(Uuid, DrawingPortKind)>,
+    pub new_traffic_port_name: String,
+    pub port_selected_berth_idx: usize,
+    pub port_inspector_tab: u8,
     /// Live runtime status snapshots for active `traffic_queue` / `traffic_gridlock` / `traffic_manual` animations.
     pub traffic_queue_live_status: HashMap<Uuid, twg_shared::traffic_queue::TrafficQueueLiveStatus>,
     /// Live runtime status snapshots for active `traffic_diversion` animations.
@@ -2273,6 +2326,9 @@ pub struct AppState {
     /// Live runtime status snapshots for active `traffic_boarding` animations.
     pub traffic_boarding_live_status:
         HashMap<Uuid, twg_shared::traffic_boarding::TrafficBoardingLiveStatus>,
+    /// Live runtime status snapshots for active `traffic_port` animations.
+    pub traffic_port_live_status:
+        HashMap<Uuid, twg_shared::traffic_port::TrafficPortLiveStatus>,
     pub traffic_pool_search: String,
     pub traffic_pool_category_filter: Option<String>,
     pub traffic_reverse_offset_m: f64,
@@ -2669,11 +2725,16 @@ impl AppState {
             boarding_parallel_to_right: true,
             boarding_vessel_preview: None,
             boarding_vessel_search: String::new(),
+            drawing_port_target: None,
+            new_traffic_port_name: "Pelabuhan Gilimanuk".to_string(),
+            port_selected_berth_idx: 0,
+            port_inspector_tab: 0,
             traffic_queue_live_status: HashMap::new(),
             traffic_diversion_live_status: HashMap::new(),
             traffic_staging_live_status: HashMap::new(),
             traffic_gate_live_status: HashMap::new(),
             traffic_boarding_live_status: HashMap::new(),
+            traffic_port_live_status: HashMap::new(),
             audio_asset_search: String::new(),
             audio_status: HashMap::new(),
             scenario_audio_enabled: crate::settings::load_audio_output(),
@@ -2963,6 +3024,8 @@ impl AppState {
                                 "Masuk Gedung"
                             }
                         }
+                    } else if twg_shared::traffic_port::is_traffic_port_anim(a) {
+                        "Pelabuhan Terpadu"
                     } else if twg_shared::particle_anim::is_particle_anim(a) {
                         "Particle Animation"
                     } else if twg_shared::pointer_anim::is_pointer_arrow_anim(a) {

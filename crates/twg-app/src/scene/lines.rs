@@ -23,6 +23,9 @@ use twg_shared::{
         BoardingLaneRef, BoardingTargetMode, is_traffic_boarding_anim,
         parse_traffic_boarding_config, preview_auto_boarding_bridges,
     },
+    traffic_port::{
+        PortBerthCategory, PortLaneRef, is_traffic_port_anim, parse_traffic_port_config,
+    },
 };
 use uuid::Uuid;
 
@@ -39,8 +42,8 @@ use crate::{
         traffic::resolve_traffic_scale_preview_poses,
     },
     state::{
-        AppState, DrawingBoardingKind, DrawingGateKind, DrawingStagingKind, PlaybackState,
-        SelectedEntity, ToolMode,
+        AppState, DrawingBoardingKind, DrawingGateKind, DrawingPortKind, DrawingStagingKind,
+        PlaybackState, SelectedEntity, ToolMode,
     },
 };
 
@@ -1166,6 +1169,196 @@ pub fn draw_lines_and_routes_system(
                 }
                 continue;
             }
+            if is_traffic_port_anim(anim) {
+                let cfg = parse_traffic_port_config(anim);
+                let is_selected =
+                    matches!(state.selected, SelectedEntity::Anim(id) if id == anim.id);
+                let editing_encoded = if route_edit.is_editing(anim.id) {
+                    route_edit.traffic_lane_idx
+                } else {
+                    None
+                };
+                let is_hovered = matches!(
+                    gizmo_state.hovered_entity,
+                    Some(SelectedEntity::Anim(id)) if id == anim.id
+                );
+
+                let draw_port_poly = |gizmos: &mut Gizmos,
+                                      geom: &[[f64; 3]],
+                                      enabled: bool,
+                                      encoded: usize,
+                                      base_col: Color| {
+                    if geom.len() < 2 {
+                        return;
+                    }
+                    let is_ed = editing_encoded == Some(encoded);
+                    let col = if !enabled {
+                        Color::srgba(0.42, 0.48, 0.56, 0.35)
+                    } else if is_ed {
+                        Color::srgb(0.24, 0.95, 0.72)
+                    } else if is_selected {
+                        base_col
+                    } else if is_hovered {
+                        Color::srgb(0.99, 0.88, 0.45)
+                    } else {
+                        base_col.with_alpha(0.68)
+                    };
+                    let pts: Vec<Vec3> = geom
+                        .iter()
+                        .map(|p| {
+                            Vec3::from_array(
+                                state
+                                    .geo_anchor
+                                    .lng_lat_alt_to_local(p[0], p[1], p[2].max(0.45)),
+                            )
+                        })
+                        .collect();
+                    for w in pts.windows(2) {
+                        gizmos.line(w[0], w[1], col);
+                        let seg = w[1] - w[0];
+                        let seg_len = Vec2::new(seg.x, seg.z).length();
+                        if seg_len >= 4.0 {
+                            let fwd = Vec3::new(seg.x, 0.0, seg.z).normalize_or_zero();
+                            let right = Vec3::new(-fwd.z, 0.0, fwd.x);
+                            let arrow_count = ((seg_len / 22.0).floor() as usize).clamp(1, 10);
+                            for k in 0..arrow_count {
+                                let t = (k as f32 + 0.5) / arrow_count as f32;
+                                let tip = w[0].lerp(w[1], t) + fwd * 0.85;
+                                let wing_back = tip - fwd * 1.8;
+                                gizmos.line(tip, wing_back + right * 0.9, col);
+                                gizmos.line(tip, wing_back - right * 0.9, col);
+                            }
+                        }
+                    }
+                };
+
+                // Zona 1: Antrean Luar / Buffer
+                for (i, l) in cfg.stage_12_lanes.iter().enumerate() {
+                    draw_port_poly(
+                        &mut gizmos,
+                        &l.geom,
+                        l.enabled,
+                        PortLaneRef::Stage12(i).encode(),
+                        Color::srgb(0.98, 0.52, 0.72),
+                    );
+                }
+                for (i, l) in cfg.stage_23_lanes.iter().enumerate() {
+                    draw_port_poly(
+                        &mut gizmos,
+                        &l.geom,
+                        l.enabled,
+                        PortLaneRef::Stage23(i).encode(),
+                        Color::srgb(0.24, 0.56, 0.98),
+                    );
+                }
+                for (i, c) in cfg.stage_456_lanes.iter().enumerate() {
+                    draw_port_poly(
+                        &mut gizmos,
+                        &c.stage_45_geom,
+                        c.enabled,
+                        PortLaneRef::Stage45(i).encode(),
+                        Color::srgb(0.95, 0.28, 0.28),
+                    );
+                    draw_port_poly(
+                        &mut gizmos,
+                        &c.stage_56_geom,
+                        c.enabled,
+                        PortLaneRef::Stage56(i).encode(),
+                        Color::srgb(0.84, 0.54, 0.28),
+                    );
+                }
+                for (i, l) in cfg.stage_67_lanes.iter().enumerate() {
+                    draw_port_poly(
+                        &mut gizmos,
+                        &l.geom,
+                        l.enabled,
+                        PortLaneRef::Stage67(i).encode(),
+                        Color::srgb(0.72, 0.30, 0.92),
+                    );
+                }
+                // Zona 2: Plaza Gate Tiket
+                for (i, b) in cfg.booth_lanes.iter().enumerate() {
+                    draw_port_poly(
+                        &mut gizmos,
+                        &b.geom,
+                        b.enabled,
+                        PortLaneRef::GateBooth(i).encode(),
+                        Color::srgb(0.98, 0.74, 0.14),
+                    );
+                }
+                // Zona 3: Multi-Dermaga (MB & LCM)
+                for (b_idx, berth) in cfg.berths.iter().enumerate() {
+                    let wait_col = match berth.category {
+                        PortBerthCategory::MbPonton => Color::srgb(0.22, 0.56, 0.98),
+                        PortBerthCategory::Lcm => Color::srgb(0.14, 0.78, 0.78),
+                    };
+                    if berth.connector_geom.len() >= 2 {
+                        draw_port_poly(
+                            &mut gizmos,
+                            &berth.connector_geom,
+                            berth.enabled,
+                            PortLaneRef::BerthConnector(b_idx).encode(),
+                            Color::srgb(0.98, 0.56, 0.14),
+                        );
+                    }
+                    for (l_idx, l) in berth.waiting_lanes.iter().enumerate() {
+                        draw_port_poly(
+                            &mut gizmos,
+                            &l.geom,
+                            berth.enabled && l.enabled,
+                            PortLaneRef::BerthWaiting(b_idx, l_idx).encode(),
+                            wait_col,
+                        );
+                    }
+                    for (l_idx, l) in berth.entry_lanes.iter().enumerate() {
+                        draw_port_poly(
+                            &mut gizmos,
+                            &l.geom,
+                            berth.enabled && l.enabled,
+                            PortLaneRef::BerthEntry(b_idx, l_idx).encode(),
+                            Color::srgb(0.95, 0.24, 0.26),
+                        );
+                    }
+                    for (l_idx, l) in berth.unload_lanes.iter().enumerate() {
+                        draw_port_poly(
+                            &mut gizmos,
+                            &l.geom,
+                            berth.enabled && l.enabled,
+                            PortLaneRef::BerthUnload(b_idx, l_idx).encode(),
+                            Color::srgb(0.68, 0.36, 0.98),
+                        );
+                    }
+                    if berth.vessel_arrival_geom.len() >= 2 {
+                        draw_port_poly(
+                            &mut gizmos,
+                            &berth.vessel_arrival_geom,
+                            berth.enabled,
+                            PortLaneRef::BerthVesselArrival(b_idx).encode(),
+                            Color::srgb(0.12, 0.84, 0.96),
+                        );
+                    }
+                    if berth.vessel_departure_geom.len() >= 2 {
+                        draw_port_poly(
+                            &mut gizmos,
+                            &berth.vessel_departure_geom,
+                            berth.enabled,
+                            PortLaneRef::BerthVesselDeparture(b_idx).encode(),
+                            Color::srgb(0.96, 0.78, 0.20),
+                        );
+                    }
+                }
+                // Zona 4: Keluar Bongkar Bersama
+                for (i, l) in cfg.unload_exit_lanes.iter().enumerate() {
+                    draw_port_poly(
+                        &mut gizmos,
+                        &l.geom,
+                        l.enabled,
+                        PortLaneRef::UnloadExit(i).encode(),
+                        Color::srgb(0.56, 0.28, 0.92),
+                    );
+                }
+                continue;
+            }
             if anim.geom.len() < 2 {
                 continue;
             }
@@ -1428,6 +1621,7 @@ pub fn draw_lines_and_routes_system(
             | ToolMode::DrawTrafficStagingLane
             | ToolMode::DrawTrafficGateLane
             | ToolMode::DrawTrafficBoardingLane
+            | ToolMode::DrawTrafficPortLane
             | ToolMode::DrawWaterPolygon
             | ToolMode::DrawTacticalArrow
             | ToolMode::DrawTornadoPath
@@ -1454,6 +1648,24 @@ pub fn draw_lines_and_routes_system(
                 Some((_, DrawingBoardingKind::VesselDeparture)) => Color::srgb(0.96, 0.78, 0.20),
                 Some((_, DrawingBoardingKind::Unload)) => Color::srgb(0.68, 0.36, 0.98),
                 _ => Color::srgb(0.24, 0.54, 0.98),
+            }
+        } else if state.tool_mode == ToolMode::DrawTrafficPortLane {
+            match state.drawing_port_target {
+                Some((_, DrawingPortKind::Stage12)) => Color::srgb(0.98, 0.52, 0.72),
+                Some((_, DrawingPortKind::Stage23)) => Color::srgb(0.24, 0.56, 0.98),
+                Some((_, DrawingPortKind::Stage45New)) => Color::srgb(0.95, 0.28, 0.28),
+                Some((_, DrawingPortKind::Stage56ForPair(_))) => Color::srgb(0.84, 0.54, 0.28),
+                Some((_, DrawingPortKind::Stage67)) => Color::srgb(0.72, 0.30, 0.92),
+                Some((_, DrawingPortKind::BerthConnector(_))) => Color::srgb(0.98, 0.56, 0.14),
+                Some((_, DrawingPortKind::BerthWaiting(_))) => Color::srgb(0.22, 0.56, 0.98),
+                Some((_, DrawingPortKind::BerthEntry(_))) => Color::srgb(0.95, 0.24, 0.26),
+                Some((_, DrawingPortKind::BerthUnload(_)))
+                | Some((_, DrawingPortKind::UnloadExit)) => Color::srgb(0.68, 0.36, 0.98),
+                Some((_, DrawingPortKind::BerthVesselArrival(_))) => Color::srgb(0.12, 0.84, 0.96),
+                Some((_, DrawingPortKind::BerthVesselDeparture(_))) => {
+                    Color::srgb(0.96, 0.78, 0.20)
+                }
+                _ => Color::srgb(0.98, 0.74, 0.14),
             }
         } else if state.tool_mode == ToolMode::DrawTrafficStagingLane {
             match state.drawing_staging_target {

@@ -29,6 +29,9 @@ use twg_shared::{
         BoardingLaneRef, is_traffic_boarding_anim, parse_traffic_boarding_config,
         write_traffic_boarding_config,
     },
+    traffic_port::{
+        PortLaneRef, is_traffic_port_anim, parse_traffic_port_config, write_traffic_port_config,
+    },
 };
 use uuid::Uuid;
 
@@ -226,6 +229,23 @@ pub fn editable_anim_geom(anim: &Anim, traffic_lane_idx: Option<usize>) -> Vec<[
                 .map(|l| l.geom.clone())
                 .unwrap_or_default(),
         }
+    } else if is_traffic_port_anim(anim) {
+        let cfg = parse_traffic_port_config(anim);
+        match PortLaneRef::decode(traffic_lane_idx.unwrap_or(0)) {
+            PortLaneRef::Stage12(i) => cfg.stage_12_lanes.get(i).map(|l| l.geom.clone()).unwrap_or_default(),
+            PortLaneRef::Stage23(i) => cfg.stage_23_lanes.get(i).map(|l| l.geom.clone()).unwrap_or_default(),
+            PortLaneRef::Stage45(i) => cfg.stage_456_lanes.get(i).map(|c| c.stage_45_geom.clone()).unwrap_or_default(),
+            PortLaneRef::Stage56(i) => cfg.stage_456_lanes.get(i).map(|c| c.stage_56_geom.clone()).unwrap_or_default(),
+            PortLaneRef::Stage67(i) => cfg.stage_67_lanes.get(i).map(|l| l.geom.clone()).unwrap_or_default(),
+            PortLaneRef::GateBooth(i) => cfg.booth_lanes.get(i).map(|b| b.geom.clone()).unwrap_or_default(),
+            PortLaneRef::UnloadExit(i) => cfg.unload_exit_lanes.get(i).map(|l| l.geom.clone()).unwrap_or_default(),
+            PortLaneRef::BerthConnector(b) => cfg.berths.get(b).map(|x| x.connector_geom.clone()).unwrap_or_default(),
+            PortLaneRef::BerthWaiting(b, l) => cfg.berths.get(b).and_then(|x| x.waiting_lanes.get(l)).map(|x| x.geom.clone()).unwrap_or_default(),
+            PortLaneRef::BerthEntry(b, l) => cfg.berths.get(b).and_then(|x| x.entry_lanes.get(l)).map(|x| x.geom.clone()).unwrap_or_default(),
+            PortLaneRef::BerthUnload(b, l) => cfg.berths.get(b).and_then(|x| x.unload_lanes.get(l)).map(|x| x.geom.clone()).unwrap_or_default(),
+            PortLaneRef::BerthVesselArrival(b) => cfg.berths.get(b).map(|x| x.vessel_arrival_geom.clone()).unwrap_or_default(),
+            PortLaneRef::BerthVesselDeparture(b) => cfg.berths.get(b).map(|x| x.vessel_departure_geom.clone()).unwrap_or_default(),
+        }
     } else {
         anim.geom.clone()
     }
@@ -373,6 +393,27 @@ pub fn write_editable_anim_geom(
         }
         if updated {
             write_traffic_boarding_config(anim, &cfg);
+        }
+    } else if is_traffic_port_anim(anim) {
+        let mut cfg = parse_traffic_port_config(anim);
+        let mut updated = false;
+        match PortLaneRef::decode(traffic_lane_idx.unwrap_or(0)) {
+            PortLaneRef::Stage12(i) => if let Some(l) = cfg.stage_12_lanes.get_mut(i) { l.geom = geom; updated = true; },
+            PortLaneRef::Stage23(i) => if let Some(l) = cfg.stage_23_lanes.get_mut(i) { l.geom = geom; updated = true; },
+            PortLaneRef::Stage45(i) => if let Some(c) = cfg.stage_456_lanes.get_mut(i) { c.stage_45_geom = geom; updated = true; },
+            PortLaneRef::Stage56(i) => if let Some(c) = cfg.stage_456_lanes.get_mut(i) { c.stage_56_geom = geom; updated = true; },
+            PortLaneRef::Stage67(i) => if let Some(l) = cfg.stage_67_lanes.get_mut(i) { l.geom = geom; updated = true; },
+            PortLaneRef::GateBooth(i) => if let Some(b) = cfg.booth_lanes.get_mut(i) { b.geom = geom; updated = true; },
+            PortLaneRef::UnloadExit(i) => if let Some(l) = cfg.unload_exit_lanes.get_mut(i) { l.geom = geom; updated = true; },
+            PortLaneRef::BerthConnector(b) => if let Some(x) = cfg.berths.get_mut(b) { x.connector_geom = geom; updated = true; },
+            PortLaneRef::BerthWaiting(b, l) => if let Some(x) = cfg.berths.get_mut(b).and_then(|x| x.waiting_lanes.get_mut(l)) { x.geom = geom; updated = true; },
+            PortLaneRef::BerthEntry(b, l) => if let Some(x) = cfg.berths.get_mut(b).and_then(|x| x.entry_lanes.get_mut(l)) { x.geom = geom; updated = true; },
+            PortLaneRef::BerthUnload(b, l) => if let Some(x) = cfg.berths.get_mut(b).and_then(|x| x.unload_lanes.get_mut(l)) { x.geom = geom; updated = true; },
+            PortLaneRef::BerthVesselArrival(b) => if let Some(x) = cfg.berths.get_mut(b) { x.vessel_arrival_geom = geom; updated = true; },
+            PortLaneRef::BerthVesselDeparture(b) => if let Some(x) = cfg.berths.get_mut(b) { x.vessel_departure_geom = geom; updated = true; },
+        }
+        if updated {
+            write_traffic_port_config(anim, &cfg);
         }
     } else {
         anim.geom = geom;
@@ -591,6 +632,64 @@ pub fn hit_test_traffic_lane_index(
         }
         return best.map(|(idx, _)| idx);
     }
+    if is_traffic_port_anim(anim) {
+        let cfg = parse_traffic_port_config(anim);
+        let mut best: Option<(usize, f32)> = None;
+        let mut check_geom = |encoded: usize, geom: &[[f64; 3]]| {
+            if geom.len() < 2 {
+                return;
+            }
+            let projected: Vec<Option<Vec2>> = geom
+                .iter()
+                .map(|&pt| {
+                    let w = waypoint_world_pos(state, pt);
+                    camera.world_to_viewport(cam_gtf, w).ok()
+                })
+                .collect();
+            for pair in projected.windows(2) {
+                if let (Some(a), Some(b)) = (pair[0], pair[1]) {
+                    let d = point_to_segment_dist(cursor_px, a, b);
+                    if d <= 14.0 && best.is_none_or(|cur| d < cur.1) {
+                        best = Some((encoded, d));
+                    }
+                }
+            }
+        };
+        for (i, l) in cfg.stage_12_lanes.iter().enumerate() {
+            check_geom(PortLaneRef::Stage12(i).encode(), &l.geom);
+        }
+        for (i, l) in cfg.stage_23_lanes.iter().enumerate() {
+            check_geom(PortLaneRef::Stage23(i).encode(), &l.geom);
+        }
+        for (i, c) in cfg.stage_456_lanes.iter().enumerate() {
+            check_geom(PortLaneRef::Stage45(i).encode(), &c.stage_45_geom);
+            check_geom(PortLaneRef::Stage56(i).encode(), &c.stage_56_geom);
+        }
+        for (i, l) in cfg.stage_67_lanes.iter().enumerate() {
+            check_geom(PortLaneRef::Stage67(i).encode(), &l.geom);
+        }
+        for (i, b) in cfg.booth_lanes.iter().enumerate() {
+            check_geom(PortLaneRef::GateBooth(i).encode(), &b.geom);
+        }
+        for (b_idx, berth) in cfg.berths.iter().enumerate() {
+            check_geom(PortLaneRef::BerthConnector(b_idx).encode(), &berth.connector_geom);
+            for (l_idx, l) in berth.waiting_lanes.iter().enumerate() {
+                check_geom(PortLaneRef::BerthWaiting(b_idx, l_idx).encode(), &l.geom);
+            }
+            for (l_idx, l) in berth.entry_lanes.iter().enumerate() {
+                check_geom(PortLaneRef::BerthEntry(b_idx, l_idx).encode(), &l.geom);
+            }
+            for (l_idx, l) in berth.unload_lanes.iter().enumerate() {
+                check_geom(PortLaneRef::BerthUnload(b_idx, l_idx).encode(), &l.geom);
+            }
+            check_geom(PortLaneRef::BerthVesselArrival(b_idx).encode(), &berth.vessel_arrival_geom);
+            check_geom(PortLaneRef::BerthVesselDeparture(b_idx).encode(), &berth.vessel_departure_geom);
+        }
+        for (i, l) in cfg.unload_exit_lanes.iter().enumerate() {
+            check_geom(PortLaneRef::UnloadExit(i).encode(), &l.geom);
+        }
+        return best.map(|(idx, _)| idx);
+    }
     None
 }
 
@@ -768,6 +867,27 @@ pub fn hit_test_any_route_line(
         }
         if is_traffic_boarding_anim(anim) {
             let cfg = parse_traffic_boarding_config(anim);
+            for geom in cfg.all_geoms() {
+                let projected: Vec<Option<Vec2>> = geom
+                    .iter()
+                    .map(|&pt| {
+                        let w = waypoint_world_pos(state, pt);
+                        camera.world_to_viewport(cam_gtf, w).ok()
+                    })
+                    .collect();
+                for pair in projected.windows(2) {
+                    if let (Some(a), Some(b)) = (pair[0], pair[1]) {
+                        let d = point_to_segment_dist(cursor_px, a, b);
+                        if d <= 10.5 && best.is_none_or(|cur| d < cur.1) {
+                            best = Some((anim.id, d));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if is_traffic_port_anim(anim) {
+            let cfg = parse_traffic_port_config(anim);
             for geom in cfg.all_geoms() {
                 let projected: Vec<Option<Vec2>> = geom
                     .iter()

@@ -200,6 +200,9 @@ fn default_weight() -> f32 {
 fn default_vessel_speed() -> f64 {
     6.0
 }
+fn default_vessel_maneuver_distance() -> f64 {
+    25.0
+}
 fn default_vessel_ramp_delay() -> f64 {
     2.5
 }
@@ -344,6 +347,18 @@ pub struct BoardingVesselEntry {
     pub scale: f64,
     #[serde(default)]
     pub rot_y_offset_deg: f64,
+    /// Relative Y rotation (degrees, `-180..=180`) applied when approaching & parked at the dock.
+    /// Open-water sailing still uses the ship's intrinsic bow orientation (`rot_y_offset_deg`).
+    #[serde(default)]
+    pub dock_rot_y_deg: f64,
+    /// Relative Y rotation (degrees, `-180..=180`) applied during the initial departure maneuver
+    /// leaving the berth before aligning bow-forward for open-water cruising.
+    #[serde(default)]
+    pub departure_rot_y_deg: f64,
+    /// Distance (meters) near the berth over which the ship smoothly pivots into docking pose
+    /// on arrival and pivots out into bow-forward cruising on departure.
+    #[serde(default = "default_vessel_maneuver_distance")]
+    pub maneuver_distance_m: f64,
     #[serde(default)]
     pub y_offset_m: f64,
     #[serde(default = "default_vessel_capacity")]
@@ -364,6 +379,9 @@ impl BoardingVesselEntry {
             name: name.into(),
             scale: 1.0,
             rot_y_offset_deg: 0.0,
+            dock_rot_y_deg: 0.0,
+            departure_rot_y_deg: 0.0,
+            maneuver_distance_m: default_vessel_maneuver_distance(),
             y_offset_m: 0.0,
             capacity: capacity.clamp(1, 500),
             activity_mode: VesselActivityMode::LoadOnly,
@@ -394,6 +412,21 @@ impl BoardingVesselEntry {
                 self.rot_y_offset_deg.rem_euclid(360.0)
             } else {
                 0.0
+            },
+            dock_rot_y_deg: if self.dock_rot_y_deg.is_finite() {
+                self.dock_rot_y_deg.clamp(-180.0, 180.0)
+            } else {
+                0.0
+            },
+            departure_rot_y_deg: if self.departure_rot_y_deg.is_finite() {
+                self.departure_rot_y_deg.clamp(-180.0, 180.0)
+            } else {
+                0.0
+            },
+            maneuver_distance_m: if self.maneuver_distance_m.is_finite() {
+                self.maneuver_distance_m.clamp(2.0, 200.0)
+            } else {
+                default_vessel_maneuver_distance()
             },
             y_offset_m: if self.y_offset_m.is_finite() {
                 self.y_offset_m.clamp(-30.0, 50.0)
@@ -795,6 +828,9 @@ impl TrafficBoardingConfig {
             s.model_path.hash(&mut h);
             s.scale.to_bits().hash(&mut h);
             s.rot_y_offset_deg.to_bits().hash(&mut h);
+            s.dock_rot_y_deg.to_bits().hash(&mut h);
+            s.departure_rot_y_deg.to_bits().hash(&mut h);
+            s.maneuver_distance_m.to_bits().hash(&mut h);
             s.y_offset_m.to_bits().hash(&mut h);
             s.capacity.hash(&mut h);
             (s.activity_mode as u8).hash(&mut h);
@@ -1094,6 +1130,95 @@ pub fn preview_auto_boarding_bridges(
     (orange, green)
 }
 
+/// Shortest signed angular delta in degrees within `[-180, 180]`.
+pub fn shortest_angle_delta_deg(from_deg: f64, to_deg: f64) -> f64 {
+    let mut d = (to_deg - from_deg) % 360.0;
+    if d > 180.0 {
+        d -= 360.0;
+    } else if d < -180.0 {
+        d += 360.0;
+    }
+    d
+}
+
+/// Smoothstep shortest-angle yaw interpolation in degrees.
+pub fn smooth_lerp_angle_deg(from_deg: f64, to_deg: f64, t: f64) -> f64 {
+    let u = t.clamp(0.0, 1.0);
+    let s = u * u * (3.0 - 2.0 * u);
+    from_deg + shortest_angle_delta_deg(from_deg, to_deg) * s
+}
+
+/// Stage of a vessel's motion for docking/undocking yaw maneuver calculation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VesselManeuverStage {
+    Arriving,
+    Docked,
+    Departing,
+}
+
+/// Computes realistic maritime world yaw (degrees) for a 3D ship:
+/// - In open water (`Arriving` before final `maneuver_distance_m`, or `Departing` after initial
+///   `maneuver_distance_m`), the ship keeps its intrinsic 3D forward bow orientation (`route_heading + base_rot_y_deg`).
+/// - Approaching the berth, it smoothly pivots into `arrival_end_heading + base_rot_y_deg + dock_rot_y_deg`.
+/// - While `Docked`, it holds that exact parked orientation.
+/// - On `Departing`, it starts from the exact docked orientation (zero snap!), smoothly maneuvers through
+///   `departure_rot_y_deg`, and aligns bow-forward for open-water cruising.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_vessel_maneuver_yaw_deg(
+    stage: VesselManeuverStage,
+    s: f64,
+    route_total_len: f64,
+    route_heading_deg: f64,
+    arrival_end_heading_deg: f64,
+    departure_start_heading_deg: f64,
+    base_rot_y_deg: f64,
+    dock_rot_y_deg: f64,
+    departure_rot_y_deg: f64,
+    maneuver_distance_m: f64,
+) -> f64 {
+    let cruise_yaw = route_heading_deg + base_rot_y_deg;
+    let dock_yaw = arrival_end_heading_deg + base_rot_y_deg + dock_rot_y_deg;
+
+    match stage {
+        VesselManeuverStage::Docked => dock_yaw,
+        VesselManeuverStage::Arriving => {
+            let man_dist = maneuver_distance_m
+                .clamp(2.0, 200.0)
+                .min((route_total_len * 0.70).max(1.0));
+            let rem = (route_total_len - s).max(0.0);
+            if rem >= man_dist {
+                cruise_yaw
+            } else {
+                let u = 1.0 - (rem / man_dist);
+                smooth_lerp_angle_deg(cruise_yaw, dock_yaw, u)
+            }
+        }
+        VesselManeuverStage::Departing => {
+            let man_dist = maneuver_distance_m
+                .clamp(2.0, 200.0)
+                .min((route_total_len * 0.70).max(1.0));
+            let s_clamped = s.max(0.0);
+            if s_clamped >= man_dist {
+                cruise_yaw
+            } else {
+                let u = s_clamped / man_dist;
+                if departure_rot_y_deg.abs() < 0.5 {
+                    let turn_u = ((u - 0.15) / 0.85).clamp(0.0, 1.0);
+                    smooth_lerp_angle_deg(dock_yaw, cruise_yaw, turn_u)
+                } else {
+                    let dep_maneuver_yaw =
+                        departure_start_heading_deg + base_rot_y_deg + departure_rot_y_deg;
+                    if u <= 0.45 {
+                        smooth_lerp_angle_deg(dock_yaw, dep_maneuver_yaw, u / 0.45)
+                    } else {
+                        smooth_lerp_angle_deg(dep_maneuver_yaw, cruise_yaw, (u - 0.45) / 0.55)
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Resolves an idle 3D pose at the docking berth for the first ship (or selected vessel index)
 /// so the user can visually calibrate ship scale/rotation/waterline in the Plot Editor.
 pub fn resolve_idle_boarding_vessel_pose(
@@ -1108,7 +1233,9 @@ pub fn resolve_idle_boarding_vessel_pose(
     let vessel = clean.vessel_pool.get(vessel_idx).or_else(|| clean.vessel_pool.first())?;
     let poly = CompiledPoly::from_geo(&clean.vessel_arrival_geom, anchor)?;
     let sample = poly.sample(poly.total_len);
-    let yaw_deg = sample.fx.atan2(sample.fz).to_degrees() + vessel.rot_y_offset_deg;
+    let yaw_deg = sample.fx.atan2(sample.fz).to_degrees()
+        + vessel.rot_y_offset_deg
+        + vessel.dock_rot_y_deg;
     Some(TrafficVehiclePose {
         vehicle_id: BOARDING_VESSEL_ID_BASE | 1,
         lane_source_idx: 0,
@@ -3362,7 +3489,40 @@ impl TrafficBoardingSimEngine {
                 };
                 let extrap_s = (ship.s + ship.speed * alpha).clamp(0.0, poly.total_len);
                 let sample = poly.sample(extrap_s);
-                let yaw_deg = sample.fx.atan2(sample.fz).to_degrees() + entry.rot_y_offset_deg;
+                let route_heading = sample.fx.atan2(sample.fz).to_degrees();
+                let arrival_end_heading = self
+                    .vessel_arrival_poly
+                    .as_ref()
+                    .map(|p| {
+                        let s_end = p.sample(p.total_len);
+                        s_end.fx.atan2(s_end.fz).to_degrees()
+                    })
+                    .unwrap_or(route_heading);
+                let dep_start_heading = self
+                    .vessel_departure_poly
+                    .as_ref()
+                    .map(|p| {
+                        let s0 = p.sample(0.0);
+                        s0.fx.atan2(s0.fz).to_degrees()
+                    })
+                    .unwrap_or(route_heading);
+                let m_stage = match ship.phase {
+                    VesselPhase::Arriving => VesselManeuverStage::Arriving,
+                    VesselPhase::Departing => VesselManeuverStage::Departing,
+                    _ => VesselManeuverStage::Docked,
+                };
+                let yaw_deg = compute_vessel_maneuver_yaw_deg(
+                    m_stage,
+                    extrap_s,
+                    poly.total_len,
+                    route_heading,
+                    arrival_end_heading,
+                    dep_start_heading,
+                    entry.rot_y_offset_deg,
+                    entry.dock_rot_y_deg,
+                    entry.departure_rot_y_deg,
+                    entry.maneuver_distance_m,
+                );
 
                 let fade_scale = if is_departing {
                     let rem = poly.total_len - extrap_s;
