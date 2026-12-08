@@ -985,3 +985,153 @@ fn dedicated_special_spawn_lane_prevents_regular_cars_from_blocking_motorbikes_o
         "Expected motorbikes to spawn on dedicated special spawn lane and fill Gold lane without being blocked by cars, got {motors_in_gold_lane}"
     );
 }
+
+#[test]
+fn empty_special_waiting_lane_falls_back_to_regular_vehicles_after_timeout() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let mut w_reg = BoardingLane::new(
+        "Biru Biasa",
+        vec![pt(anchor, -60.0, -4.0), pt(anchor, -10.0, -4.0)],
+    );
+    w_reg.is_special = false;
+    let mut w_spec = BoardingLane::new(
+        "Emas Motor",
+        vec![pt(anchor, -60.0, 4.0), pt(anchor, -10.0, 4.0)],
+    );
+    w_spec.is_special = true;
+
+    let mut ship = BoardingVesselEntry::new("models/kapals/ferry.glb", "KMP Ferry", 8);
+    ship.special_capacity = 3; // 5 regular + 3 special
+
+    let car = TrafficVehicleEntry {
+        model_path: "models/kendaraans/avanza.glb".into(),
+        name: "Avanza".into(),
+        scale: 1.0,
+        length_m: 4.5,
+        weight: 1.0,
+        rot_y_offset_deg: 0.0,
+    };
+    let motor = TrafficVehicleEntry {
+        model_path: "models/kendaraans/motor.glb".into(),
+        name: "Motor".into(),
+        scale: 1.0,
+        length_m: 2.0,
+        weight: 1.0,
+        rot_y_offset_deg: 0.0,
+    };
+
+    let cfg = TrafficBoardingConfig {
+        target_mode: BoardingTargetMode::Vessel,
+        spawn_lanes: vec![BoardingLane::new(
+            "Spawn 1",
+            vec![pt(anchor, -90.0, 0.0), pt(anchor, -70.0, 0.0)],
+        )],
+        waiting_lanes: vec![w_reg, w_spec],
+        entry_lanes: vec![BoardingLane::new(
+            "Merah 1",
+            vec![pt(anchor, -2.0, 0.0), pt(anchor, 12.0, 0.0)],
+        )],
+        vessel_arrival_geom: vec![pt(anchor, 20.0, -50.0), pt(anchor, 20.0, 0.0)],
+        vessel_departure_geom: vec![pt(anchor, 20.0, 0.0), pt(anchor, 20.0, 50.0)],
+        vehicle_pool: vec![car.clone(), motor],
+        special_model_paths: vec!["models/kendaraans/motor.glb".into()],
+        vessel_pool: vec![ship],
+        vessel_start_docked: true,
+        vessel_ramp_delay_sec: 0.5,
+        approach_speed_mps: 11.0,
+        boarding_speed_mps: 10.0,
+        special_wait_timeout_sec: 2.0,
+        empty_queue_depart_timeout_sec: 0.0,
+        prefill_waiting_queue: false,
+        ..Default::default()
+    };
+
+    let mut eng = TrafficBoardingSimEngine::new(&cfg, anchor);
+    eng.set_external_spawn_feed(true);
+
+    // Feed 8 regular cars (and ZERO motorbikes!) into the regular Blue waiting lane
+    let mut injected = 0usize;
+    let mut departed_full = false;
+    for step in 1..=450 {
+        let t = step as f64 * 0.1;
+        if injected < 8 && eng.accept_external_waiting_vehicle(0, &car, 8.0, 0.0) {
+            injected += 1;
+        }
+        eng.advance_to(t, &[]);
+        let st = eng.live_status();
+        if st.vessels_departed >= 1 && st.total_boarded == 8 {
+            departed_full = true;
+            break;
+        }
+    }
+    assert!(
+        departed_full,
+        "Expected regular vehicles to fill remaining special quota after 2.0s timeout and ship to depart 8/8! Status: {:?}",
+        eng.live_status()
+    );
+}
+
+#[test]
+fn empty_queue_depart_timeout_closes_ramp_and_departs_partially_loaded_ship() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let ship = BoardingVesselEntry::new("models/kapals/ferry.glb", "KMP Ferry", 10);
+    let car = TrafficVehicleEntry {
+        model_path: "models/kendaraans/avanza.glb".into(),
+        name: "Avanza".into(),
+        scale: 1.0,
+        length_m: 4.5,
+        weight: 1.0,
+        rot_y_offset_deg: 0.0,
+    };
+
+    let cfg = TrafficBoardingConfig {
+        target_mode: BoardingTargetMode::Vessel,
+        spawn_lanes: vec![BoardingLane::new(
+            "Spawn 1",
+            vec![pt(anchor, -90.0, 0.0), pt(anchor, -70.0, 0.0)],
+        )],
+        waiting_lanes: vec![BoardingLane::new(
+            "Biru 1",
+            vec![pt(anchor, -50.0, 0.0), pt(anchor, -10.0, 0.0)],
+        )],
+        entry_lanes: vec![BoardingLane::new(
+            "Merah 1",
+            vec![pt(anchor, -2.0, 0.0), pt(anchor, 12.0, 0.0)],
+        )],
+        vessel_arrival_geom: vec![pt(anchor, 20.0, -50.0), pt(anchor, 20.0, 0.0)],
+        vessel_departure_geom: vec![pt(anchor, 20.0, 0.0), pt(anchor, 20.0, 50.0)],
+        vehicle_pool: vec![car.clone()],
+        vessel_pool: vec![ship],
+        vessel_start_docked: true,
+        vessel_ramp_delay_sec: 0.5,
+        approach_speed_mps: 11.0,
+        boarding_speed_mps: 10.0,
+        empty_queue_depart_timeout_sec: 3.0,
+        prefill_waiting_queue: false,
+        ..Default::default()
+    };
+
+    let mut eng = TrafficBoardingSimEngine::new(&cfg, anchor);
+    eng.set_external_spawn_feed(true);
+
+    // Feed ONLY 3 cars into a 10-capacity ship, then leave waiting queue completely empty!
+    let mut injected = 0usize;
+    let mut departed_partial = false;
+    for step in 1..=350 {
+        let t = step as f64 * 0.1;
+        if injected < 3 && eng.accept_external_waiting_vehicle(0, &car, 8.0, 0.0) {
+            injected += 1;
+        }
+        eng.advance_to(t, &[]);
+        let st = eng.live_status();
+        if st.vessels_departed >= 1 && st.total_boarded == 3 {
+            departed_partial = true;
+            break;
+        }
+    }
+    assert!(
+        departed_partial,
+        "Expected partially loaded ship (3/10) to wait 3.0s on empty queue then close ramp and depart! Status: {:?}",
+        eng.live_status()
+    );
+}

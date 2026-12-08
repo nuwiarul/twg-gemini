@@ -19956,6 +19956,54 @@ fn draw_traffic_boarding_inspector_cards(
                     cfg_changed = true;
                 }
             });
+            if cfg.waiting_lanes.iter().any(|l| l.is_special) {
+                ui.horizontal(|ui| {
+                    ui.label("Tunggu Jalur Khusus:")
+                        .on_hover_text("Bila antrean jalur khusus (mis. Motor) kosong selama durasi ini saat giliran muat khusus, kendaraan biasa otomatis masuk mengisi sisa kapasitas (0 = tunggu terus)");
+                    let prev = cfg.special_wait_timeout_sec;
+                    numeric_spinner(
+                        ui,
+                        ("tb_spec_to", a.id),
+                        &mut cfg.special_wait_timeout_sec,
+                        SpinnerConfig {
+                            min: 0.0,
+                            max: 120.0,
+                            step: 1.0,
+                            drag_speed: 0.2,
+                            decimals: 1,
+                            suffix: " dtk",
+                            wrap_around: false,
+                        },
+                    );
+                    if (cfg.special_wait_timeout_sec - prev).abs() > 1e-6 {
+                        cfg_changed = true;
+                    }
+                });
+            }
+            if cfg.target_mode == BoardingTargetMode::Vessel {
+                ui.horizontal(|ui| {
+                    ui.label("Tunggu Antrean Kosong:")
+                        .on_hover_text("Jika antrean habis namun kapal belum penuh, kapal menunggu selama durasi ini lalu menutup ramp dan berangkat bila tidak ada kendaraan masuk (0 = tunggu sampai penuh)");
+                    let prev = cfg.empty_queue_depart_timeout_sec;
+                    numeric_spinner(
+                        ui,
+                        ("tb_empty_to", a.id),
+                        &mut cfg.empty_queue_depart_timeout_sec,
+                        SpinnerConfig {
+                            min: 0.0,
+                            max: 180.0,
+                            step: 1.0,
+                            drag_speed: 0.2,
+                            decimals: 1,
+                            suffix: " dtk",
+                            wrap_around: false,
+                        },
+                    );
+                    if (cfg.empty_queue_depart_timeout_sec - prev).abs() > 1e-6 {
+                        cfg_changed = true;
+                    }
+                });
+            }
             if ui
                 .checkbox(
                     &mut cfg.prefill_waiting_queue,

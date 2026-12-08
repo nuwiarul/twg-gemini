@@ -7,6 +7,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "fc54c3eb-fc1e-4f97-a420-053b607a43e3",
     "lod2_path": "models/bangunans/apartemen_1_lod2.glb",
     "lod2_sha256": "af9d5518a13eb8b18ee78dff12fcd8faee02c12fc5172cfb58e01a2680036afb",
@@ -37,6 +38,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "7e5e3b3b-9b85-4703-b461-5850f360207d",
     "lod2_path": "models/bangunans/bank_1_lod2.glb",
     "lod2_sha256": "e8c378f4ebee8fa0a519a3abbad81093620a3b47c0c5ffef6f0e6adf1232b99d",
@@ -67,6 +69,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "2ac85ca9-4816-4009-850c-05badcfab634",
     "lod2_path": "models/bangunans/gwk_1_lod2.glb",
     "lod2_sha256": "1356fc39e08dc2c04fb469f3cc03b0ffab961cfcbcafd4edf777c0fe36a37128",
@@ -97,6 +100,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "dbbac59b-2ab3-4afc-8985-6e7ebd32e725",
     "lod2_path": "models/bangunans/gapura_lod2.glb",
     "lod2_sha256": "b179be5c676d0e05180b720232e4bc4f61828906800b917e47625472954abce8",
@@ -127,6 +131,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "e2fc0063-147c-4b67-9baa-05e9c6f3971b",
     "lod2_path": "models/bangunans/gedung_1_lod2.glb",
     "lod2_sha256": "3b21dd25be591e4cd65eedd93b1520a88f43bd17d9434cbae8a9f4f32d923098",
@@ -157,6 +162,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "a998005e-606f-4851-969e-0be772bce929",
     "lod2_path": "models/bangunans/gerbang_tiket_lod2.glb",
     "lod2_sha256": "6fce638cb322bfa11075d6e6c2732e865031a4a30fdf16bfe2975be1531f9068",
@@ -187,6 +193,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "c47ce1ba-0a94-4e21-988b-0c16465df07f",
     "lod2_path": "models/bangunans/gereja_1_lod2.glb",
     "lod2_sha256": "1a3e30a8a0480c2d08180166367ca5d7aea922c8c705702139eb73a50deff8b1",
@@ -217,6 +224,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "df3abc91-fd9b-47d3-8a9e-21d9cc00dffa",
     "lod2_path": "models/bangunans/gudang_lod2.glb",
     "lod2_sha256": "2beac3157de25feeb16be21322eef16da69a5bd9d7c341f975f214e503c2572d",
@@ -247,6 +255,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "68ad0a79-160b-4747-978a-f5b2b2b8c352",
     "lod2_path": "models/bangunans/hotel_1_lod2.glb",
     "lod2_sha256": "22398e466d38d0a1cd88a360eb3872e7a20d82660b2f40a0f2a17ba9219d7e54",
@@ -277,6 +286,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "d815cbdd-c14c-4fe8-8737-23d6ad2d5555",
     "lod2_path": "models/bangunans/kfc_lod2.glb",
     "lod2_sha256": "811ea4675c1e45ee0f8eeae51bd3291dfe4512543f11d1130d1599968454beb9",
@@ -307,6 +317,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "d02121e6-7a1e-49e3-9571-04b33c94a27b",
     "lod2_path": "models/bangunans/kantor_pemerintah_1_lod2.glb",
     "lod2_sha256": "d98d003b883ba66e50b7b15f7edd1031ecc94de40f3981a3eb335cf49ae7f7b2",
@@ -337,6 +348,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "6d2a14f4-039a-4438-9526-3832de19e6d7",
     "lod2_path": "models/bangunans/kantor_polisi_1_lod2.glb",
     "lod2_sha256": "59302ecec4099f810bbc85744a1828569f616f52a12ea01188a514715c12e1f9",
@@ -367,6 +379,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "a8bd6321-c917-47d1-8fe3-ad512ecfd31d",
     "lod2_path": "models/bangunans/kantor_tni_lod2.glb",
     "lod2_sha256": "b32eebf52a25ac4f8cc48d0d84233af7c3a909df539edb8a2bacf6aceecfef89",
@@ -397,6 +410,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "aec889ae-89dd-454b-8e46-ded4a04d1c9c",
     "lod2_path": "models/bangunans/mcd_lod2.glb",
     "lod2_sha256": "41c556525dddc1b3a4d987888a81d5d54ce32580b59db0ce216b24a8b5f1e126",
@@ -427,6 +441,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "f74f5fb6-245a-4946-8306-a84b7c88bc11",
     "lod2_path": "models/bangunans/mall_lod2.glb",
     "lod2_sha256": "c2938b2f1a5d93111cabb8a9623321b4230b76b4d5b28d1647826cf98ba608d8",
@@ -457,6 +472,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "d26a805b-846d-4f24-aa47-29f2675a6d8b",
     "lod2_path": "models/bangunans/masjid_1_lod2.glb",
     "lod2_sha256": "d844a1a19fc996f5c53f0d897819641cc71e72ffb7227deeab5c9307d66975ca",
@@ -487,6 +503,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "f3d814f5-78e5-4ee5-9acc-afc14648e806",
     "lod2_path": "models/bangunans/minimart_1_lod2.glb",
     "lod2_sha256": "ed630d8e205ce0e2c30fb6c6c5ba6badeaedd0fa9fa74089155979a38324e570",
@@ -517,6 +534,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "2ccbe0a4-793c-4707-87e6-3f4af2e6b558",
     "lod2_path": "models/bangunans/pasar_1_lod2.glb",
     "lod2_sha256": "9a7f2d335ab83277a410ba82328443a4e3867d6adfd95331dcc2b4a48197f8a9",
@@ -547,6 +565,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "8ce2adb2-c16a-4227-85b4-7b098b044d7d",
     "lod2_path": "models/bangunans/spbu_1_lod2.glb",
     "lod2_sha256": "ccec98fd16f45982287a0f1ca7e57f12345faff7cc88564e1cf9fed0f80f7d49",
@@ -577,6 +596,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "1325beab-f7cb-4b62-9d6f-d8e255a8f8a5",
     "lod2_path": "models/bangunans/pos_polisi_1_lod2.glb",
     "lod2_sha256": "6fe598bc74ae66ab9247d7dfbb37986c93ca57b1917af416adce5c23311c9bbe",
@@ -607,6 +627,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "d9ed8342-a182-436e-b620-795e7eb19a4e",
     "lod2_path": "models/bangunans/pospam_lebaran_1_lod2.glb",
     "lod2_sha256": "953b13efeb0a1e428e6bd3e52d57ba2a0d634528085af2a9c81bf9887a89caa1",
@@ -637,6 +658,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "3e1fd8d6-733d-4871-b700-bc5543eb9e62",
     "lod2_path": "models/bangunans/pospam_natal_1_lod2.glb",
     "lod2_sha256": "e1a700ba396e0e69dec3511e98a845e1d60dc0a5bb1de3a58e896e431c7d1346",
@@ -667,6 +689,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "ba9d9fbf-343a-417e-a556-40529cac8917",
     "lod2_path": "models/bangunans/pura_1_lod2.glb",
     "lod2_sha256": "cd89fbefda2ce6197439cb9e6db3604728a73abe4166bfa1c9c16ce3aa71a875",
@@ -697,6 +720,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "e9f77a3d-5fb9-44df-b0f7-0958535c5e19",
     "lod2_path": "models/bangunans/rumah_1_lod2.glb",
     "lod2_sha256": "5151d0ab7c6694569584e173f7c33db24042940a2b623b755c70524e10716fd1",
@@ -727,6 +751,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "cc7847ff-d86b-4286-b273-059f7a3fece0",
     "lod2_path": "models/bangunans/rumah_sakit_1_lod2.glb",
     "lod2_sha256": "ceb53461f66b252541478904d400a00a2ef56b95e64fd09ebd3614a7691763ff",
@@ -757,6 +782,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "37dd9fda-2d10-4f7a-9eb1-f89bd8466ec4",
     "lod2_path": "models/bangunans/sekolah_1_lod2.glb",
     "lod2_sha256": "0dba8106be368bc4d3c6ffe7b6fd794082a527ada0fcd8d9d0c97c67333f875c",
@@ -787,6 +813,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "f1a2aba3-371e-48cd-afb5-19889637f6f4",
     "lod2_path": "models/bangunans/tenda_lod2.glb",
     "lod2_sha256": "3335c699c536a3a504363b95d506e4fa8c25b1d9fa9503fd7f8b6a1732dea90e",
@@ -817,6 +844,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "ea269d4a-df38-4b67-bfe2-8b57ea774d80",
     "lod2_path": "models/bangunans/toko_1_lod2.glb",
     "lod2_sha256": "75581f0910f7d7cb96a079bec02c582aab02285e4f78f70535ae55a7d39c0f06",
@@ -847,6 +875,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "a7436675-3564-4e8d-9c5b-dffa1e1aff1d",
     "lod2_path": "models/bangunans/tower_cell_lod2.glb",
     "lod2_sha256": "186ab5b26d2afff7ec3fd8c3dcefb775bbf8bc747549c5d63d0847307e7009a7",
@@ -877,6 +906,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "e825ca6b-08bd-49a2-bef6-bf40d98c9471",
     "lod2_path": "models/kendaraan_umums/apv_lod2.glb",
     "lod2_sha256": "173880635c01f3a6a41d63f6208c1305489b2bd5e6c61ad3e42ffef0f11fd082",
@@ -907,6 +937,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "c62f0787-03e9-4789-beb3-734025ee9171",
     "lod2_path": "models/kendaraan_umums/ambulance_lod2.glb",
     "lod2_sha256": "ee139bae1de21b7ce6760b3b2b87d2e56b0e4f28d023b0f032fe564c969ea30e",
@@ -937,6 +968,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "d8c7de48-6547-4391-96cb-fedcf2aa4653",
     "lod2_path": "models/kendaraan_umums/angkot_lod2.glb",
     "lod2_sha256": "a06542da79d395ded8e98a01cb88453320ff15579497620cb3a34ce8a63747ba",
@@ -967,6 +999,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "259cf930-3be4-4aeb-ba6e-a5f88aed73cc",
     "lod2_path": "models/kendaraan_umums/bis_mini_lod2.glb",
     "lod2_sha256": "f6367db595e0c898f71aa50ccf8fad84201c557b537100967ed778a849b89b24",
@@ -997,6 +1030,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "122ba204-ac69-4eb9-b36c-2f3c258d68c9",
     "lod2_path": "models/kendaraan_umums/bus_lod2.glb",
     "lod2_sha256": "86a55681c1f683377a7f12209d9760f04d8f308d69ffa7989682a7c3640e0d60",
@@ -1027,6 +1061,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "564169e2-19d7-4be4-9c3b-a2e0fad42fec",
     "lod2_path": "models/kendaraan_umums/derek_plus_mobil_lod2.glb",
     "lod2_sha256": "81e20d285bcafb9cc74cd86e186ff5229b904e30e1d5fc124e2a59df169e6c66",
@@ -1057,6 +1092,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "2289c1ff-3ff7-4af2-9b6b-1d9f48b26e5b",
     "lod2_path": "models/kendaraan_umums/gojek_1_lod2.glb",
     "lod2_sha256": "6d47e45cd1c6bf7c038e70831f1e91fc77554a5927c5156edcc8ba0ac72a5a1b",
@@ -1087,6 +1123,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "b95df237-5b8c-4eb6-a8df-df178c82b1b6",
     "lod2_path": "models/kendaraan_umums/gojek_motor_lod2.glb",
     "lod2_sha256": "2e06c00d704e13053303e6410161bd3f80b361df05505c1932dee04d03259f42",
@@ -1117,6 +1154,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "81bb5491-8c8e-4a1b-96fd-cad9baf8eb41",
     "lod2_path": "models/kendaraan_umums/jupiter_mx_lod2.glb",
     "lod2_sha256": "b9a52a7f6040efd874c7043aae3217d209165728fbc7b84d223947f5d2e51829",
@@ -1147,19 +1185,51 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "4de296f0-ad04-4da2-95c8-fe7230b1fb20",
     "lod2_path": "models/kendaraan_umums/ferry_lod2.glb",
-    "lod2_sha256": "992ea9335ec8fa408825da45a3cb9b80cd3789ae6a7c5a83029425e754b17911",
-    "lod2_size_bytes": 174080,
-    "lod2_tris": 2784,
+    "lod2_sha256": "1bc386665c8eb42ab265448f2d4bf53c85c24699b9111967600db5947a806c40",
+    "lod2_size_bytes": 395260,
+    "lod2_tris": 2570,
     "model_path": "models/kendaraan_umums/ferry.glb",
-    "model_sha256": "a68e8bb22dc77aacbffdf0a6c6d6c59ecdc624a6fc8fae9a334ffd51173ea6c9",
-    "model_size_bytes": 883248,
-    "model_tris": 9951,
+    "model_sha256": "dc326cee6cae46514ffac2f392f6132567c62bf90ab6d2e6d584a5820672e953",
+    "model_size_bytes": 2262520,
+    "model_tris": 4184,
     "model_type": "static",
     "name": "Kapal Ferry",
     "ready": true,
     "slug": "kendaraan_umums/ferry",
+    "walk_lod2_path": null,
+    "walk_lod2_sha256": null,
+    "walk_lod2_size_bytes": 0,
+    "walk_lod2_tris": 0,
+    "walk_model_path": null,
+    "walk_sha256": null,
+    "walk_size_bytes": 0,
+    "walk_tris": 0
+  },
+  {
+    "category": "kendaraan_umums",
+    "default_height": 10.0,
+    "default_rotation_deg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "extra_animations": [],
+    "id": "437a2bb3-9691-4cff-b33d-5d029ebc0d51",
+    "lod2_path": "models/kendaraan_umums/kapal_port_link_lod2.glb",
+    "lod2_sha256": "219ebfd618b2384b38144ec80eeede19e2ed38c37a89115ef66137541c047de1",
+    "lod2_size_bytes": 651356,
+    "lod2_tris": 8779,
+    "model_path": "models/kendaraan_umums/kapal_port_link.glb",
+    "model_sha256": "4376756119ce360cff5555f0eaac1e4dee72053d073304d93d283d65d139ad08",
+    "model_size_bytes": 2794144,
+    "model_tris": 16748,
+    "model_type": "static",
+    "name": "Kapal Port Link",
+    "ready": true,
+    "slug": "kendaraan_umums/kapal_port_link",
     "walk_lod2_path": null,
     "walk_lod2_sha256": null,
     "walk_lod2_size_bytes": 0,
@@ -1177,6 +1247,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "8009fbcc-2684-48b0-be68-32d73b685223",
     "lod2_path": "models/kendaraan_umums/l300_lod2.glb",
     "lod2_sha256": "fb8f5dc78fdbf83bcf0b505be5d8764132921d8fd3e4d6299c5c33c120495c55",
@@ -1207,6 +1278,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "f5277d83-73fc-47ac-bc0e-600a3e16e7a2",
     "lod2_path": "models/kendaraan_umums/mobil_derek_lod2.glb",
     "lod2_sha256": "af702200464cbb4802adce976df2eb40cb0d04921a76adbf56d4229d0138c8d4",
@@ -1237,6 +1309,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "04e2bb03-ab72-4ca0-91c9-6054bf2c2ec8",
     "lod2_path": "models/kendaraan_umums/mobil_kap_buka_lod2.glb",
     "lod2_sha256": "746cdac0dd99b28639d3cc37ad23574821e3bfa662ffd8de8a3c7d301e06227a",
@@ -1267,6 +1340,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "79798c59-b320-4c4b-b80f-5ea561d9d6a9",
     "lod2_path": "models/kendaraan_umums/mobil_vvip_lod2.glb",
     "lod2_sha256": "515cb1f2836b75d6bf20babb21838cae5c424d98827f38986bdb3258072ec7bb",
@@ -1297,6 +1371,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "c6ce3266-c533-42c0-99b3-933cd73bf43d",
     "lod2_path": "models/kendaraan_umums/motor_tanpa_penumpang_lod2.glb",
     "lod2_sha256": "8778ab14f951f7bbcedc3f2cb8b8961b9d2f398a5e7c337ef52f8c53dfdf133c",
@@ -1327,6 +1402,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "f8f3deff-bbc9-40ec-8943-512e0959cfc6",
     "lod2_path": "models/kendaraan_umums/nmax_lod2.glb",
     "lod2_sha256": "58fcf5990f5302ea1b812f71603bac45427375c72ee777581bfdd35ac869a3e4",
@@ -1357,6 +1433,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "f60df75d-053d-4300-b457-b5860bd81151",
     "lod2_path": "models/kendaraan_umums/pcx_lod2.glb",
     "lod2_sha256": "165f761b9c8c64e08bfe0b189a6b3ba68f4f36724681876efad6758a89d42e81",
@@ -1387,6 +1464,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "ee637ef9-31f4-4af3-979a-5781e3bc7ebc",
     "lod2_path": "models/kendaraan_umums/pesawat_1_lod2.glb",
     "lod2_sha256": "187d54b94933454556cf410705e1ab61cc0cace693cf3fa0a897c77807ac0558",
@@ -1417,6 +1495,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "4ae12338-2762-4b8c-a3bb-6d5682b982d9",
     "lod2_path": "models/kendaraan_umums/scoopy_lod2.glb",
     "lod2_sha256": "fb2225a4b9058833a8e3ffb884988434083debdfcf8ee6d9612f8cc743f04e07",
@@ -1447,6 +1526,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "5a723c3b-6e75-4c43-8c0e-4d49d7ea153c",
     "lod2_path": "models/kendaraan_umums/sedan_lod2.glb",
     "lod2_sha256": "94d45273d891d4ac138acadae94494055d80ac46236ebdf0707b783b0a9b39da",
@@ -1477,6 +1557,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "2a37c427-5a4b-42f3-bf98-92ffd12bf652",
     "lod2_path": "models/kendaraan_umums/suttle_bus_1_lod2.glb",
     "lod2_sha256": "99730238cde79c741a7b618cfe850d42ec035a78a22079e7bb6bfe62b10226b5",
@@ -1507,6 +1588,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "64172440-21c4-4870-9f00-0e50fae7af24",
     "lod2_path": "models/kendaraan_umums/taksi_lod2.glb",
     "lod2_sha256": "770d40dea4e9ba9c16152edb9e8225be1f566ae1d5211ab54548db9faae0b8a8",
@@ -1537,6 +1619,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "b8210acb-12c2-482a-a8c2-fdf7deb72ccc",
     "lod2_path": "models/kendaraan_umums/travel_lod2.glb",
     "lod2_sha256": "0438f859c03a4e498c839180027f10c6f94681d7a6f48f04811ecc6828800ae3",
@@ -1567,6 +1650,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "e124dcf3-7303-4bd6-b0c9-530d488d46fa",
     "lod2_path": "models/kendaraan_umums/truck_lod2.glb",
     "lod2_sha256": "61aad92668b12c8b9eeb1629dcbe41756eca973483032f0440d2db6d7cb4b2dd",
@@ -1597,6 +1681,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "b478c528-603a-4b38-9a9f-caffa2421395",
     "lod2_path": "models/kendaraan_umums/truck_container_lod2.glb",
     "lod2_sha256": "ca73ea665e8da0dfd46c0a66c7c84b4db3de4970716cea14ba222f1420b4c96e",
@@ -1627,6 +1712,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "0bf6acbb-e6da-4afd-ab77-7ec60c8e2127",
     "lod2_path": "models/kendaraan_umums/truck_fuso_lod2.glb",
     "lod2_sha256": "b6c47d35c90f6d2a5f3c828dfd0938e065d512e79be2051d35437a2f3f52acd4",
@@ -1657,6 +1743,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "8ea7170b-50f7-47e4-9f07-7014c1a290dd",
     "lod2_path": "models/kendaraan_umums/truck_jne_lod2.glb",
     "lod2_sha256": "ee52e7093021ce0d515529adaa64b6e2ff678362605ab0325cc9df66e319a5ab",
@@ -1687,6 +1774,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "32ded48e-890d-4be2-a6de-7623c27a6901",
     "lod2_path": "models/kendaraan_umums/xenia_lod2.glb",
     "lod2_sha256": "fb8128412e831e9014bb6aaf3e8f09a2a47777fb248a11dcbfaff05eec90c4dc",
@@ -1717,6 +1805,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "d79d3525-3ee4-4ebc-930c-04fac4de72a1",
     "lod2_path": "models/kendaraans/awc_brimob_anim_1_lod2.glb",
     "lod2_sha256": "5072c9722a2b8f6d48468cab20f8164fb98840d49219628f326837075581569b",
@@ -1747,6 +1836,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "27550855-9ea4-4b37-8b3e-6571524f3a5e",
     "lod2_path": "models/kendaraans/awc_samapta_anim_1_lod2.glb",
     "lod2_sha256": "70725df0247667a35da00b6bd7e29310052bfba09fe746c67ed96ca0ec6f92cb",
@@ -1777,6 +1867,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "0706af49-22bb-464f-ae1b-e4d7122a57a4",
     "lod2_path": "models/kendaraans/den_45_anim_1_lod2.glb",
     "lod2_sha256": "6b09694fd5b8ea9252a8fcd8a4c4c66cc42db3e2ed964d67cbf18b32154dbd76",
@@ -1807,6 +1898,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "13ea5dc2-384d-43cd-b7f3-a969d4a5eb12",
     "lod2_path": "models/kendaraans/brimob_atv_anim_1_lod2.glb",
     "lod2_sha256": "8fd66893c14107a325d12e6ac8d3c6f2ab24bc41815b87d09bc9fc63dddb8173",
@@ -1837,6 +1929,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "19473ff3-af73-4251-b923-bf57dc059c62",
     "lod2_path": "models/kendaraans/helikopter_polisi_anim_1_lod2.glb",
     "lod2_sha256": "438c96703fa2c8f8240f34f36dd0fb0a5d9b6fb373b8db9eb2463c34cd0ffb4f",
@@ -1867,6 +1960,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "b45e80d7-016a-4681-b862-dae419afd12f",
     "lod2_path": "models/kendaraans/hiace_brimob_lod2.glb",
     "lod2_sha256": "bf6b7858a67b3325fcbd53724e36e696b0c712f322c54e2c6c9b31565ed309b3",
@@ -1897,6 +1991,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "ae224a1b-cbb9-4604-9468-f26fd8821048",
     "lod2_path": "models/kendaraans/jet_tempur_lod2.glb",
     "lod2_sha256": "49ee9a5f1b54e0cf7f703d93e0a23d031e1ad55f1eb59a9972a5a668b1bea291",
@@ -1927,6 +2022,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "591be877-92be-4fd3-8d95-32bbf6b1fc17",
     "lod2_path": "models/kendaraans/kapal_polisi_anim_1_lod2.glb",
     "lod2_sha256": "76543a8f63fb6c2fee7ee02d373e4533eb1d75af00997bab958283f7325b3a07",
@@ -1957,6 +2053,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "ecf4cbce-21d4-4883-82a6-1c1769b1828a",
     "lod2_path": "models/kendaraans/kapal_patroli_airud_lod2.glb",
     "lod2_sha256": "b617670fdc85ddc40c0bbd34a26a7307fe9dca85c71498525d9d45598c6de5a2",
@@ -1987,6 +2084,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "269d5ee1-29d6-4b9c-aae0-82e7d2574f93",
     "lod2_path": "models/kendaraans/mobil_binmas_lod2.glb",
     "lod2_sha256": "f831e490958d4ce8aafde0ca3c2c7162d865e6ab298bbf08fa1eed8a564eb3f2",
@@ -2017,6 +2115,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "82b1270b-6f21-46e2-9311-c526d1d2ccd9",
     "lod2_path": "models/kendaraans/mobil_damkar_anim_1_lod2.glb",
     "lod2_sha256": "68652f41b152a37318d23b0e3e0a0f6aa9d855d4456aa613801601ad11ad7389",
@@ -2047,6 +2146,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "9bef92f2-1582-497c-b530-0bae79a59ca0",
     "lod2_path": "models/kendaraans/mobil_dokkes_anim_1_lod2.glb",
     "lod2_sha256": "caa499df11ddfd92e673becb072fc063267d6209b57e8f747b5e00c1e9517c82",
@@ -2077,6 +2177,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "c21b5766-9e82-42db-abcc-bb260af8d266",
     "lod2_path": "models/kendaraans/mobil_gegana_anim_1_lod2.glb",
     "lod2_sha256": "a9684ab3104d91d2bc4c38b8a02147e67511f7db6b5e84b292f2e26617af1dde",
@@ -2107,6 +2208,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "5f928fae-1d55-4b3d-ba5c-263ca11dabcb",
     "lod2_path": "models/kendaraans/mobil_inafis_lod2.glb",
     "lod2_sha256": "5082f2766d9ec1e8e37df000432e47ba1b656c24368f8d64cf332392c48739e8",
@@ -2137,6 +2239,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "639469ce-143e-4e73-a5f1-44921a7b9b0b",
     "lod2_path": "models/kendaraans/mobil_patwal_anim_1_lod2.glb",
     "lod2_sha256": "a4de2580c52b28c914f194b6912d15d3951a8b355373b632ed6515e977133075",
@@ -2167,6 +2270,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "ee8c0e58-7923-4493-a0c8-74aa2895b685",
     "lod2_path": "models/kendaraans/mobil_samapta_anim_1_lod2.glb",
     "lod2_sha256": "dc068aa387ca5b44a0391b72229fd663ec55990ea1f6d1d4347b01ba7f7bc679",
@@ -2197,6 +2301,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "2e90a0e8-7fdb-4352-9372-d7c72cc9778f",
     "lod2_path": "models/kendaraans/mobil_tni_anim_1_lod2.glb",
     "lod2_sha256": "40f81524cfdb21976e6bf378fae1bc1e7bfed7199927d9e2e1c1eee8a26b1900",
@@ -2227,6 +2332,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "fcdf6335-87ba-4e28-b955-df2c7686131a",
     "lod2_path": "models/kendaraans/motor_dokkes_lod2.glb",
     "lod2_sha256": "3f10ca4456459126967d69fb80a449210b5bcb9055db0dfe7ad57e421c84bfad",
@@ -2257,6 +2363,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "9fd2a294-adca-47dd-b774-1700cf458a2c",
     "lod2_path": "models/kendaraans/motor_dokkes_2_lod2.glb",
     "lod2_sha256": "debfbfdcb65b94c920150ab5755749f843a53ff79a205716715eb56c6cdec5fc",
@@ -2287,6 +2394,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "f75684db-454a-48c9-b9eb-eecfa7c64c88",
     "lod2_path": "models/kendaraans/motor_patroli_brimob_anim_1_lod2.glb",
     "lod2_sha256": "a9351f179997d2bc3f658a3814452b6707b9b167709b36f452423484f882b7aa",
@@ -2317,6 +2425,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "85d4a321-a06f-470b-b754-5aa2628a9fa3",
     "lod2_path": "models/kendaraans/motor_patroli_samapta_anim_1_lod2.glb",
     "lod2_sha256": "feac6487273717c0bc746ccf88e69d36396123758a72ca685c9999efb92e379f",
@@ -2347,6 +2456,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "8fc63690-5bd9-4383-b15a-ba8808adeb91",
     "lod2_path": "models/kendaraans/motor_patwal_anim_1_lod2.glb",
     "lod2_sha256": "6d7da69f501b1c8081b093d0bef469be885e07f01057ab65184c1a7ec79bc400",
@@ -2377,6 +2487,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "c473d92d-454e-46f3-86cf-39436bdb7161",
     "lod2_path": "models/kendaraans/motor_patwal_2_lod2.glb",
     "lod2_sha256": "6a4811de5c832796bd5cada42a71d206e5e381cf51f93ac0243bfc369732c64e",
@@ -2407,6 +2518,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "43bafa1e-1103-44cb-a993-06bbdfe864bd",
     "lod2_path": "models/kendaraans/polisi_atv_anim_1_lod2.glb",
     "lod2_sha256": "ffd1d45eb0c3c3f02fb09beb186d6f1ebdb3772c1f8f4fff385f03d60328fce3",
@@ -2437,6 +2549,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "b77942af-4c55-418d-b7c7-ba6c5d0e6ead",
     "lod2_path": "models/kendaraans/polisi_sepeda_anim_1_lod2.glb",
     "lod2_sha256": "633dd34900869fba5ccb4bd99805fd645f1d8c08fb612d4c6d6b5c0b5e329216",
@@ -2467,6 +2580,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "fb35d3a6-712a-4402-a09f-7d786bf00b8f",
     "lod2_path": "models/kendaraans/polisi_tni_anim_1_lod2.glb",
     "lod2_sha256": "710005f5c9a13cc6ebffd62bf530ec90ac06acc2e428d7c92db9082193bb772e",
@@ -2497,6 +2611,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "65fcafb5-0e09-4995-92ea-9f660205c50b",
     "lod2_path": "models/kendaraans/polwan_atv_lod2.glb",
     "lod2_sha256": "56efed215c654dc19bfd0f7b2d90c542ab1ef5bde2b0880759ba0fcc58de0dcf",
@@ -2527,6 +2642,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "c62188ad-fad4-42ad-862c-782c067ff8f8",
     "lod2_path": "models/kendaraans/public_address_brimob_anim_1_lod2.glb",
     "lod2_sha256": "a34b151cf83221faefe59aae1d4771a3c96ee4cc15867015da6cb0d52fd6dce2",
@@ -2557,6 +2673,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "70a63031-d042-4ce1-922b-e27d8c45bb14",
     "lod2_path": "models/kendaraans/public_address_samapta_anim_1_lod2.glb",
     "lod2_sha256": "8d7d65e686a226f07d97529a5055bdd49769db40951e3a963da436c98f172236",
@@ -2587,6 +2704,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "3a0b057c-8859-44fa-87a2-a721e3c13887",
     "lod2_path": "models/kendaraans/rantis_brimob_anim_1_lod2.glb",
     "lod2_sha256": "1c8102e1dbdcbd9a31dd4ac4fc7da9cbe4bdd608a39af3309a3c056267a98aeb",
@@ -2617,6 +2735,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "e795156a-31d6-4f4e-85e7-da86681f3615",
     "lod2_path": "models/kendaraans/rantis_drone_lod2.glb",
     "lod2_sha256": "64b0868012184b79e4e03e59240161a8676b5648dcf910046733cbe89b2e987b",
@@ -2647,6 +2766,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "2c2067a1-9cce-4e93-af3f-5bfc9882279b",
     "lod2_path": "models/kendaraans/samapta_den_45_anim_1_lod2.glb",
     "lod2_sha256": "57fdb2bd1ac3a0aa061c6697e673025195083ee0a6fe727009305f809d71b405",
@@ -2677,6 +2797,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "605d246b-f891-4807-a8a6-29d7446f05b0",
     "lod2_path": "models/peoples/bule_cewek_1_idle_lod2.glb",
     "lod2_sha256": "95e24e9223b73bed05680e5c517fbe7b04181c17264c41c91f707ba0167ef306",
@@ -2707,6 +2828,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "bccf41c3-033b-46db-b8ab-12b943b5ea3d",
     "lod2_path": "models/peoples/bule_cewek_2_idle_lod2.glb",
     "lod2_sha256": "c98af487b44c5a7ce990fa256d95fd84b7fe380a3c293b6708da4326688ad652",
@@ -2737,6 +2859,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "65ae4a4f-dbeb-4f61-9548-e76b12236630",
     "lod2_path": "models/peoples/bule_cowok_1_idle_lod2.glb",
     "lod2_sha256": "0dbc3321cfca6f6e38e7c7eb4a1e2945001c9a90fcc563015e810c6aa319e5bb",
@@ -2767,6 +2890,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "ac8cd858-6341-4871-a0fa-7e7c13751657",
     "lod2_path": "models/peoples/bule_cowok_2_idle_lod2.glb",
     "lod2_sha256": "c862210cbf218af43a8a42757ceab40845f4f36f0f04df3cc7fd01c2a9051052",
@@ -2797,6 +2921,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "9bd422bb-fd89-4732-993c-d7b1aeebc6c4",
     "lod2_path": "models/peoples/10_3_idle_lod2.glb",
     "lod2_sha256": "8c336eb0809cbe76e36df66684ca4b658e6debb9efda1cabe8f23c0309af22d1",
@@ -2827,6 +2952,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "cfdc6394-6d0e-490f-b2c8-9b93698cc0f9",
     "lod2_path": "models/peoples/10_4_idle_lod2.glb",
     "lod2_sha256": "d5fdec3e55092bd7a4b4972b993f12ce09c3be4ada70b32670c474cbc92a001e",
@@ -2857,6 +2983,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "b08ca106-8de5-42d0-b543-6ebd0696d556",
     "lod2_path": "models/peoples/5_1_idle_lod2.glb",
     "lod2_sha256": "92aa3e7cbcb98c9da86ef9b1db40868a7bfc2f425adbeb5763c31217c7399c50",
@@ -2887,6 +3014,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "64dacc6e-5d0f-4b80-b5b8-d2d289e35d65",
     "lod2_path": "models/peoples/5_2_idle_lod2.glb",
     "lod2_sha256": "125280748e506e00cc7e7625b45e5dea547ddbe4d5123a28a71a4ab5959894db",
@@ -2917,6 +3045,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "53b9b629-ae82-42bb-8181-ce443839e766",
     "lod2_path": "models/peoples/half_2_idle_lod2.glb",
     "lod2_sha256": "3b9cd5f9501ac37ec7560aeb72743d714c546c96af63de2eadc7b8ddc7d01e4d",
@@ -2947,6 +3076,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "f4e998b0-48fe-4d93-b60a-0b4ecee626a7",
     "lod2_path": "models/peoples/half_3_idle_lod2.glb",
     "lod2_sha256": "8c9df7095190e9eb408dc751ae90c0cfb56c5f31aa68d8863c253af996fa71c7",
@@ -2977,6 +3107,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "d4a34056-735c-47ff-95ea-00897df191d6",
     "lod2_path": "models/peoples/10_1_idle_lod2.glb",
     "lod2_sha256": "b32a22356bf6c4496aaff8d37c74fe8c2ff885095e28883a46a1150b3066ad03",
@@ -3007,6 +3138,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "0568f95c-d6a9-4d32-8afe-4dd67d978e68",
     "lod2_path": "models/peoples/10_2_idle_lod2.glb",
     "lod2_sha256": "1692f3d24b8ac70bb9870d2a56af7e1da981e4a7ed0016ca1b9a8d5ae11fa7c3",
@@ -3037,6 +3169,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "80d3f648-b3ad-460b-8bd3-b8149861ba7e",
     "lod2_path": "models/peoples/5_3_idle_lod2.glb",
     "lod2_sha256": "ebfbbc93cdb66bdf0376da59e7247f2747331edc52b85e39b96f43a330053905",
@@ -3067,6 +3200,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "1984b57b-7754-497b-bcac-b7c2195e9c33",
     "lod2_path": "models/peoples/5_4_idle_lod2.glb",
     "lod2_sha256": "41f0d8047e8595d4dd6296f392110dad7e36e2020d3e9dc4ebfb6014387f7b0a",
@@ -3097,6 +3231,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "0f6a3fde-223f-4c41-b8fb-05a9da003591",
     "lod2_path": "models/peoples/half_1_idle_lod2.glb",
     "lod2_sha256": "53a3fe5d35c499a93ca0050fc11319cb645dd75702c6e84f664f3f97ec9e41ce",
@@ -3127,6 +3262,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "3f11d738-0753-41fa-8980-b6333fef4356",
     "lod2_path": "models/peoples/half_4_idle_lod2.glb",
     "lod2_sha256": "119a489661361cc2b9233cfe143b9762f52ef09be7a2be0a2e8a4488111e9ef7",
@@ -3157,6 +3293,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "978e34a3-8c41-40c5-a186-a5ae3130f4d7",
     "lod2_path": "models/peoples/marsal_ce_idle_lod2.glb",
     "lod2_sha256": "98c411b757453bbc8e172dee4c5453ad3bfe18bfe8c0594d7897f669633e298f",
@@ -3187,6 +3324,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "8572e0d6-2d25-4b68-b4da-f2310a499197",
     "lod2_path": "models/peoples/marsal_co_idle_lod2.glb",
     "lod2_sha256": "ff734ae039ea4c7e2506303239682a4b0b8a586f9de45ef11875f19ac3d11e58",
@@ -3216,6 +3354,29 @@
       0.0,
       0.0,
       90.0
+    ],
+    "extra_animations": [
+      {
+        "clip_names": [
+          "Idle|Lempar"
+        ],
+        "file": {
+          "download_url": "/api/v1/assets/models/file/models/peoples/masyarakat_act_lempar.glb",
+          "rel_path": "models/peoples/masyarakat_act_lempar.glb",
+          "sha256": "55eb18b2ece02964434ef6e93b2c93909be2f028d582e00b2d16f48cd2689cc7",
+          "size_bytes": 896664,
+          "tris": 7523
+        },
+        "lod2_file": {
+          "download_url": "/api/v1/assets/models/file/models/peoples/masyarakat_act_lempar_lod2.glb",
+          "rel_path": "models/peoples/masyarakat_act_lempar_lod2.glb",
+          "sha256": "57b1e6d2b32336fa4590e5be9ea51012b74606e79b78a3b6adf428150f55d0c1",
+          "size_bytes": 330848,
+          "tris": 2339
+        },
+        "name": "Lempar",
+        "slug": "lempar"
+      }
     ],
     "id": "199ec2c7-d11a-4972-aaf3-5c2e8d274273",
     "lod2_path": "models/peoples/masyarakat_idle_lod2.glb",
@@ -3247,6 +3408,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "6c808a25-077b-4f85-87ea-320535c85f0f",
     "lod2_path": "models/peoples/masyarakat_1_idle_lod2.glb",
     "lod2_sha256": "0898b5b8cb92313f930355aae5466bae3204e6ded24497f34deb01ae9e75a679",
@@ -3277,6 +3439,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "1d35c02e-1960-4a16-9063-4482a6349ef0",
     "lod2_path": "models/peoples/masyarakat_2_idle_lod2.glb",
     "lod2_sha256": "4cfa9c18edd676791088fbe868d14b7afe81c3fbd485e9ce861c9f73902f867d",
@@ -3307,6 +3470,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "97b3182b-301e-4bd0-b70a-0e36b0413523",
     "lod2_path": "models/peoples/masyarakat_3_idle_lod2.glb",
     "lod2_sha256": "6f895c2e3c3687d39811f5a93dcb5194144db0dbf642dc28f438cfdd021512b1",
@@ -3337,6 +3501,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "a9baff88-31e0-40f3-9080-9d34a8ba5f8c",
     "lod2_path": "models/peoples/masyarakat_4_idle_lod2.glb",
     "lod2_sha256": "0ec019b2cb2f7c7209189afe07ce0c646a6f548c32325851753dfdbd44228f42",
@@ -3367,6 +3532,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "005702fc-808a-4500-9bbf-b1459baa1fe2",
     "lod2_path": "models/peoples/terkapar_idle_lod2.glb",
     "lod2_sha256": "f9f80d2f05ce7365c270ee965db51dc317fc23c0efe7a5e29c4f25a867d35722",
@@ -3397,6 +3563,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "bf90b2ef-e3ae-4f10-9bd7-f03dc9dbd3b2",
     "lod2_path": "models/peoples/pendeta_idle_lod2.glb",
     "lod2_sha256": "2284207efa57b40e78f602fd0ff0e56798fcc5452bb8c74c261b953203c2d627",
@@ -3427,6 +3594,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "46ec9506-338e-4981-bfb5-75bbf3a8ce7c",
     "lod2_path": "models/peoples/perusuh_idle_lod2.glb",
     "lod2_sha256": "61b79c7147a6b75b1973cf1cba0f96e2360d6150cc66d072cb6dd295d1a64308",
@@ -3457,6 +3625,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "08d5b835-2986-4d6e-a6a1-244bc236cf90",
     "lod2_path": "models/peoples/pingsan_idle_lod2.glb",
     "lod2_sha256": "170a03a50f4881234066509148a547fcefbd6016af13e9df350c5406e0c26e93",
@@ -3487,6 +3656,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "544f5978-4349-4883-948f-fc4816e31f8d",
     "lod2_path": "models/peoples/provokator_idle_lod2.glb",
     "lod2_sha256": "1de94f699e9beb7290f1def547092845e2a0d27d2ef26782014aa2fa84b4d9e5",
@@ -3517,6 +3687,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "95baf74a-7fea-4eb7-a8f4-c5704ebfb935",
     "lod2_path": "models/peoples/teroris_idle_lod2.glb",
     "lod2_sha256": "d9219ec75124b51859379e88767f8441492e04d2f43983f393094e7c4ff1ae36",
@@ -3547,6 +3718,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "15aba88b-2672-4815-816c-a79619efc537",
     "lod2_path": "models/peoples/teroris_tanpa_tas_idle_lod2.glb",
     "lod2_sha256": "b1e18d5e1503f990828a7e1e0c272d4f42c286d8417d9708b689e2f1361b3371",
@@ -3577,6 +3749,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "df211373-41c1-4200-9dd2-44b4760f8e54",
     "lod2_path": "models/peoples/wanita_idle_lod2.glb",
     "lod2_sha256": "0349884a9156789cc104062616371f39fed6297a2bbf9f5e91016f4dc7f89670",
@@ -3606,6 +3779,29 @@
       0.0,
       0.0,
       90.0
+    ],
+    "extra_animations": [
+      {
+        "clip_names": [
+          "Idle|Pingsan"
+        ],
+        "file": {
+          "download_url": "/api/v1/assets/models/file/models/peoples/wanita_lain_act_pingsan.glb",
+          "rel_path": "models/peoples/wanita_lain_act_pingsan.glb",
+          "sha256": "082fce7bb8c0e71f9fd7e19f80c7f7fe09e131f3b737dd1c456ef2705243f329",
+          "size_bytes": 869824,
+          "tris": 8857
+        },
+        "lod2_file": {
+          "download_url": "/api/v1/assets/models/file/models/peoples/wanita_lain_act_pingsan_lod2.glb",
+          "rel_path": "models/peoples/wanita_lain_act_pingsan_lod2.glb",
+          "sha256": "24a1716aa13482b0ce5c66c5733c3592eaecbc7de7ec762bfdf0b390fcd987b4",
+          "size_bytes": 321628,
+          "tris": 2479
+        },
+        "name": "Pingsan",
+        "slug": "pingsan"
+      }
     ],
     "id": "6be1b8b1-56d6-47dc-888b-a812c3116bce",
     "lod2_path": "models/peoples/wanita_lain_idle_lod2.glb",
@@ -3637,6 +3833,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "4ec188b2-fd3b-43aa-9c6c-4a4794bab408",
     "lod2_path": "models/stackholders/avsec_idle_lod2.glb",
     "lod2_sha256": "1d614bfcdf840b9c3f174c0daa6a9a0f0d5489af60eb0753bc8af0a5cf31e34f",
@@ -3667,6 +3864,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "6ddd6c91-092b-4e8c-bf1d-454c6fa4ea01",
     "lod2_path": "models/stackholders/cewek_baju_bali_idle_lod2.glb",
     "lod2_sha256": "fe236bfc781c6e996392650d4bd6b8e388dd273015e2d1347fd2c10a377f5ee7",
@@ -3697,6 +3895,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "f0a0e081-8222-458f-89e1-66419872caf2",
     "lod2_path": "models/stackholders/cewek_baju_batik_idle_lod2.glb",
     "lod2_sha256": "a0821394f73b95385c923b85278312f24f51a5a1324b6c1ee115011adb76db23",
@@ -3727,6 +3926,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "c47e5c4a-afbc-4747-b895-e407008a7f5a",
     "lod2_path": "models/stackholders/cewek_batik_lain_idle_lod2.glb",
     "lod2_sha256": "920fd27b4a281fa9f33b97f19151853f051ab717a7c2bb643d6bdfc4f9ac22ca",
@@ -3757,6 +3957,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "479b6477-e4c9-4ab4-9fa7-c1141728fce8",
     "lod2_path": "models/stackholders/cowok_baju_bali_idle_lod2.glb",
     "lod2_sha256": "afc5a17afb9089f96a4693ef1b415ced5869732f8f59408c205f10756b7de7f2",
@@ -3787,6 +3988,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "6bdf1cf3-afef-40f2-be42-a51ed563a0b5",
     "lod2_path": "models/stackholders/cowok_baju_batik_idle_lod2.glb",
     "lod2_sha256": "db7058bd1ebe96f8bf7d1c980252be4c016149d0e3a0b87a56fb86c5fa3962ff",
@@ -3817,6 +4019,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "1c63bbda-dc7f-4fe5-b157-d096efafb05f",
     "lod2_path": "models/stackholders/damkar_idle_lod2.glb",
     "lod2_sha256": "eb235054d156c43464f8ad64a2358d0550aa0ce1c83d267d5486ff680066d6f9",
@@ -3847,6 +4050,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "75b238d3-8ca4-4ae7-9361-deb9ad41f862",
     "lod2_path": "models/stackholders/dishub_idle_lod2.glb",
     "lod2_sha256": "9116c0308b18482ed1dd6c6e86031bda998a17a6186f247f01617ce3d415553e",
@@ -3877,6 +4081,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "06af8b87-76c8-46e0-a6a6-8a278ff11a42",
     "lod2_path": "models/stackholders/gojek_tanpa_motor_idle_lod2.glb",
     "lod2_sha256": "3120c586b456b71b7d7a9f0e1ca54224faaf3e7a404616bfdccb9bd56b19e3d3",
@@ -3907,6 +4112,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "105996cb-a01f-462d-8421-118fbfd2bfc1",
     "lod2_path": "models/stackholders/linmas_idle_lod2.glb",
     "lod2_sha256": "7008e068abbf928401ca39299bf0a43a50c4b92a51c3c1780a2e7cab8a64717c",
@@ -3937,6 +4143,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "140fb4af-fcb2-43e7-8431-cd594c9c5bc0",
     "lod2_path": "models/stackholders/parade_afsel_idle_lod2.glb",
     "lod2_sha256": "d01bab4d571a236345ed1fba720c84d28fe4f3be622b090cae96c5d07c720b2b",
@@ -3967,6 +4174,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "fd0b8aa6-ed02-4a13-8625-f51f50a630ad",
     "lod2_path": "models/stackholders/parade_aus_idle_lod2.glb",
     "lod2_sha256": "dac52bcf51d9fca33c20f573678e36bda8c116475198cc86bf583070ffb99c20",
@@ -3997,6 +4205,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "5ad058a9-8137-4797-bccd-9db7d0d8aa01",
     "lod2_path": "models/stackholders/parade_china_idle_lod2.glb",
     "lod2_sha256": "5c15997c70a24498db7e79c14e98e04d3a132bd8a9d73ebd201b7f0264a7f9f1",
@@ -4027,6 +4236,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "812f4171-cc4b-438c-a147-de6970e0d6c4",
     "lod2_path": "models/stackholders/parade_india_idle_lod2.glb",
     "lod2_sha256": "694cce464cbba2dd3de81c3edc9c92fbd4ac687cb30fd98db8ae2b92af147984",
@@ -4057,6 +4267,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "13719b39-f393-48d9-bb24-b7a665a1c127",
     "lod2_path": "models/stackholders/parade_ina_idle_lod2.glb",
     "lod2_sha256": "88005196b193a9a20ff6a2b3644f69daf5012d39833a17fbd04dc7d8fb0b3212",
@@ -4087,6 +4298,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "c700cd61-9ce5-464f-94a0-a73b9f9d77c8",
     "lod2_path": "models/stackholders/parade_spanduk_idle_lod2.glb",
     "lod2_sha256": "96044f3b38714de8b1c391a788416a6837740d0670ae3bb25f10574dd2cb0cf9",
@@ -4117,6 +4329,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "c316c080-3da2-42d3-8aab-d1ad53f52c2a",
     "lod2_path": "models/stackholders/parade_uae_idle_lod2.glb",
     "lod2_sha256": "3e36edf1fc17e46e550478630efc7d4e9af445b31917d4ea57b703694cee0a5a",
@@ -4147,6 +4360,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "f994c56c-3359-456d-9d66-17eb19ea305d",
     "lod2_path": "models/stackholders/parade_uk_idle_lod2.glb",
     "lod2_sha256": "1d6a582500e6085437431ba609b8ba59f7b0753d6e5edb8c2a87a4107e2a5fa7",
@@ -4177,6 +4391,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "e5a5d2a8-f09f-48c3-a5a5-181cd9a3010d",
     "lod2_path": "models/stackholders/parade_usa_idle_lod2.glb",
     "lod2_sha256": "7279885ecd7fe9c625ab8dd4e234f53c6a0da13ca5b269e331e631b702b6c6e2",
@@ -4207,6 +4422,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "8ba6357b-0407-4871-86d5-9c6a6cb82e93",
     "lod2_path": "models/stackholders/pecalang_idle_lod2.glb",
     "lod2_sha256": "d28402e5d3ad641e24282a0c2fde7f1703962b87068bf0d7e003a97da8a0e0fb",
@@ -4237,6 +4453,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "377cb401-a6bc-4e77-8853-354bf2df1560",
     "lod2_path": "models/stackholders/penari_bali_idle_lod2.glb",
     "lod2_sha256": "d02b148b4ca97510429cb0de444cde3fb4395b1b614b3e354f54ddc569954512",
@@ -4267,6 +4484,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "85b22bb9-034f-4658-9001-9d651f1a0909",
     "lod2_path": "models/stackholders/penari_beleganjur_idle_lod2.glb",
     "lod2_sha256": "530f425dab8290a7edb1f4c83f320b248fa26fa457269018d28f67cb96e6000f",
@@ -4297,6 +4515,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "547c888b-a925-4b9e-bbaa-5032d8feaaae",
     "lod2_path": "models/stackholders/penari_kecak_idle_lod2.glb",
     "lod2_sha256": "e8fcd16e4050f1f7c9c339677fa629fa880064472e0214368d76e8f8360ce744",
@@ -4327,6 +4546,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "ab97c99c-f389-43ae-95d3-22b20488a9e8",
     "lod2_path": "models/stackholders/polpp_idle_lod2.glb",
     "lod2_sha256": "60c666747f6f105bed9ed37440d4e9e4b0eadd536fef25e6774f08520d7ab464",
@@ -4357,6 +4577,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "31793f61-5354-4d1f-8fca-a5e1d49b543a",
     "lod2_path": "models/stackholders/polwan_afsel_idle_lod2.glb",
     "lod2_sha256": "84ce72a5edcd8ff9e389bc0446d8f878d7b37e60f9114253df77df83fd3c99c5",
@@ -4387,6 +4608,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "85dd2742-7564-4d49-be20-5e7e0cebe6b6",
     "lod2_path": "models/stackholders/polwan_arab_idle_lod2.glb",
     "lod2_sha256": "03143ca15906ae9ef45a81d05256942a172c8f266c4c8c7362f6e9904e0f2e44",
@@ -4417,6 +4639,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "68d298bd-1f8b-4df7-96d5-41f5097accfb",
     "lod2_path": "models/stackholders/polwan_aus_idle_lod2.glb",
     "lod2_sha256": "bc1ddf0a2e0e36f5c7f617ca3c2dfa3335f18f70e07a615d39ee333462259147",
@@ -4447,6 +4670,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "639d7e01-4890-4d77-b026-226e8ba4e45b",
     "lod2_path": "models/stackholders/polwan_china_idle_lod2.glb",
     "lod2_sha256": "31dcfdad778d75cd7a69a30152dd6aa98006d38746f493e50f5f41e101e922b1",
@@ -4477,6 +4701,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "7b05bbff-d38a-44f0-8bd9-62acf9ba1e71",
     "lod2_path": "models/stackholders/polwan_india_idle_lod2.glb",
     "lod2_sha256": "355035105396c0d7fb0cfb7b6260e70c52956e47511e89d6996f8f9c7abdb7d1",
@@ -4507,6 +4732,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "90e91322-273a-4d7f-9a6c-bdd219a704ea",
     "lod2_path": "models/stackholders/polwan_italia_idle_lod2.glb",
     "lod2_sha256": "e610603d33a09bb37c493c820771a2ecdc6f190276ffa14c4248a49fb151f738",
@@ -4537,6 +4763,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "9db7f180-8f40-4f62-a0a0-1476ba8c648b",
     "lod2_path": "models/stackholders/polwan_jepang_idle_lod2.glb",
     "lod2_sha256": "2d7a746d59100daf497d7e5cd4da0675114599989f4fa87a06bef45e318c03e5",
@@ -4567,6 +4794,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "0b137026-1c60-415d-99c9-50686c399415",
     "lod2_path": "models/stackholders/polwan_jerman_idle_lod2.glb",
     "lod2_sha256": "c0a8de611f83f93f0408cd17b7bffc12bb24a20cde727a428684ab895e79ab4d",
@@ -4597,6 +4825,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "cc14b40c-3601-4983-9824-1d38221965cd",
     "lod2_path": "models/stackholders/polwan_kanada_idle_lod2.glb",
     "lod2_sha256": "0b214a2f91b140ab465193c4f2fd7c7a2b2360a42a48e7d8570d2b20018eadb1",
@@ -4627,6 +4856,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "61e4b9b1-9083-4765-a0e4-1cddaadb273f",
     "lod2_path": "models/stackholders/polwan_latin_idle_lod2.glb",
     "lod2_sha256": "78a5bccc5dce6f0238c4c9cc4bc3d67632dadf09412ec556f62f3e38e73f6f38",
@@ -4657,6 +4887,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "1b20f532-3fc5-47fb-ad8c-2a9c710afbde",
     "lod2_path": "models/stackholders/polwan_rusia_idle_lod2.glb",
     "lod2_sha256": "7bf238d2bbcb0eda6ee142cdff36f21f45872c3b91d6f1c3e346a9eb2946adcc",
@@ -4687,6 +4918,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "ab09519f-e6ea-4e7a-a5c3-796ed389cb30",
     "lod2_path": "models/stackholders/polwan_singapura_idle_lod2.glb",
     "lod2_sha256": "109190bab647b80149324d8ff6106452e821bbbb1718e235e91de3feba13ad9b",
@@ -4717,6 +4949,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "b2fd0af7-623d-499e-86fb-51ff522b414b",
     "lod2_path": "models/stackholders/polwan_swiss_idle_lod2.glb",
     "lod2_sha256": "2f574815c7048dddc5b5a3fce433f0f51c3ff1ad5795815e5af2e4098a0a49b1",
@@ -4747,6 +4980,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "7ed1c497-b230-4e79-867d-806114900706",
     "lod2_path": "models/stackholders/polwan_uae_idle_lod2.glb",
     "lod2_sha256": "efb6b68a75d818594de82dff63b0992eba8a887c1aec09fae34a07467039cc90",
@@ -4777,6 +5011,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "d0e09f81-69eb-4713-919b-c9326d18d1e6",
     "lod2_path": "models/stackholders/polwan_uk_idle_lod2.glb",
     "lod2_sha256": "08a708962cf6f97d27c56f22755770fadfc0967650dff19d1cdc3a869747eca5",
@@ -4807,6 +5042,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "0d931ba9-e3d4-4d0a-9fbb-b9e48546e08a",
     "lod2_path": "models/stackholders/polwan_usa_idle_lod2.glb",
     "lod2_sha256": "707512e64f2220aa08bcdde49f193b515a1a305f6139236090823b2dfc68a52b",
@@ -4836,6 +5072,50 @@
       2.0,
       0.0,
       90.0
+    ],
+    "extra_animations": [
+      {
+        "clip_names": [
+          "mixamo.com"
+        ],
+        "file": {
+          "download_url": "/api/v1/assets/models/file/models/stackholders/sar_act_mengapung.glb",
+          "rel_path": "models/stackholders/sar_act_mengapung.glb",
+          "sha256": "757d0f0d92fd181688bb0396ae89d68a89d3a0dcffdeb2b5e271d5e65942f675",
+          "size_bytes": 944000,
+          "tris": 7928
+        },
+        "lod2_file": {
+          "download_url": "/api/v1/assets/models/file/models/stackholders/sar_act_mengapung_lod2.glb",
+          "rel_path": "models/stackholders/sar_act_mengapung_lod2.glb",
+          "sha256": "67d4c38273562633e57ad256d5b9938a796237265cbf2e24f51012ebfff5d95b",
+          "size_bytes": 321464,
+          "tris": 2642
+        },
+        "name": "Mengapung",
+        "slug": "mengapung"
+      },
+      {
+        "clip_names": [
+          "Swimming | Kepala ke depan"
+        ],
+        "file": {
+          "download_url": "/api/v1/assets/models/file/models/stackholders/sar_act_berenang.glb",
+          "rel_path": "models/stackholders/sar_act_berenang.glb",
+          "sha256": "97c6b61059e836fcbaefb0b27d712a8353a5f0565d959a2010dd860da7d47471",
+          "size_bytes": 944640,
+          "tris": 7928
+        },
+        "lod2_file": {
+          "download_url": "/api/v1/assets/models/file/models/stackholders/sar_act_berenang_lod2.glb",
+          "rel_path": "models/stackholders/sar_act_berenang_lod2.glb",
+          "sha256": "faa68d24d167c4714571171a22c2f18241f39648810f3873a7543b63bcb51e76",
+          "size_bytes": 320668,
+          "tris": 2640
+        },
+        "name": "Berenang",
+        "slug": "berenang"
+      }
     ],
     "id": "36376f1b-4aee-4e9b-804e-729b9da2d3b5",
     "lod2_path": "models/stackholders/sar_idle_lod2.glb",
@@ -4867,6 +5147,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "a0f08e27-f607-47b5-96b1-2b78fbd43d55",
     "lod2_path": "models/stackholders/satpam_idle_lod2.glb",
     "lod2_sha256": "d7d2f79fd68186b7881082d0780bb182b3d2990090ff29f68fb079fc7817402f",
@@ -4897,6 +5178,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "416f89fe-8032-4731-a7f1-d67ff83c3def",
     "lod2_path": "models/stackholders/tni_idle_lod2.glb",
     "lod2_sha256": "49766b051577ae1c93fb3adb31d989b75a2183c2badd1e05bf74bca056418e54",
@@ -4927,6 +5209,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "4ca769f4-68b0-4093-9a1d-fc5e51af13d2",
     "lod2_path": "models/stackholders/tni_al_idle_lod2.glb",
     "lod2_sha256": "f68e71ac69f579bfcaec5df0e816c72127fe53c0edea200a2fc28087cfe1955c",
@@ -4957,6 +5240,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "e37d0da1-8558-4af2-be8e-b16b85797330",
     "lod2_path": "models/stackholders/tni_au_idle_lod2.glb",
     "lod2_sha256": "159e77b2adbde4cfe0ec09bd1611cbd4e4249f0e4d66c70be6931d99352c84cd",
@@ -4987,6 +5271,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "287beb08-d14b-4c01-8470-27538c642478",
     "lod2_path": "models/tools/ban_terbakar_1_lod2.glb",
     "lod2_sha256": "d579c39a7234c947508928c8be387a56230182cb5e12c04ccb524b68af21511c",
@@ -5017,6 +5302,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "22dd4a14-1590-4fd2-b8de-a38b3cb5acf2",
     "lod2_path": "models/tools/barricade_rowing_lod2.glb",
     "lod2_sha256": "be34f3e419b9ca8ba4aee2f0f8b4142fd546ad46b0fcdbc64154d704fc2db0ba",
@@ -5047,6 +5333,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "5c0c8739-cf6e-4ed5-8e74-8db8a4b4c640",
     "lod2_path": "models/tools/barrier_1_lod2.glb",
     "lod2_sha256": "6ead1d5a2fbfaadf4517b4616d9d941432d0865b51ba825b18176ed63ea1ba06",
@@ -5077,6 +5364,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "238a0744-c199-4622-99e3-e9778e67d87a",
     "lod2_path": "models/tools/cafe_mangrove_lod2.glb",
     "lod2_sha256": "f0cb38f33a0e46ee556992135897a818443b61aab12da5119105c7a115ae7a67",
@@ -5107,6 +5395,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "c0edbc16-129d-4a42-9687-14a5f634ab0a",
     "lod2_path": "models/tools/cone_1_lod2.glb",
     "lod2_sha256": "0a336e426c7db6ef4ce28dad0c86d33034ddaf5c65cfe2e830daf79c217484da",
@@ -5137,6 +5426,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "10c87eea-2ac1-449a-a815-9d64e69da58d",
     "lod2_path": "models/tools/escalator_lod2.glb",
     "lod2_sha256": "3c4f74f7991646228077636048e0efca5885105244ce8b42aca9858b1a4410a4",
@@ -5167,6 +5457,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "90ff6ecc-7747-4eb5-9f77-b1355e8222e6",
     "lod2_path": "models/tools/excavator_lod2.glb",
     "lod2_sha256": "117f6dc1bca4d714b44600cda0d98ee397d5f97f5aad6c1f31b5f1bd2b79e7ea",
@@ -5197,6 +5488,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "79d2d2a7-0b01-49da-a3f8-c020feff61ea",
     "lod2_path": "models/tools/gate_finish_lod2.glb",
     "lod2_sha256": "49249d09af822a5ab92fd059fb47ec733df379c5dabd0e33879085e09459226a",
@@ -5227,6 +5519,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "d33da2f8-f9ef-488e-90a3-d65ef75a4a77",
     "lod2_path": "models/tools/gate_opening_lod2.glb",
     "lod2_sha256": "8fd92cb57045d849c8a924ffd643d1ef0f95d421e8e22b7bb995dc10776d100b",
@@ -5257,6 +5550,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "76fd97d8-3a3f-4f1f-860b-7f725aec775a",
     "lod2_path": "models/tools/gate_parade_lod2.glb",
     "lod2_sha256": "70edc0daf3acf91cf7fd5659e859dd2d56fd0e6fa6d723e47efb2e5db8592504",
@@ -5287,6 +5581,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "f1348c96-df6a-407c-a881-e1189d8e4c12",
     "lod2_path": "models/tools/gate_start_lod2.glb",
     "lod2_sha256": "2bbf488a23c733dd550b5e9e9d7d66b7f22fc1af073a0b7b5e09ab9323dee661",
@@ -5317,6 +5612,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "73a2c6cb-300b-43ba-b290-0686b287f847",
     "lod2_path": "models/tools/gerbang_bhagawan_lod2.glb",
     "lod2_sha256": "f48e2838363396e539ffc5bf088ca902ba0a5839f62ce38b806df9362db514af",
@@ -5347,6 +5643,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "a0752b5a-6082-40ae-9392-c3c488d2c396",
     "lod2_path": "models/tools/gerbang_depan_bicc_lod2.glb",
     "lod2_sha256": "3115b0aaf373ab195b78e9f5e58101cf7106558f97a440794b142adc50e4a213",
@@ -5377,6 +5674,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "034c9807-0ae7-48f0-a5b3-9a1fdd921b7e",
     "lod2_path": "models/tools/gerbang_rumah_lod2.glb",
     "lod2_sha256": "5f773a64cb3cf39f443482314d94757951e0c1a3d7639e4febc5535d52a6f298",
@@ -5407,6 +5705,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "d8c571ae-809c-4c2c-be00-9743169c683b",
     "lod2_path": "models/tools/gerbang_rumah_1_lod2.glb",
     "lod2_sha256": "4a5bb8111d3ddcd5dd2118e0068efae7996d222304e7e0c1223b7681617428e7",
@@ -5437,6 +5736,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "c40541a6-2c5a-4155-aa76-35f1907fe554",
     "lod2_path": "models/tools/helicopter_lod2.glb",
     "lod2_sha256": "6d86ef86bfaf205503d0bc62f489072ca8c92a44446e720f0ff28cbfb93e7864",
@@ -5467,6 +5767,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "331b4531-4da4-48cc-90a3-6e346c1f18d7",
     "lod2_path": "models/tools/iawp_booth_lod2.glb",
     "lod2_sha256": "c270923d39ff7a89e1840e3ca57c77d2b89e4a461620b06ee27010fd77ed82ef",
@@ -5497,6 +5798,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "1c30e1b3-c41d-437d-9b5e-dc996de139a5",
     "lod2_path": "models/tools/jembatan_bambu_l_lod2.glb",
     "lod2_sha256": "3c67f25418cd1e444209047f90b0c850339f25fff1153cd373c1ddfa52fbc8fe",
@@ -5527,6 +5829,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "761b0765-da16-4f53-abc3-e687f8b35282",
     "lod2_path": "models/tools/jembatan_bambu_panjang_lod2.glb",
     "lod2_sha256": "d96cf1a2f7c507d5a4b7e383639c636d6ea51c9ae426c25064f8fa2765424ba4",
@@ -5557,6 +5860,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "dab0728f-a938-4170-8f7f-23f75503bb86",
     "lod2_path": "models/tools/kawat_berduri_1_lod2.glb",
     "lod2_sha256": "67df2a8f13a9a41affb031a2283cd828884211b23dc7c5cb3f81548af276e1ad",
@@ -5587,6 +5891,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "b4cab90f-78c1-4266-b9e7-63156aa054c4",
     "lod2_path": "models/tools/kotak_paket_lod2.glb",
     "lod2_sha256": "9b0c083508df4800496a5226edaa9d899cef8afae63a3a308f172033d2ef0519",
@@ -5617,6 +5922,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "0e343265-2935-41c2-816d-ae076861fdde",
     "lod2_path": "models/tools/kursi_hitam_lod2.glb",
     "lod2_sha256": "a37848eba2629e758c325aa94d1a79e67444a1bf2d478f5216c6b40b8dc37ec9",
@@ -5647,6 +5953,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "1dda1d76-a2e4-4a1e-a970-5099d7111344",
     "lod2_path": "models/tools/kursi_hotel_lod2.glb",
     "lod2_sha256": "38a327ac38066cba642fd4dc4e912a8024e27ec86e5c8faaf7bf31b0657c3fa8",
@@ -5677,6 +5984,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "7ecc5c41-c715-498e-99e5-a547bc386694",
     "lod2_path": "models/tools/kursi_putih_lod2.glb",
     "lod2_sha256": "1c96b5caab39411858a7246add473994b8eb5ea653f9f97ec6a7f749e611dbd7",
@@ -5707,6 +6015,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "9c550144-0db2-47d4-b158-f50327afd7e2",
     "lod2_path": "models/tools/kursi_taman_lod2.glb",
     "lod2_sha256": "ea30347dc58bbb4376dc31aaf44e6fd495c8dfc28192993591574e9eb6b617ec",
@@ -5737,6 +6046,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "635f9fdb-d4f8-4479-8d98-7a8d08a30c41",
     "lod2_path": "models/tools/lampu_merah_lod2.glb",
     "lod2_sha256": "b4933dc67e5459bfc1ddfadc36e5013771b4db56064930b9dabfe8eb3428039f",
@@ -5767,6 +6077,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "e3b9fba8-5dd4-487b-89cf-0dfbab8d76f0",
     "lod2_path": "models/tools/lift_lod2.glb",
     "lod2_sha256": "6338a0930a00c7ee0654a61e58d6b5db4ca30fa62f7b9e61d8834896cbfaeecb",
@@ -5797,6 +6108,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "34b884d4-3518-4df2-9704-888cd6b41884",
     "lod2_path": "models/tools/mangrove_lod2.glb",
     "lod2_sha256": "d1b3c2c3108b720b804bc70c6de42cbb8b2dd204091107f582703e0b885e7f96",
@@ -5827,6 +6139,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "4a8ab929-f2e6-429e-9089-7af9851612f2",
     "lod2_path": "models/tools/mangrove_2_lod2.glb",
     "lod2_sha256": "92d15ef101e7e9ee68a9deb6fa2df93b9624d07a29ec2d96d5304f42eb5ac5ee",
@@ -5857,6 +6170,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "5bb1dc2f-a317-4e26-b0c7-3d2a98576cf1",
     "lod2_path": "models/tools/meja_bundar_hitam_lod2.glb",
     "lod2_sha256": "c594d49d6dc0d72e5a27b60287ad6d63020e9819ab5b133c34dfd45c158170da",
@@ -5887,6 +6201,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "ae4bd717-3794-4241-996e-d3e032980ea9",
     "lod2_path": "models/tools/meja_bundar_putih_lod2.glb",
     "lod2_sha256": "3160c000c998c979c0d6b377c5f3ea12bc08a9e8db35de79808206f5134892fc",
@@ -5917,6 +6232,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "2ba93058-837a-4035-96d0-3c52d4d6e6a0",
     "lod2_path": "models/tools/meja_hotel_lod2.glb",
     "lod2_sha256": "4c110636b04161e61bdf49891d0a9b4d100b21d8ac26f05cb8bba5ea7dc62c3e",
@@ -5947,6 +6263,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "c953d34e-8ecb-4e60-b30c-cbc88eb596ca",
     "lod2_path": "models/tools/meja_kursi_hitam_lod2.glb",
     "lod2_sha256": "980d5d3358d09fc73ea077a0a890cfa36856f94fa9c7e6d814236d97a692b0c4",
@@ -5977,6 +6294,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "335e59fd-4af8-4bf3-9ad6-1fa03860094b",
     "lod2_path": "models/tools/meja_kursi_putih_lod2.glb",
     "lod2_sha256": "05aa868c48425803175bb77b83a9a5b66a1f4ed5995afbcae06e4f399dfb6436",
@@ -6007,6 +6325,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "e0615fa5-f3fb-4025-9889-cf284982f6b7",
     "lod2_path": "models/tools/meja_putih_lod2.glb",
     "lod2_sha256": "d60c4f69440643e5e53d02cbdb0b7b9cd6ade8adfb50ce8c74d26f5eb17007e7",
@@ -6037,6 +6356,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "434d4255-6c2b-485f-af33-70fc9226f961",
     "lod2_path": "models/tools/meja_resepsionis_lod2.glb",
     "lod2_sha256": "883c33003cdaff68509321002c54d135c7601bd39b3bf8e4aa8b2930ae19a4ac",
@@ -6067,6 +6387,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "a9f79b28-ad7b-4ed5-a4e5-c478a74c9639",
     "lod2_path": "models/tools/monumen_bajra_sandhi_lod2.glb",
     "lod2_sha256": "080170223eddbc9eec4be9d42a9cc4cb2eb094d54f2ae4eda737b4734b0012e5",
@@ -6097,6 +6418,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "395644de-64f3-43bf-b268-30aa8c049fb6",
     "lod2_path": "models/tools/monumen_depan_bhagawan_lod2.glb",
     "lod2_sha256": "f5737027254484be3d5066477538b0f08aeaad906d4f7a47430a5429c4d23c28",
@@ -6127,6 +6449,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "9dd45ad0-6cb9-45c8-8006-0ad3efd148d3",
     "lod2_path": "models/tools/pagar_bata_lod2.glb",
     "lod2_sha256": "aa67c8ddb7c4526ed781acfe27efe84489ed90f26711375647727567a98823b6",
@@ -6157,6 +6480,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "1e1642a7-8a01-4b2e-99e2-923fbc2c3803",
     "lod2_path": "models/tools/palm_lod2.glb",
     "lod2_sha256": "114475510bdf458814d7a696c77b26d1faef32ca45983a52724e2c67b4654275",
@@ -6187,6 +6511,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "9bd8f97e-52eb-478d-9cb5-88f8a73ad373",
     "lod2_path": "models/tools/panggung_lod2.glb",
     "lod2_sha256": "de204fe1b6580d3622fbabcf2cfe5834dabb7aede46b3cbe0249263a5a81ae4e",
@@ -6217,6 +6542,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "6246b989-9220-4e73-9c51-7ff5bbab5541",
     "lod2_path": "models/tools/panggung_bhagawan_lod2.glb",
     "lod2_sha256": "58b19446f24c04f51b56bbae7ddf9f0e05c5135141a1d5c8675b21060cc62a96",
@@ -6247,6 +6573,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "ee8c2761-7a48-4676-be4c-67502585f902",
     "lod2_path": "models/tools/paranet_lod2.glb",
     "lod2_sha256": "7b43232d42b3bbc0843bcd298d5fed59753cfa986206895d830ddac07a57abcb",
@@ -6277,6 +6604,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "5151f689-92bc-4ce4-8de2-2c10ed97c218",
     "lod2_path": "models/tools/patung_lod2.glb",
     "lod2_sha256": "4e1704a7d5e374c75af046b6f35ab4dfb1aece351fb8324cc435287a964bd57f",
@@ -6307,6 +6635,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "8994352f-dc8c-4a1f-86ca-845f4c094f8b",
     "lod2_path": "models/tools/patung_kanan_lod2.glb",
     "lod2_sha256": "830f8b058a63928541e90f26d0f6dac1e944343c66e01837ec35cfdcadbd66cc",
@@ -6337,6 +6666,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "3fd8dd5d-98f6-4014-930e-cf4e5faeebdc",
     "lod2_path": "models/tools/patung_kiri_lod2.glb",
     "lod2_sha256": "8cfa35087fe0965efab44864011243b063a0040c42a7acd648c768ea46924083",
@@ -6367,6 +6697,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "f7b44342-b5df-42a9-9936-b04797738840",
     "lod2_path": "models/tools/payung_kuning_lod2.glb",
     "lod2_sha256": "259c916cdff3a95c5a81c59c86a13e94e9084ae88f0470cde2d418ac9f18e18e",
@@ -6397,6 +6728,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "a7c02054-a293-4cd3-9000-ade4bb5d2fe6",
     "lod2_path": "models/tools/penjor_lod2.glb",
     "lod2_sha256": "0cb746f610859ad3762e697aa5167215d52923145e4885cf56e4ddb395582f8c",
@@ -6427,6 +6759,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "273dbb3d-3cb7-467d-9d1d-acf91d997edd",
     "lod2_path": "models/tools/perahu_nelayan_lod2.glb",
     "lod2_sha256": "396a01426751810d1e1d462b30045d572bc490f3843f43e9497d9d95044215cc",
@@ -6457,6 +6790,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "1a844b19-1a5c-47e5-883e-0872d8f03410",
     "lod2_path": "models/tools/photo_booth_farewell_lod2.glb",
     "lod2_sha256": "088bad373f87033da7100a193cd2bf909f38bba75baf86e3fdae56a4fae523c1",
@@ -6487,6 +6821,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "cf9f6045-f4d7-4519-98ec-7c001fc373d8",
     "lod2_path": "models/tools/photo_booth_opening_lod2.glb",
     "lod2_sha256": "57f140510c591ea0b20d9cebf83b6651d6e2af88abc05289490039233b35f077",
@@ -6517,6 +6852,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "d72ccf47-236b-4dec-b797-2f23b2d33a43",
     "lod2_path": "models/tools/pilar_depan_westin_lod2.glb",
     "lod2_sha256": "aa5df6671915721bb3cc1241052ebe554ff2571d0bbe051ec69a32773a063291",
@@ -6547,6 +6883,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "3af931ab-4627-44a9-971d-9589a4639164",
     "lod2_path": "models/tools/pisang_palsu_lod2.glb",
     "lod2_sha256": "74418eddb175f8a049b7ad313f1936037c3bae046d137011307fcab036720381",
@@ -6577,6 +6914,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "9274a54f-babe-4f23-a963-767c12fba37f",
     "lod2_path": "models/tools/pohon_lod2.glb",
     "lod2_sha256": "20afec33d286de0658780b83fe4488e772817a82947421dec3cc783df6597b1d",
@@ -6607,6 +6945,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "fc106632-1637-4e38-8f9c-4f1cf1787958",
     "lod2_path": "models/tools/pohon_beringin_lod2.glb",
     "lod2_sha256": "a3a5c27cbd25b0a5344f6b68248a00a30e5dc7b951782a886972049c94275d65",
@@ -6637,6 +6976,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "6dcba166-da3c-45fc-84ad-cdd315d8ec8e",
     "lod2_path": "models/tools/police_line_lod2.glb",
     "lod2_sha256": "c37e228fbe191630a77dd0cb4cec1c40f43ea10f375a1623fab3fc06c2b33522",
@@ -6667,6 +7007,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "cde68bcf-e9aa-49de-8afd-d6a87234fa20",
     "lod2_path": "models/tools/portable_toilet_lod2.glb",
     "lod2_sha256": "8ddb852394c27005f3963a69d8f1d2acbb67f5ef310a4a23eda711b897ceb97d",
@@ -6697,6 +7038,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "2290969a-fa19-4f43-b813-69fe3f842cb6",
     "lod2_path": "models/tools/portal_security_lod2.glb",
     "lod2_sha256": "b76ff8fac177e0a57db9652e5f1323a1302c70334e0ccd030d6fb56019707295",
@@ -6727,6 +7069,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "14f53574-8f28-4208-bf4a-247c31c0c79e",
     "lod2_path": "models/tools/pos_security_lod2.glb",
     "lod2_sha256": "65d6a8f2f66a2566912833c11e0e833bbade942741fbe5c7e705e709dfadb979",
@@ -6757,6 +7100,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "009480fa-23fc-4d41-9698-d32219b4a953",
     "lod2_path": "models/tools/pot_besar_lod2.glb",
     "lod2_sha256": "5695c0c8f06022248bbcd51ad096b6ea1719aec52c5d5661074ddcc881983a48",
@@ -6787,6 +7131,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "0f44f88f-0f0b-4d8f-8ec0-7dc6728289ed",
     "lod2_path": "models/tools/pot_bonsai_lod2.glb",
     "lod2_sha256": "168f1c1179bdbaaf232e868fcf9d714c47b42c8778c61f0c2050f4a1e7552c0b",
@@ -6817,6 +7162,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "9ae5c7cb-dc80-4b5e-b1e4-419276fd0f19",
     "lod2_path": "models/tools/pot_bunga_lod2.glb",
     "lod2_sha256": "cd3144696586e04d27bbe92e2a0fb1f29415d7de1e7d693d6a66205207f27631",
@@ -6847,6 +7193,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "c8a97c69-672d-458a-91aa-c9e80e19c7b4",
     "lod2_path": "models/tools/pot_pohon_lod2.glb",
     "lod2_sha256": "aa257ccab284f59708006c01616d854ce8d06653b3ecc68643c2e00f8d537d52",
@@ -6877,6 +7224,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "3d9784ec-4e4b-40ab-91e9-d2d8a4f560de",
     "lod2_path": "models/tools/pura_dengan_kolam_lod2.glb",
     "lod2_sha256": "b3c2401bf580c25a1b65961b61a90a93801b7a388e805023a75b0a76db612e5d",
@@ -6907,6 +7255,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "d54806f7-ea6e-4bbe-b677-16a7e2022f59",
     "lod2_path": "models/tools/pura_westin_lod2.glb",
     "lod2_sha256": "6d92ebc7dd1e8d97eddf0e38a4253236d802d4c9624123341c9aa06585313948",
@@ -6937,6 +7286,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "97c5bc28-278d-4c19-a37d-f853f7161a7a",
     "lod2_path": "models/tools/putar_kanan_lod2.glb",
     "lod2_sha256": "223b67e2ef50916bdac6657b9205bfc748e827645828e06078b955ecc0218a7d",
@@ -6967,6 +7317,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "36fdc274-4a26-425a-8bb2-22312c82f54f",
     "lod2_path": "models/tools/putar_kiri_lod2.glb",
     "lod2_sha256": "043faaed4da98d53e7d4424debb069baa7bfa583f4e22aa97e9d969a9c1c06bb",
@@ -6997,6 +7348,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "a383ea8f-7650-4c9f-8a64-f0cc987dc658",
     "lod2_path": "models/tools/rambu_berputar_lod2.glb",
     "lod2_sha256": "883569b3fd18b01ecc999eaec940aef7e135d03a229133da0d3b2d142307fd44",
@@ -7027,6 +7379,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "f42fc1c3-1ab4-4024-8488-8cabd29d1ec6",
     "lod2_path": "models/tools/rambu_bus_truck_lod2.glb",
     "lod2_sha256": "80627ac956c5b44a4baeda130521752d3539adda182dd2a0dfd938fc1b33e07e",
@@ -7057,6 +7410,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "c490185e-4e45-42ec-9a83-85e518815a37",
     "lod2_path": "models/tools/rambu_kanan_lod2.glb",
     "lod2_sha256": "85a1662c7b11f10fe10bcb311632b4b287418739b8151f6eb8ea54a0d536fca9",
@@ -7087,6 +7441,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "7d914137-e70a-4f7c-8da1-f373ede08d10",
     "lod2_path": "models/tools/rambu_kiri_lod2.glb",
     "lod2_sha256": "31f9e1caee9c0ce86cc8b9e8d07c54923e31ff242d1293687b881caeb201af29",
@@ -7117,6 +7472,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "593b3d49-839c-417f-8c4b-e92baae8949c",
     "lod2_path": "models/tools/rambu_lurus_lod2.glb",
     "lod2_sha256": "461f746dcf12e2c2c197f1168b771f30b0919556883fd7f1d1e6c93c20fd2c91",
@@ -7147,6 +7503,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "482b4b49-ae5d-4810-9ed0-d74a72c5dc5a",
     "lod2_path": "models/tools/rambu_mobil_lod2.glb",
     "lod2_sha256": "ed4674514204a95e32152e45649787bb0f02f5fc3bc7febed2b838beab4de9ad",
@@ -7177,6 +7534,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "184dcb0c-106a-45b7-91f5-f9c1bbdf7480",
     "lod2_path": "models/tools/rambu_motor_lod2.glb",
     "lod2_sha256": "e3a2d8c7b8253ab7531218246665bbdeeea6e3925cadf70ba3292cda15149491",
@@ -7207,6 +7565,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "cb58f18f-fbb1-41f0-b306-65b1975228df",
     "lod2_path": "models/tools/rumah_bhagawan_lod2.glb",
     "lod2_sha256": "894fcae69d17004a1b34804eeab7cb85f562c800c793b5b5b2c6788f7df16290",
@@ -7237,6 +7596,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "129bbb5b-a635-45bf-9562-96a20fa4c357",
     "lod2_path": "models/tools/rumah_terbuka_bhagawan_lod2.glb",
     "lod2_sha256": "e0d86e9b4c960815f4b589b3dab61cc40e63070100ba3685a4885fcd2a683e16",
@@ -7267,6 +7627,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "e51b93b4-16a2-4989-af93-1cd43d6d6729",
     "lod2_path": "models/tools/rumput_lod2.glb",
     "lod2_sha256": "8f641d758e46cc8d1c9f0e6dcfb3b6e48b44441e9e0febbd1a5497bf8442907a",
@@ -7297,6 +7658,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "d512aa0f-abd3-4387-b42f-ecf003d6ed0c",
     "lod2_path": "models/tools/secdoor_lod2.glb",
     "lod2_sha256": "570a4cad3661ab68c7c21324d38aca5c8e1f4a3fa7b22c503367bc1f318b08a9",
@@ -7327,6 +7689,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "20b7e94d-2fce-4e20-a749-dd71ec2bd204",
     "lod2_path": "models/tools/secdoor_tunggal_lod2.glb",
     "lod2_sha256": "af78591ee89a9acfee1cf90d9ee6ede46bade07ee54f3db5e94ae15a59119fb2",
@@ -7357,6 +7720,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "c58b778b-a059-4329-a47e-5687490e68e7",
     "lod2_path": "models/tools/sofa_hotel_lod2.glb",
     "lod2_sha256": "7f205e8bd3d0f98ef69611d5f09d571e3d6e050112ec5100f7a2178b464204d0",
@@ -7387,6 +7751,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "2c806263-e8e8-4da4-a339-9131e6c9b6d1",
     "lod2_path": "models/tools/taman_belakang_tangga_lod2.glb",
     "lod2_sha256": "7e5af013dbbf08501534e1aa69bb0c2a40183226e0425451f7bbad496026c19f",
@@ -7417,6 +7782,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "21c5d9ff-a80d-464e-911e-7ed22cc1b09b",
     "lod2_path": "models/tools/taman_depan_bicc_lod2.glb",
     "lod2_sha256": "f7cc5d45bad2f39ed0f09d46e7fd2e1812e31ffbbc52417de05969c3842b00ba",
@@ -7447,6 +7813,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "2b7b2aa2-7912-4a51-96f9-8613f9587d4b",
     "lod2_path": "models/tools/taman_depan_ballram_lod2.glb",
     "lod2_sha256": "9e02b15c1f68ede3315776921a791097f7ea18e2b5a6c94c772af62911a88158",
@@ -7477,6 +7844,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "df0e119e-df73-41d2-86d9-35b3f49e9f18",
     "lod2_path": "models/tools/taman_depan_westin_lod2.glb",
     "lod2_sha256": "a3aec63895a7eaad2ec2b83c37412485189420a36686c4b940c27195c3cfd99a",
@@ -7507,6 +7875,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "18e35d0b-7248-4ad0-b575-5532568e5c7a",
     "lod2_path": "models/tools/taman_lobby_lod2.glb",
     "lod2_sha256": "32e5008de2b0b9d15e905c5adc07f429831beeb393bf15931805a795ed80771a",
@@ -7537,6 +7906,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "720b8e53-2e2f-4091-9062-710458c44eac",
     "lod2_path": "models/tools/tangga_ballram_lod2.glb",
     "lod2_sha256": "a38e03829e7daea7e4ba6e1af7a4a2254b219fc1e583b070bc93f2adedbcc063",
@@ -7567,6 +7937,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "7a030ff1-da15-4abe-94ba-bc2ca57852c9",
     "lod2_path": "models/tools/tangga_westin_lod2.glb",
     "lod2_sha256": "003da189c819a22e2df399a39145eaa0a8014cd105cbb610f5593d64d318bfba",
@@ -7597,6 +7968,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "4f24e720-f576-4ac8-808b-2e073f3a5813",
     "lod2_path": "models/tools/tas_ransel_lod2.glb",
     "lod2_sha256": "e108f4a2568e49cb164fe2a94c5f2fb285eac7efbe936d58bb098c8d0b8509d5",
@@ -7627,6 +7999,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "032d9f92-442f-49bf-8ccf-ba62e028a687",
     "lod2_path": "models/tools/tas_tercerai_berai_lod2.glb",
     "lod2_sha256": "81fc2a33b9629810d225e04e9d700a53af6b66c3e1b57d146f3684fc0d40ff1c",
@@ -7657,6 +8030,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "8c7681fb-3378-4263-bef4-8f30a33f9d80",
     "lod2_path": "models/tools/tembok_bata_lod2.glb",
     "lod2_sha256": "83cbfa0a3813a080321ec6df09042db2bd08fafb0a58b413bc9c857e310f9bad",
@@ -7687,6 +8061,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "ab4e2e3c-6a06-4f09-9b9b-9883c80c236d",
     "lod2_path": "models/tools/tenda_kecil_lod2.glb",
     "lod2_sha256": "33c3650e4d6b93e6aad963083413cbefb003db75702bf753c06beb745881c3e5",
@@ -7717,6 +8092,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "1ab971ed-c25e-4100-b913-5f6b38f5e112",
     "lod2_path": "models/tools/tenda_parade_1_lod2.glb",
     "lod2_sha256": "e93eb732b889645056dd3880430ad69e353d6fe4db172e8e1b597442093a58ab",
@@ -7747,6 +8123,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "c8090111-f56c-4a97-8577-c56b3a29423e",
     "lod2_path": "models/tools/tenda_parade_2_lod2.glb",
     "lod2_sha256": "e660bca4389afeaaf41b1aba669c5b8c53f82bc73d320c6113d8127c28a0e451",
@@ -7777,6 +8154,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "38fba1bb-4f32-4a03-b27f-0fde146f635e",
     "lod2_path": "models/tools/tenda_roder_besar_lod2.glb",
     "lod2_sha256": "f4eff0cbb35c3c9bda03cd1baf13447e99d3b805be1e2136c46f4dd3c3728283",
@@ -7807,6 +8185,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "6210d61b-5620-4eb3-ba79-b442f84ff3d5",
     "lod2_path": "models/tools/tenda_roder_kecil_lod2.glb",
     "lod2_sha256": "67004379c0063251b02375bf721dc545cf61c76c007c6e99003bcaeb83312d21",
@@ -7837,6 +8216,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "e20b93b4-9bb5-4096-9ccf-c06e2487c4ab",
     "lod2_path": "models/tools/umbul_iawp_1_lod2.glb",
     "lod2_sha256": "b7632d9716b69cfed9721422f38865708a2e4ffacb4bff703bc2098be2e24d56",
@@ -7867,6 +8247,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "72cc6b7a-bb31-4b64-842e-6bec0bccdf5c",
     "lod2_path": "models/tools/umbul_iawp_2_lod2.glb",
     "lod2_sha256": "0493b167fb22f2da7b644dd62eafbf66fc16cc4bddeb1066b575966362d71099",
@@ -7897,6 +8278,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "e5d72b93-fc67-43b2-b1f7-26c4ec2a1b78",
     "lod2_path": "models/tools/warung_lod2.glb",
     "lod2_sha256": "08e9cad01571412e428f4510bc3aae4904203243fcab1929379d716ddf8cd07b",
@@ -7927,6 +8309,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "3737abf9-57ca-46ac-90f1-359f99916b43",
     "lod2_path": "models/tools/xray_lod2.glb",
     "lod2_sha256": "bd94027233f0c4d25e2fe57de4cfc8ce2ff42f2d07a407c82b9eba2574102f36",
@@ -7957,6 +8340,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "8dafa497-4768-4363-8850-4ba009bb0cbd",
     "lod2_path": "models/units/babin_idle_lod2.glb",
     "lod2_sha256": "fcf959c099199adf58d5dbc05a4f9eb76cae7872c89352b469f03186aa718888",
@@ -7987,6 +8371,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "b0af4fe8-2ead-4516-bc40-ad2485032858",
     "lod2_path": "models/units/brimob_idle_lod2.glb",
     "lod2_sha256": "9bee38c23f01481b445001005ddb2e1568f6f5d5d353c74eb7963478dc2d91dc",
@@ -8017,6 +8402,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "8d165fc7-6b20-43ea-80ee-93ff62aeaa76",
     "lod2_path": "models/units/brimob_apar_idle_lod2.glb",
     "lod2_sha256": "d2c6f5aa5b60b839633f7196464eb06e306455cbce8bcd74494fd503be4a11f8",
@@ -8047,6 +8433,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "fb2f3b27-79b7-4b7f-a735-d8dede26b6cc",
     "lod2_path": "models/units/brimob_bom_idle_lod2.glb",
     "lod2_sha256": "9286f38a41ca0acdc7ec34c8f4d05cc43d8071fe8ae8045d3dda3b4602b2d91e",
@@ -8077,6 +8464,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "24b68cc6-e6fa-42f2-8e63-8a2b48639dd6",
     "lod2_path": "models/units/brimob_logam_idle_lod2.glb",
     "lod2_sha256": "5ed5367c3e7f3d6e24091020f9c37ef8499145783e582b99c0fc597c66f69e11",
@@ -8107,6 +8495,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "6a464618-9088-41e6-9dc0-a701a8e306b8",
     "lod2_path": "models/units/brimob_drone_idle_lod2.glb",
     "lod2_sha256": "91fef131ce99b96666a27e069c78bf16e8f248e209f55ee5a5be6a940e95430a",
@@ -8136,6 +8525,29 @@
       0.0,
       0.0,
       90.0
+    ],
+    "extra_animations": [
+      {
+        "clip_names": [
+          "Idle|Shoot"
+        ],
+        "file": {
+          "download_url": "/api/v1/assets/models/file/models/units/brimob_gas_air_mata_act_shoot.glb",
+          "rel_path": "models/units/brimob_gas_air_mata_act_shoot.glb",
+          "sha256": "a2af99e53d54aca5c5b126185bf760457b53fe4bce017ff3ac7bb598a1c3f650",
+          "size_bytes": 4756136,
+          "tris": 11904
+        },
+        "lod2_file": {
+          "download_url": "/api/v1/assets/models/file/models/units/brimob_gas_air_mata_act_shoot_lod2.glb",
+          "rel_path": "models/units/brimob_gas_air_mata_act_shoot_lod2.glb",
+          "sha256": "fee7e7edeaec5dc513b35537e1de85168b3fc6fdfb4de6007356ff5768b20081",
+          "size_bytes": 520288,
+          "tris": 4960
+        },
+        "name": "Shoot",
+        "slug": "shoot"
+      }
     ],
     "id": "842733d8-8bce-41f7-9de3-275e5d030045",
     "lod2_path": "models/units/brimob_gas_air_mata_idle_lod2.glb",
@@ -8167,6 +8579,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "6790a969-153e-4170-8361-0e60fd18bfe8",
     "lod2_path": "models/units/brimob_phh_idle_lod2.glb",
     "lod2_sha256": "07ee175de76eb064c239418ae29f5ece9b46b95dd5f50fdf244d3b3b6443bdc8",
@@ -8197,6 +8610,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "2f87aadb-e220-4468-a6b8-8dd6dfe9d80e",
     "lod2_path": "models/units/samapta_dalmas_idle_lod2.glb",
     "lod2_sha256": "318d68c51ce5df2b1e284a2fc50949e877d3b6bc4e20e9e4aa7ec5a0f3efc16e",
@@ -8227,6 +8641,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "56520024-7242-4f3d-a68f-a3a760f20f98",
     "lod2_path": "models/units/danki_idle_lod2.glb",
     "lod2_sha256": "0036f81a32d49fb02103d896c53943a166005c36de81a983735a6f2af2b2cfe7",
@@ -8257,6 +8672,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "9a28b35e-7031-4fcc-891e-bb2fe26dac4d",
     "lod2_path": "models/units/danki_brimob_idle_lod2.glb",
     "lod2_sha256": "36140af4f76abb4eefb9c76cf1b132dde227019cebfb800580e6b9aa9c7e9a2a",
@@ -8287,6 +8703,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "57d95f4e-c85e-4323-9b51-7d111b6d27c4",
     "lod2_path": "models/units/danki_gegana_idle_lod2.glb",
     "lod2_sha256": "83bfe0b144654fdaf68f4c7df45b03d1e96c3496a18b4e8cfc3b31d24ad00f00",
@@ -8316,6 +8733,29 @@
       0.0,
       0.0,
       90.0
+    ],
+    "extra_animations": [
+      {
+        "clip_names": [
+          "Idle|Shoot"
+        ],
+        "file": {
+          "download_url": "/api/v1/assets/models/file/models/units/densus_88_act_shoot.glb",
+          "rel_path": "models/units/densus_88_act_shoot.glb",
+          "sha256": "d83f52683a45e528e58fa6be437c4ad348abbc120385ad4322d644087d53ec01",
+          "size_bytes": 539556,
+          "tris": 11000
+        },
+        "lod2_file": {
+          "download_url": "/api/v1/assets/models/file/models/units/densus_88_act_shoot_lod2.glb",
+          "rel_path": "models/units/densus_88_act_shoot_lod2.glb",
+          "sha256": "a376b20972d889d0c62737604b04f2c13591e97dcea12022dc248520f71387dd",
+          "size_bytes": 246532,
+          "tris": 3204
+        },
+        "name": "Shoot",
+        "slug": "shoot"
+      }
     ],
     "id": "c9bc7c07-88de-4268-8f06-1fe58c217e92",
     "lod2_path": "models/units/densus_88_idle_lod2.glb",
@@ -8347,6 +8787,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "bf88d9fa-cc77-4205-9288-4d82825786e1",
     "lod2_path": "models/units/dokkes_idle_lod2.glb",
     "lod2_sha256": "b2ef0bc5a096c10566e935d3c7d74ff68d5427880091de3f02ca0fe6dfbffc30",
@@ -8377,6 +8818,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "0646214b-9860-45b7-9be7-a277f806697f",
     "lod2_path": "models/units/gegana_dengan_tameng_idle_lod2.glb",
     "lod2_sha256": "73cde90a6c537cd5d07c9713c597406383df16783af6f8cda4e2e9ee14a2da56",
@@ -8407,6 +8849,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "2ed6ed39-7932-4ba1-80ff-5d04b998d9f3",
     "lod2_path": "models/units/humas_idle_lod2.glb",
     "lod2_sha256": "69cc01bd59b42f4ef927e909260656cb0bc3d242cc682f5f722126706f18f415",
@@ -8437,6 +8880,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "0f2d6695-4185-471c-ae9e-fcb7488ad4e3",
     "lod2_path": "models/units/humas_2_idle_lod2.glb",
     "lod2_sha256": "cf288f1f984b2df65bb295d9f8398fdb12ca4de3c6ae3b225a8473bd10287ca5",
@@ -8467,6 +8911,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "5256c5a3-8f45-4524-82fa-50db8f919ad8",
     "lod2_path": "models/units/intel_idle_lod2.glb",
     "lod2_sha256": "9dc695d87bb8939923464b4d34395200fefeae928ff655f334fd1bebc657a2c1",
@@ -8497,6 +8942,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "95e3f524-b196-4bd7-b49e-d5de6d9cc106",
     "lod2_path": "models/units/intelmob_idle_lod2.glb",
     "lod2_sha256": "9d5e1b4a63fe8e601b38f8cc173e783f97272527669815712404c0f120c0b46b",
@@ -8527,6 +8973,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "7376afc4-5c22-4b2a-a643-21fe56cca726",
     "lod2_path": "models/units/kapolres_idle_lod2.glb",
     "lod2_sha256": "135686794c70b1ef1512bad79288237ff63d9fc8eacf21fa8d86937cc49ce790",
@@ -8556,6 +9003,50 @@
       0.0,
       0.0,
       90.0
+    ],
+    "extra_animations": [
+      {
+        "clip_names": [
+          "Idle|Lantas"
+        ],
+        "file": {
+          "download_url": "/api/v1/assets/models/file/models/units/lantas_act_melambai.glb",
+          "rel_path": "models/units/lantas_act_melambai.glb",
+          "sha256": "7a9a618d4f4d5d1cea6e32077c06f59d2e15983fe946faf5604ebad0fd74fc81",
+          "size_bytes": 997824,
+          "tris": 9099
+        },
+        "lod2_file": {
+          "download_url": "/api/v1/assets/models/file/models/units/lantas_act_melambai_lod2.glb",
+          "rel_path": "models/units/lantas_act_melambai_lod2.glb",
+          "sha256": "a1729fc489ca8e19901a6f9fdc976e9e90969d34e59965365d3901f7f2a1f69e",
+          "size_bytes": 323668,
+          "tris": 2620
+        },
+        "name": "Melambai",
+        "slug": "melambai"
+      },
+      {
+        "clip_names": [
+          "Idle|Run"
+        ],
+        "file": {
+          "download_url": "/api/v1/assets/models/file/models/units/lantas_act_lari.glb",
+          "rel_path": "models/units/lantas_act_lari.glb",
+          "sha256": "dd42f4e6d26f1ba0184fdc1aea5ff899b1099bd4b8e50dd64149577b3e1ffac6",
+          "size_bytes": 985860,
+          "tris": 9099
+        },
+        "lod2_file": {
+          "download_url": "/api/v1/assets/models/file/models/units/lantas_act_lari_lod2.glb",
+          "rel_path": "models/units/lantas_act_lari_lod2.glb",
+          "sha256": "0b5e60aafa45fc95e45a694ec7a09e66f33fc0e7be66b61be66c66a096b5dfa8",
+          "size_bytes": 321668,
+          "tris": 2618
+        },
+        "name": "Lari",
+        "slug": "lari"
+      }
     ],
     "id": "1dd5a214-ecd9-4e14-a7dc-a2b4caa26939",
     "lod2_path": "models/units/lantas_idle_lod2.glb",
@@ -8587,6 +9078,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "55d3cc00-a233-40f7-b3f9-515d8948a40b",
     "lod2_path": "models/units/pamobvit_idle_lod2.glb",
     "lod2_sha256": "041154b4208843e59f861f3f2f2b2c67595d29f6c5aef18d44d2897097a45117",
@@ -8617,6 +9109,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "cf0494eb-892c-4237-a297-a0edd4906df3",
     "lod2_path": "models/units/jinbom_idle_lod2.glb",
     "lod2_sha256": "37a7fbbd3eb770a0d580f7fabc35772c19736c77a480715f27f5ef43aecb764a",
@@ -8647,6 +9140,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "2aa7d793-ef1a-45b3-910e-d7cd0ffb6ca3",
     "lod2_path": "models/units/airud_idle_lod2.glb",
     "lod2_sha256": "9c587daf4fc46da310f13c3783609f4dc7cafc74c2b9706ea22c72743575e10c",
@@ -8677,6 +9171,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "56429ed8-2ec2-450c-8264-14748426cccb",
     "lod2_path": "models/units/polisi_idle_lod2.glb",
     "lod2_sha256": "b4f010bb9d5587574613a1658f0bc772fa46d390685678c687905a5f6ccfee8a",
@@ -8707,6 +9202,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "378c8b26-7303-4d43-b630-605e56af855c",
     "lod2_path": "models/units/k9_idle_lod2.glb",
     "lod2_sha256": "153ea552422aef0a8abacbe418ad73e8c81cba52827c23093bf558241aedaa25",
@@ -8737,6 +9233,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "a5cbfcf9-56c9-4b23-9d76-d747116b9bb6",
     "lod2_path": "models/units/polisi_kuda_idle_lod2.glb",
     "lod2_sha256": "de7d60f2f7c17fe2c0c608f61434d623fb04b061d7d02706feb43078d4fa6c5e",
@@ -8767,6 +9264,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "a19d1aba-8481-4763-8d17-6d98b1efb69d",
     "lod2_path": "models/units/polisi_spanduk_idle_lod2.glb",
     "lod2_sha256": "c462a744e7f9aeac2d34cc703ac258cd9c9af8dd0e13dc398131cd106cc8ac96",
@@ -8797,6 +9295,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "abc1a119-152a-40e9-982b-154a2c28bd8e",
     "lod2_path": "models/units/polisi_spanduk_2_idle_lod2.glb",
     "lod2_sha256": "0a66bbfe2f9d7df2e6388095deffb4322449df6f5995984d8f5b2402ccf95a1c",
@@ -8827,6 +9326,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "93c49140-056f-473f-b2c8-a376184ff7e7",
     "lod2_path": "models/units/polwan_idle_lod2.glb",
     "lod2_sha256": "1174c7e8838903cbd1985f769df55b381af0c48ef889917a52d7d52739b5c013",
@@ -8857,6 +9357,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "0a8639c4-69f9-4bf4-a896-7b883bbb26e3",
     "lod2_path": "models/units/polwan_airud_idle_lod2.glb",
     "lod2_sha256": "b52607a1fadb5223e93bcbc7ac28bbf69a4bfd1a74137d744c1e55457e0dd07a",
@@ -8887,6 +9388,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "b78bed3f-7222-4fb0-8e9e-09d4ae7f42dd",
     "lod2_path": "models/units/polwan_brimob_idle_lod2.glb",
     "lod2_sha256": "b9e6461a63e6aa5cde4aca7386cc84860801efbab5349272dca28e76545ffa59",
@@ -8917,6 +9419,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "4c760778-7038-4382-a6cc-bc74660ffb5e",
     "lod2_path": "models/units/polwan_dokkes_idle_lod2.glb",
     "lod2_sha256": "12320e51f84de065c8890f09550424b8eb61a237c92ada9a0a7502a0c95ceeee",
@@ -8947,6 +9450,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "b1f44667-6e17-4e44-80e9-7f017d50e822",
     "lod2_path": "models/units/polwan_gakkum_idle_lod2.glb",
     "lod2_sha256": "48e1be689aeed58436822cea51d127388e70aaf6a550e77ea9dd11ff7b3fe8be",
@@ -8977,6 +9481,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "b556eb92-5a27-4aa4-a321-74b16e38064c",
     "lod2_path": "models/units/polwan_humas_idle_lod2.glb",
     "lod2_sha256": "d1a87e0cdb2dfe6a792d8a5cd5861b11b01139675b2b362759c28ffb5c36e391",
@@ -9007,6 +9512,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "c8890baa-0b04-495c-8aa6-2cfb3a305049",
     "lod2_path": "models/units/polwan_lantas_idle_lod2.glb",
     "lod2_sha256": "75c2a1ef0c60b2f300511180d402d28bf60342fbe218de3c5dcba6ee63735269",
@@ -9037,6 +9543,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "2d08f805-d0d5-45ac-b969-cbc3c9da44f9",
     "lod2_path": "models/units/polwan_obvit_idle_lod2.glb",
     "lod2_sha256": "c1c31d888a6adc58f23e850ad4557be8cbd7b8217eb529eeecff2bab5985bf4b",
@@ -9067,6 +9574,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "2d019a5f-8dd2-41c8-9b8c-48017690de9b",
     "lod2_path": "models/units/polwan_provos_idle_lod2.glb",
     "lod2_sha256": "9453a900d532702c2d3d9afa935ab7a5990f452d989c8c55d8885697ae3ed4d6",
@@ -9097,6 +9605,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "154eece3-6b4e-469a-a3ff-bbb89280f014",
     "lod2_path": "models/units/polwan_samapta_idle_lod2.glb",
     "lod2_sha256": "d72b94097462f6a4b7b15513044c443829af90c92fccb5ab33ad1899fd489be6",
@@ -9127,6 +9636,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "248e4a9a-7d54-4326-a0c0-d0a1d8f685d9",
     "lod2_path": "models/units/propam_idle_lod2.glb",
     "lod2_sha256": "00dca183bccc317d4cf22166ad0fc691e86e87468230cdbd52311a0d9b4a462e",
@@ -9157,6 +9667,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "f455f009-4498-4040-93a1-33685a5a70ca",
     "lod2_path": "models/units/robot_jinbom_lod2.glb",
     "lod2_sha256": "76b58611afe613b2c5c8adcb232df21164cbfc0effe4f4d691a5472782b1114f",
@@ -9187,6 +9698,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "8977569e-ec3f-4ca1-b4d6-f80d8d5fb718",
     "lod2_path": "models/units/samapta_idle_lod2.glb",
     "lod2_sha256": "37e4c4e9d984f5f5e599cf125f94fcaf445d6a5634709ce7361bffb10ac771c9",
@@ -9217,6 +9729,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "c0c70ad4-e46c-4924-ae3c-c9fe121344b1",
     "lod2_path": "models/units/samapta_apar_idle_lod2.glb",
     "lod2_sha256": "11239c0e57c4f6db75f0651fe1f832d30c2c250a0ff867f9be2349c66243bfbb",
@@ -9247,6 +9760,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "fcb902ba-b62c-4eba-8d15-365de142e39d",
     "lod2_path": "models/units/samapta_gas_mata_idle_lod2.glb",
     "lod2_sha256": "789037cb4d0ff21e1600f2999818c8dc312065a2cac4e4dc3890d3efc5012ecd",
@@ -9277,6 +9791,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "a79df20a-7af5-4bd5-a461-19efff26a245",
     "lod2_path": "models/units/narkoba_idle_lod2.glb",
     "lod2_sha256": "09b5bd3b917ceea988e04f2ac6bb9b1cd7e0bfa97021d64b1166f065ca835a31",
@@ -9307,6 +9822,7 @@
       0.0,
       90.0
     ],
+    "extra_animations": [],
     "id": "0974d442-3366-4ed2-b740-b6ae04696958",
     "lod2_path": "models/units/tik_idle_lod2.glb",
     "lod2_sha256": "c52a112c8fa87158143b7102f55d7954ff0b7b5dc4c6c87ae756b5b67de661a5",

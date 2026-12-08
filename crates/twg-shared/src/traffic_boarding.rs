@@ -239,6 +239,12 @@ fn default_boarding_speed() -> f64 {
 fn default_min_safe_gap() -> f64 {
     2.0
 }
+fn default_special_wait_timeout() -> f64 {
+    5.0
+}
+fn default_empty_queue_depart_timeout() -> f64 {
+    8.0
+}
 fn default_seed() -> u64 {
     2026_09_17
 }
@@ -655,6 +661,14 @@ pub struct TrafficBoardingConfig {
     pub boarding_speed_mps: f64,
     #[serde(default = "default_min_safe_gap")]
     pub min_safe_gap_m: f64,
+    /// Seconds to wait when special waiting lane (e.g. motorbikes) is empty during the special
+    /// boarding phase before falling back to regular vehicles (`0.0` = wait indefinitely).
+    #[serde(default = "default_special_wait_timeout")]
+    pub special_wait_timeout_sec: f64,
+    /// Seconds to wait when all waiting queues are empty while a docked vessel is not yet full
+    /// before closing the ramp and departing (`0.0` = wait until full).
+    #[serde(default = "default_empty_queue_depart_timeout")]
+    pub empty_queue_depart_timeout_sec: f64,
     #[serde(default = "default_true")]
     pub prefill_waiting_queue: bool,
     #[serde(default = "default_seed")]
@@ -692,6 +706,8 @@ impl Default for TrafficBoardingConfig {
             approach_speed_mps: default_approach_speed(),
             boarding_speed_mps: default_boarding_speed(),
             min_safe_gap_m: default_min_safe_gap(),
+            special_wait_timeout_sec: default_special_wait_timeout(),
+            empty_queue_depart_timeout_sec: default_empty_queue_depart_timeout(),
             prefill_waiting_queue: true,
             seed: default_seed(),
         }
@@ -825,6 +841,16 @@ impl TrafficBoardingConfig {
             } else {
                 default_min_safe_gap()
             },
+            special_wait_timeout_sec: if self.special_wait_timeout_sec.is_finite() {
+                self.special_wait_timeout_sec.clamp(0.0, 120.0)
+            } else {
+                default_special_wait_timeout()
+            },
+            empty_queue_depart_timeout_sec: if self.empty_queue_depart_timeout_sec.is_finite() {
+                self.empty_queue_depart_timeout_sec.clamp(0.0, 180.0)
+            } else {
+                default_empty_queue_depart_timeout()
+            },
             prefill_waiting_queue: self.prefill_waiting_queue,
             seed: if self.seed == 0 {
                 default_seed()
@@ -946,6 +972,8 @@ impl TrafficBoardingConfig {
         self.approach_speed_mps.to_bits().hash(&mut h);
         self.boarding_speed_mps.to_bits().hash(&mut h);
         self.min_safe_gap_m.to_bits().hash(&mut h);
+        self.special_wait_timeout_sec.to_bits().hash(&mut h);
+        self.empty_queue_depart_timeout_sec.to_bits().hash(&mut h);
         self.prefill_waiting_queue.hash(&mut h);
         self.seed.hash(&mut h);
 
@@ -1511,6 +1539,9 @@ struct ActiveVessel {
     forced_depart: bool,
     depart_elapsed_sec: f64,
     empty_berth_idle_sec: f64,
+    special_empty_wait_sec: f64,
+    special_fallback_to_regular: bool,
+    empty_queue_wait_sec: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1548,6 +1579,8 @@ pub struct TrafficBoardingSimEngine {
     building_reserved: u32,
     building_regular_reserved: u32,
     building_special_reserved: u32,
+    building_special_empty_wait_sec: f64,
+    building_special_fallback_to_regular: bool,
 
     // Stateful Round-Robin (`Blue -> Green/Red`) & Unload lane cursor
     rr_lane_idx: usize,
@@ -1704,6 +1737,8 @@ impl TrafficBoardingSimEngine {
             building_reserved: init_occ,
             building_regular_reserved: init_reg,
             building_special_reserved: init_spec,
+            building_special_empty_wait_sec: 0.0,
+            building_special_fallback_to_regular: false,
             rr_lane_idx: 0,
             rr_sent_in_batch: 0,
             special_rr_lane_idx: 0,
@@ -1790,7 +1825,7 @@ impl TrafficBoardingSimEngine {
                         }
                     }
                 }
-                if min_rear >= incoming_len + gap {
+                if min_rear >= 0.5 * incoming_len + gap {
                     Some((wi, cnt, min_rear))
                 } else {
                     None
@@ -1825,7 +1860,7 @@ impl TrafficBoardingSimEngine {
                 }
             }
         }
-        if min_rear < len + gap {
+        if min_rear < 0.5 * len + gap {
             return false;
         }
         let is_spec = self.cfg.model_is_special(&entry.model_path) || wt.is_special;
@@ -1929,6 +1964,8 @@ impl TrafficBoardingSimEngine {
         self.building_reserved = init_occ;
         self.building_regular_reserved = init_reg;
         self.building_special_reserved = init_spec;
+        self.building_special_empty_wait_sec = 0.0;
+        self.building_special_fallback_to_regular = false;
         self.rr_lane_idx = 0;
         self.rr_sent_in_batch = 0;
         self.special_rr_lane_idx = 0;
@@ -2143,6 +2180,9 @@ impl TrafficBoardingSimEngine {
             forced_depart: false,
             depart_elapsed_sec: 0.0,
             empty_berth_idle_sec: 0.0,
+            special_empty_wait_sec: 0.0,
+            special_fallback_to_regular: false,
+            empty_queue_wait_sec: 0.0,
         });
     }
 
@@ -2713,6 +2753,13 @@ impl TrafficBoardingSimEngine {
             .count()
     }
 
+    fn has_any_special_in_waiting(&self) -> bool {
+        self.vehicles.iter().any(|v| {
+            matches!(v.stage, BoardingVehicleStage::Waiting { lane_idx }
+                if self.waiting_lanes.get(lane_idx).is_some_and(|l| l.is_special))
+        })
+    }
+
     fn has_any_regular_on_land(&self) -> bool {
         self.vehicles.iter().any(|v| {
             !v.is_special
@@ -2758,7 +2805,17 @@ impl TrafficBoardingSimEngine {
                         Some(false)
                     }
                 } else if v.special_reserved < v.special_quota {
-                    Some(true)
+                    if v.special_fallback_to_regular && !self.has_any_special_in_waiting() {
+                        Some(false)
+                    } else {
+                        Some(true)
+                    }
+                } else if v.reserved < v.capacity {
+                    if self.has_any_special_in_waiting() {
+                        Some(true)
+                    } else {
+                        Some(false)
+                    }
                 } else {
                     None
                 }
@@ -2786,7 +2843,19 @@ impl TrafficBoardingSimEngine {
                         Some(false)
                     }
                 } else if self.building_special_reserved < spec_q {
-                    Some(true)
+                    if self.building_special_fallback_to_regular
+                        && !self.has_any_special_in_waiting()
+                    {
+                        Some(false)
+                    } else {
+                        Some(true)
+                    }
+                } else if self.building_reserved < self.cfg.building_capacity {
+                    if self.has_any_special_in_waiting() {
+                        Some(true)
+                    } else {
+                        Some(false)
+                    }
                 } else {
                     None
                 }
@@ -2958,6 +3027,11 @@ impl TrafficBoardingSimEngine {
         let unloading_ramp_clear = self.is_unloading_ramp_clear();
         let land_queue_empty = self.count_vehicles_waiting_on_land() == 0;
         let has_unload_lanes = !self.unload_lanes.is_empty();
+        let has_special_w = self.has_special_waiting();
+        let has_regular_w = self.has_regular_waiting();
+        let has_special_waiting_veh = self.has_any_special_in_waiting();
+        let spec_timeout = self.cfg.special_wait_timeout_sec;
+        let empty_q_timeout = self.cfg.empty_queue_depart_timeout_sec;
 
         match self.cfg.target_mode {
             BoardingTargetMode::Vessel => {
@@ -3021,17 +3095,51 @@ impl TrafficBoardingSimEngine {
                         }
                         VesselPhase::Boarding => {
                             let done_dispatch = v.forced_depart || v.reserved >= v.capacity;
+                            // Special waiting-lane grace timeout: if regular quota is filled and
+                            // special waiting lane has no vehicles for `special_wait_timeout_sec`,
+                            // allow regular vehicles to fill the remaining vessel capacity!
+                            if has_special_w
+                                && has_regular_w
+                                && v.special_quota > 0
+                                && v.regular_reserved >= v.regular_quota
+                                && v.reserved < v.capacity
+                            {
+                                if has_special_waiting_veh {
+                                    v.special_empty_wait_sec = 0.0;
+                                    v.special_fallback_to_regular = false;
+                                } else if spec_timeout > 0.0 {
+                                    v.special_empty_wait_sec += dt;
+                                    if v.special_empty_wait_sec >= spec_timeout {
+                                        v.special_fallback_to_regular = true;
+                                    }
+                                }
+                            } else {
+                                v.special_empty_wait_sec = 0.0;
+                                v.special_fallback_to_regular = false;
+                            }
+
                             // When Stop Spawn is active and all land queues + boarding ramps are empty,
-                            // wait briefly (2.5s) at the empty pier and then depart naturally so vessels
-                            // keep cycling arrival -> unload (if any) -> departure!
+                            // wait briefly (2.5s) at the empty pier and depart naturally.
+                            // Otherwise, when all waiting queues are empty while the vessel is not yet full,
+                            // wait `empty_queue_depart_timeout_sec` and depart if still no vehicle arrives!
                             let empty_berth_depart = if self.spawn_paused
                                 && land_queue_empty
                                 && boarding_zone_empty
                             {
+                                v.empty_queue_wait_sec = 0.0;
                                 v.empty_berth_idle_sec += dt;
                                 v.empty_berth_idle_sec >= 2.5
+                            } else if empty_q_timeout > 0.0
+                                && land_queue_empty
+                                && boarding_zone_empty
+                                && v.reserved < v.capacity
+                            {
+                                v.empty_berth_idle_sec = 0.0;
+                                v.empty_queue_wait_sec += dt;
+                                v.empty_queue_wait_sec >= empty_q_timeout
                             } else {
                                 v.empty_berth_idle_sec = 0.0;
+                                v.empty_queue_wait_sec = 0.0;
                                 false
                             };
                             // Crucial rule: Green & Red MUST be 100% empty before closing ramp & departing!
@@ -3088,6 +3196,26 @@ impl TrafficBoardingSimEngine {
             }
             BoardingTargetMode::Building => match self.building_state {
                 BuildingState::Accepting => {
+                    let (reg_q, spec_q) = self.building_quotas();
+                    if has_special_w
+                        && has_regular_w
+                        && spec_q > 0
+                        && self.building_regular_reserved >= reg_q
+                        && self.building_reserved < self.cfg.building_capacity
+                    {
+                        if has_special_waiting_veh {
+                            self.building_special_empty_wait_sec = 0.0;
+                            self.building_special_fallback_to_regular = false;
+                        } else if spec_timeout > 0.0 {
+                            self.building_special_empty_wait_sec += dt;
+                            if self.building_special_empty_wait_sec >= spec_timeout {
+                                self.building_special_fallback_to_regular = true;
+                            }
+                        }
+                    } else {
+                        self.building_special_empty_wait_sec = 0.0;
+                        self.building_special_fallback_to_regular = false;
+                    }
                     if self.building_reserved >= self.cfg.building_capacity && boarding_zone_empty {
                         let pause = self.rng.range_f64(
                             self.cfg.building_full_pause_min_sec,
@@ -4388,6 +4516,39 @@ impl TrafficBoardingSimEngine {
                                     v.reserved,
                                     v.capacity,
                                     0.0,
+                                )
+                            } else if v.empty_queue_wait_sec > 0.05
+                                && self.cfg.empty_queue_depart_timeout_sec > 0.0
+                            {
+                                let rem = (self.cfg.empty_queue_depart_timeout_sec
+                                    - v.empty_queue_wait_sec)
+                                    .max(0.0);
+                                (
+                                    format!(
+                                        "{name} ({}/{}) — Antrean Kosong, Tunggu {rem:.1} dtk -> Berangkat",
+                                        v.boarded, v.capacity
+                                    ),
+                                    v.boarded,
+                                    v.reserved,
+                                    v.capacity,
+                                    rem as f32,
+                                )
+                            } else if v.special_empty_wait_sec > 0.05
+                                && !v.special_fallback_to_regular
+                                && self.cfg.special_wait_timeout_sec > 0.0
+                            {
+                                let rem = (self.cfg.special_wait_timeout_sec
+                                    - v.special_empty_wait_sec)
+                                    .max(0.0);
+                                (
+                                    format!(
+                                        "{name} ({}/{}) — Tunggu Jalur Khusus {rem:.1} dtk (fallback biasa)",
+                                        v.boarded, v.capacity
+                                    ),
+                                    v.boarded,
+                                    v.reserved,
+                                    v.capacity,
+                                    rem as f32,
                                 )
                             } else if v.special_quota > 0 {
                                 let in_spec = v.regular_reserved >= v.regular_quota;
