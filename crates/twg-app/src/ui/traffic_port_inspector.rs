@@ -1,7 +1,7 @@
 use bevy_egui::egui;
 use twg_shared::{
     models::Anim,
-    traffic_anim::TrafficVehicleEntry,
+    traffic_anim::OvertakeSide,
     traffic_boarding::{
         BoardingVesselEntry, VesselActivityMode, build_parallel_boarding_lane,
     },
@@ -16,7 +16,7 @@ use crate::{
     map::camera::TacticalCamera,
     scene::route_edit::RouteEditState,
     state::{AppState, DrawingPortKind, PlaybackState, ToolMode},
-    ui::spinner::{SpinnerConfig, numeric_spinner_u32_w, numeric_spinner_w},
+    ui::spinner::{SpinnerConfig, numeric_spinner, numeric_spinner_u32_w, numeric_spinner_w},
 };
 
 fn section_frame(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
@@ -39,18 +39,422 @@ fn section_frame(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui
     ui.add_space(6.0);
 }
 
+fn toggle_lane_edit(
+    state: &mut AppState,
+    route_edit: &mut RouteEditState,
+    anim_id: uuid::Uuid,
+    encoded: usize,
+) {
+    if route_edit.editing_anim_id == Some(anim_id) && route_edit.traffic_lane_idx == Some(encoded) {
+        route_edit.clear();
+    } else {
+        state.traffic_scale_preview = None;
+        route_edit.editing_anim_id = Some(anim_id);
+        route_edit.traffic_lane_idx = Some(encoded);
+        route_edit.selected_waypoint = None;
+        route_edit.add_point_on_map_mode = false;
+    }
+}
+
 fn enter_lane_edit(route_edit: &mut RouteEditState, anim_id: uuid::Uuid, encoded: usize) {
     route_edit.editing_anim_id = Some(anim_id);
     route_edit.traffic_lane_idx = Some(encoded);
     route_edit.selected_waypoint = None;
 }
 
+/// Renders the Vessel Pool editor + live 3D berth calibration Preview button,
+/// matching `Masuk Kapal / Gedung` (`traffic_boarding`) 1-to-1.
+#[allow(clippy::too_many_arguments)]
+fn draw_port_vessel_pool_cards(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    anim_id: uuid::Uuid,
+    preview_berth_idx: usize,
+    has_berth: bool,
+    is_default_pool: bool,
+    vessels: &mut Vec<BoardingVesselEntry>,
+    editable: bool,
+    id_prefix: &'static str,
+) -> bool {
+    let mut changed = false;
+    ui.label(
+        egui::RichText::new(
+            "Klik 'Preview' pada kapal untuk kalibrasi Skala, Rotasi Sandar & Tinggi Air langsung di dermaga sebelum Play.",
+        )
+        .size(9.5)
+        .color(egui::Color32::from_rgb(125, 211, 252)),
+    );
+    if !has_berth {
+        ui.label(
+            egui::RichText::new(
+                "Gambar 'Kapal Datang' (Cyan) di dermaga terlebih dahulu untuk mengaktifkan Preview Kapal 3D.",
+            )
+            .size(9.5)
+            .color(egui::Color32::from_rgb(251, 191, 36)),
+        );
+    }
+    ui.add_space(3.0);
+
+    let mut del_vessel_idx: Option<usize> = None;
+    for idx in 0..vessels.len() {
+        let vid = vessels[idx].id;
+        let preview_key = (anim_id, preview_berth_idx, idx, is_default_pool);
+        let is_prev = state.port_vessel_preview == Some(preview_key);
+        egui::Frame::new()
+            .fill(if is_prev {
+                egui::Color32::from_rgb(12, 46, 62)
+            } else {
+                egui::Color32::from_rgb(15, 23, 42)
+            })
+            .stroke(egui::Stroke::new(
+                1.0,
+                if is_prev {
+                    egui::Color32::from_rgb(56, 189, 248)
+                } else {
+                    egui::Color32::from_rgb(44, 62, 92)
+                },
+            ))
+            .corner_radius(4.0)
+            .inner_margin(egui::Margin::same(5))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let nw = (ui.available_width() - 96.0).clamp(50.0, 130.0);
+                    if ui
+                        .add_enabled(
+                            editable,
+                            egui::TextEdit::singleline(&mut vessels[idx].name).desired_width(nw),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    let pbtn = egui::Button::new(
+                        egui::RichText::new(if is_prev { "Tutup" } else { "Preview" })
+                            .size(9.0)
+                            .strong()
+                            .color(egui::Color32::WHITE),
+                    )
+                    .fill(if is_prev {
+                        egui::Color32::from_rgb(180, 83, 9)
+                    } else {
+                        egui::Color32::from_rgb(14, 116, 144)
+                    })
+                    .small();
+                    if ui.add_enabled(has_berth, pbtn).clicked() {
+                        if is_prev {
+                            state.port_vessel_preview = None;
+                        } else {
+                            state.boarding_vessel_preview = None;
+                            state.port_vessel_preview = Some(preview_key);
+                        }
+                    }
+                    if editable
+                        && ui
+                            .small_button(
+                                egui::RichText::new("X")
+                                    .color(egui::Color32::from_rgb(248, 113, 113)),
+                            )
+                            .clicked()
+                    {
+                        del_vessel_idx = Some(idx);
+                    }
+                });
+
+                ui.add_enabled_ui(editable, |ui| {
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        let gap = ui.spacing().item_spacing.x;
+                        let w = ((ui.available_width() - gap) * 0.5).floor().max(56.0);
+                        for act_mode in VesselActivityMode::ALL {
+                            let active = vessels[idx].activity_mode == *act_mode;
+                            let fill = if !active {
+                                egui::Color32::from_rgb(30, 41, 59)
+                            } else if *act_mode == VesselActivityMode::UnloadThenLoad {
+                                egui::Color32::from_rgb(126, 34, 206)
+                            } else {
+                                egui::Color32::from_rgb(14, 116, 144)
+                            };
+                            let btn = egui::Button::new(
+                                egui::RichText::new(act_mode.label())
+                                    .size(9.5)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(fill)
+                            .min_size(egui::vec2(w, 20.0));
+                            if ui.add(btn).clicked() && !active {
+                                vessels[idx].activity_mode = *act_mode;
+                                changed = true;
+                            }
+                        }
+                    });
+                    if vessels[idx].activity_mode == VesselActivityMode::UnloadThenLoad {
+                        ui.horizontal(|ui| {
+                            ui.label("Bongkar (mobil):");
+                            let prev = vessels[idx].unload_count;
+                            let spin_w = (ui.available_width() - 2.0).max(70.0);
+                            numeric_spinner_u32_w(
+                                ui,
+                                (id_prefix, "unl", vid),
+                                &mut vessels[idx].unload_count,
+                                spin_w,
+                                1,
+                                500,
+                                1,
+                                0.25,
+                            );
+                            if vessels[idx].unload_count != prev {
+                                changed = true;
+                            }
+                        });
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Muat (mobil):");
+                        let prev = vessels[idx].capacity;
+                        let spin_w = (ui.available_width() - 2.0).max(70.0);
+                        numeric_spinner_u32_w(
+                            ui,
+                            (id_prefix, "cap", vid),
+                            &mut vessels[idx].capacity,
+                            spin_w,
+                            1,
+                            500,
+                            1,
+                            0.25,
+                        );
+                        if vessels[idx].capacity != prev {
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Skala 3D:");
+                        let prev = vessels[idx].scale;
+                        numeric_spinner(
+                            ui,
+                            (id_prefix, "sc", vid),
+                            &mut vessels[idx].scale,
+                            SpinnerConfig {
+                                min: 0.01,
+                                max: 50.0,
+                                step: 0.05,
+                                drag_speed: 0.02,
+                                decimals: 2,
+                                suffix: "x",
+                                wrap_around: false,
+                            },
+                        );
+                        if (vessels[idx].scale - prev).abs() > 1e-6 {
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Rotasi Jalan 3D:").on_hover_text(
+                            "Kalibrasi haluan depan model 3D saat berlayar di laut (default 0° agar moncong depan lurus searah lintasan)",
+                        );
+                        let prev = vessels[idx].rot_y_offset_deg;
+                        numeric_spinner(
+                            ui,
+                            (id_prefix, "ry", vid),
+                            &mut vessels[idx].rot_y_offset_deg,
+                            SpinnerConfig {
+                                min: 0.0,
+                                max: 360.0,
+                                step: 15.0,
+                                drag_speed: 1.0,
+                                decimals: 0,
+                                suffix: "°",
+                                wrap_around: true,
+                            },
+                        );
+                        if (vessels[idx].rot_y_offset_deg - prev).abs() > 1e-6 {
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Rotasi Datang (Sandar):").on_hover_text(
+                            "Sudut Y relatif saat kapal parkir/sandar di dermaga (0° lurus, 180° putar mundur masuk ramp, ±90° menyamping).",
+                        );
+                        let prev = vessels[idx].dock_rot_y_deg;
+                        numeric_spinner(
+                            ui,
+                            (id_prefix, "dry", vid),
+                            &mut vessels[idx].dock_rot_y_deg,
+                            SpinnerConfig {
+                                min: -180.0,
+                                max: 180.0,
+                                step: 15.0,
+                                drag_speed: 1.0,
+                                decimals: 0,
+                                suffix: "°",
+                                wrap_around: false,
+                            },
+                        );
+                        if (vessels[idx].dock_rot_y_deg - prev).abs() > 1e-6 {
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Rotasi Berangkat:").on_hover_text(
+                            "Sudut manuver awal saat lepas sandar sebelum kembali berlayar lurus moncong depan.",
+                        );
+                        let prev = vessels[idx].departure_rot_y_deg;
+                        numeric_spinner(
+                            ui,
+                            (id_prefix, "depry", vid),
+                            &mut vessels[idx].departure_rot_y_deg,
+                            SpinnerConfig {
+                                min: -180.0,
+                                max: 180.0,
+                                step: 15.0,
+                                drag_speed: 1.0,
+                                decimals: 0,
+                                suffix: "°",
+                                wrap_around: false,
+                            },
+                        );
+                        if (vessels[idx].departure_rot_y_deg - prev).abs() > 1e-6 {
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Jarak Manuver:").on_hover_text(
+                            "Jarak dari dermaga (meter) tempat kapal berputar halus saat parkir datang & lepas sandar.",
+                        );
+                        let prev = vessels[idx].maneuver_distance_m;
+                        numeric_spinner(
+                            ui,
+                            (id_prefix, "mand", vid),
+                            &mut vessels[idx].maneuver_distance_m,
+                            SpinnerConfig {
+                                min: 2.0,
+                                max: 200.0,
+                                step: 2.0,
+                                drag_speed: 0.5,
+                                decimals: 0,
+                                suffix: " m",
+                                wrap_around: false,
+                            },
+                        );
+                        if (vessels[idx].maneuver_distance_m - prev).abs() > 1e-6 {
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Tinggi Air Y:");
+                        let prev = vessels[idx].y_offset_m;
+                        numeric_spinner(
+                            ui,
+                            (id_prefix, "yoff", vid),
+                            &mut vessels[idx].y_offset_m,
+                            SpinnerConfig {
+                                min: -30.0,
+                                max: 50.0,
+                                step: 0.2,
+                                drag_speed: 0.1,
+                                decimals: 1,
+                                suffix: " m",
+                                wrap_around: false,
+                            },
+                        );
+                        if (vessels[idx].y_offset_m - prev).abs() > 1e-6 {
+                            changed = true;
+                        }
+                    });
+                });
+            });
+        ui.add_space(3.0);
+    }
+
+    if let Some(di) = del_vessel_idx
+        && di < vessels.len()
+    {
+        vessels.remove(di);
+        state.port_vessel_preview = None;
+        changed = true;
+    }
+
+    // Add 3D vessel model from catalog (matching Masuk Kapal / Gedung)
+    if editable {
+        ui.add_space(2.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut state.boarding_vessel_search)
+                .hint_text("Cari model kapal 3D di katalog...")
+                .desired_width(f32::INFINITY),
+        );
+        let q = state.boarding_vessel_search.trim().to_lowercase();
+        let mut candidates: Vec<(String, String, f64, bool)> = state
+            .catalog
+            .iter()
+            .filter(|m| m.ready && state.is_model_path_allowed(&m.model_path))
+            .filter(|m| {
+                if q.is_empty() {
+                    true
+                } else {
+                    m.name.to_lowercase().contains(&q)
+                        || m.category.to_lowercase().contains(&q)
+                        || m.model_path.to_lowercase().contains(&q)
+                }
+            })
+            .map(|m| {
+                let nm = m.name.to_lowercase();
+                let cat = m.category.to_lowercase();
+                let is_ship = cat.contains("kapal")
+                    || cat.contains("laut")
+                    || cat.contains("ship")
+                    || nm.contains("kapal")
+                    || nm.contains("ferry")
+                    || nm.contains("feri")
+                    || nm.contains("kmp")
+                    || nm.contains("lcm")
+                    || nm.contains("ship")
+                    || nm.contains("boat");
+                (
+                    m.model_path.clone(),
+                    m.name.clone(),
+                    m.default_rotation_deg[1],
+                    is_ship,
+                )
+            })
+            .collect();
+        candidates.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| a.1.cmp(&b.1)));
+        egui::ScrollArea::vertical()
+            .id_salt((id_prefix, "vessel_cat_scroll"))
+            .max_height(105.0)
+            .show(ui, |ui| {
+                for (mpath, mname, def_ry, _) in candidates.into_iter().take(12) {
+                    ui.horizontal(|ui| {
+                        if ui.small_button("+").clicked() {
+                            let default_cap = if vessels.len() % 2 == 0 { 35 } else { 55 };
+                            let mut entry =
+                                BoardingVesselEntry::new(mpath, mname.clone(), default_cap);
+                            entry.rot_y_offset_deg = def_ry;
+                            vessels.push(entry);
+                            changed = true;
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(mname)
+                                    .size(9.5)
+                                    .color(egui::Color32::from_rgb(203, 213, 225)),
+                            )
+                            .truncate(),
+                        );
+                    });
+                }
+            });
+    }
+
+    changed
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_traffic_port_inspector_cards(
     ui: &mut egui::Ui,
     state: &mut AppState,
-    _tcam: &mut TacticalCamera,
-    _playback: &mut PlaybackState,
+    tcam: &mut TacticalCamera,
+    playback: &mut PlaybackState,
     route_edit: &mut RouteEditState,
     a: &mut Anim,
     editable: bool,
@@ -94,6 +498,7 @@ pub(crate) fn draw_traffic_port_inspector_cards(
 
     let start_draw = |state: &mut AppState, kind: DrawingPortKind, hint: &str| {
         state.traffic_scale_preview = None;
+        state.port_vessel_preview = None;
         state.tool_mode = ToolMode::DrawTrafficPortLane;
         state.drawing_port_target = Some((a.id, kind));
         state.draft_points_lnglat.clear();
@@ -252,89 +657,21 @@ pub(crate) fn draw_traffic_port_inspector_cards(
                 });
             });
 
-            section_frame(
+            let preview_lane_geom: Option<Vec<[f64; 3]>> =
+                cfg.all_geoms().first().map(|g| g.to_vec());
+            if super::right_panel::draw_traffic_queue_vehicle_pool_card(
                 ui,
-                &format!("Pool Kendaraan Darat ({})", cfg.vehicle_pool.len()),
-                |ui| {
-                    ui.add_enabled_ui(editable, |ui| {
-                        let mut remove_idx = None;
-                        for (i, v) in cfg.vehicle_pool.iter_mut().enumerate() {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(&v.name)
-                                        .size(10.0)
-                                        .color(egui::Color32::from_rgb(226, 232, 240)),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.small_button("X").clicked() {
-                                            remove_idx = Some(i);
-                                        }
-                                        if numeric_spinner_w(
-                                            ui,
-                                            ("port_vscale", i),
-                                            &mut v.scale,
-                                            70.0,
-                                            SpinnerConfig {
-                                                min: 0.1,
-                                                max: 10.0,
-                                                step: 0.1,
-                                                drag_speed: 0.02,
-                                                decimals: 2,
-                                                suffix: "x",
-                                                wrap_around: false,
-                                            },
-                                        ) {
-                                            dirty = true;
-                                        }
-                                    },
-                                );
-                            });
-                        }
-                        if let Some(rm) = remove_idx {
-                            cfg.vehicle_pool.remove(rm);
-                            dirty = true;
-                        }
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Cari 3D:").size(10.0));
-                            ui.text_edit_singleline(&mut state.traffic_pool_search);
-                        });
-                        let q = state.traffic_pool_search.trim().to_lowercase();
-                        egui::ScrollArea::vertical()
-                            .id_salt("port_veh_catalog_scroll")
-                            .max_height(110.0)
-                            .show(ui, |ui| {
-                                for m in &state.catalog {
-                                    if !m.ready || !state.is_model_path_allowed(&m.model_path) {
-                                        continue;
-                                    }
-                                    if !q.is_empty()
-                                        && !m.name.to_lowercase().contains(&q)
-                                        && !m.category.to_lowercase().contains(&q)
-                                    {
-                                        continue;
-                                    }
-                                    if ui.small_button(format!("+ {}", m.name)).clicked() {
-                                        cfg.vehicle_pool.push(TrafficVehicleEntry {
-                                            model_path: m.model_path.clone(),
-                                            name: m.name.clone(),
-                                            scale: 1.0,
-                                            length_m: TrafficVehicleEntry::estimate_length_m(
-                                                &m.name,
-                                                &m.model_path,
-                                            ),
-                                            weight: 1.0,
-                                            rot_y_offset_deg: m.default_rotation_deg[1],
-                                        });
-                                        dirty = true;
-                                    }
-                                }
-                            });
-                    });
-                },
-            );
+                state,
+                tcam,
+                playback,
+                route_edit,
+                a.id,
+                &mut cfg.vehicle_pool,
+                preview_lane_geom.as_deref(),
+                editable,
+            ) {
+                dirty = true;
+            }
         }
 
         1 => {
@@ -484,7 +821,23 @@ pub(crate) fn draw_traffic_port_inspector_cards(
                                     if ui.small_button("X").clicked() {
                                         rm456 = Some(i);
                                     }
-                                    if ui.small_button("Gambar 5-6").clicked() {
+                                    if has_56 && ui.small_button("Ed 5-6").clicked() {
+                                        toggle_lane_edit(
+                                            state,
+                                            route_edit,
+                                            a.id,
+                                            PortLaneRef::Stage56(i).encode(),
+                                        );
+                                    }
+                                    if ui.small_button("Ed 4-5").clicked() {
+                                        toggle_lane_edit(
+                                            state,
+                                            route_edit,
+                                            a.id,
+                                            PortLaneRef::Stage45(i).encode(),
+                                        );
+                                    }
+                                    if ui.small_button("5-6").on_hover_text("Gambar jalur keluar Kargo 5-6").clicked() {
                                         start_draw(
                                             state,
                                             DrawingPortKind::Stage56ForPair(i),
@@ -915,6 +1268,25 @@ pub(crate) fn draw_traffic_port_inspector_cards(
                                             berth.connector_geom.clear();
                                             dirty = true;
                                         }
+                                        if has_conn {
+                                            let enc = PortLaneRef::BerthConnector(b_idx).encode();
+                                            let is_ed = route_edit.editing_anim_id == Some(a.id)
+                                                && route_edit.traffic_lane_idx == Some(enc);
+                                            let ebtn = egui::Button::new(
+                                                egui::RichText::new(if is_ed { "Selesai" } else { "Edit" })
+                                                    .size(9.5)
+                                                    .color(egui::Color32::WHITE),
+                                            )
+                                            .fill(if is_ed {
+                                                egui::Color32::from_rgb(5, 150, 105)
+                                            } else {
+                                                egui::Color32::from_rgb(51, 65, 85)
+                                            })
+                                            .small();
+                                            if ui.add(ebtn).clicked() {
+                                                toggle_lane_edit(state, route_edit, a.id, enc);
+                                            }
+                                        }
                                         if ui.small_button("Gambar Manual").clicked() {
                                             start_draw(
                                                 state,
@@ -1091,170 +1463,203 @@ pub(crate) fn draw_traffic_port_inspector_cards(
                             }
 
                             ui.separator();
-                            let half_w =
-                                ((ui.available_width() - ui.spacing().item_spacing.x) * 0.5)
-                                    .floor()
-                                    .max(60.0);
+                            // Rute Kapal Datang (Cyan) — Gambar/Ulang + Edit Titik + Hapus
+                            let arr_ok = berth.vessel_arrival_geom.len() >= 2;
+                            let arr_enc = PortLaneRef::BerthVesselArrival(b_idx).encode();
+                            let arr_editing = route_edit.editing_anim_id == Some(a.id)
+                                && route_edit.traffic_lane_idx == Some(arr_enc);
                             ui.horizontal(|ui| {
-                                let arr_ok = berth.vessel_arrival_geom.len() >= 2;
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new(if arr_ok {
-                                                "Kapal Datang [OK]"
+                                ui.label(
+                                    egui::RichText::new(if arr_ok {
+                                        format!(
+                                            "Kapal Datang ({} ttk)",
+                                            berth.vessel_arrival_geom.len()
+                                        )
+                                    } else {
+                                        "Kapal Datang (kosong)".to_string()
+                                    })
+                                    .size(9.5)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(34, 211, 238)),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if arr_ok
+                                            && ui
+                                                .small_button(
+                                                    egui::RichText::new("X").color(
+                                                        egui::Color32::from_rgb(248, 113, 113),
+                                                    ),
+                                                )
+                                                .on_hover_text("Hapus jalur Kapal Datang")
+                                                .clicked()
+                                        {
+                                            berth.vessel_arrival_geom.clear();
+                                            if arr_editing {
+                                                route_edit.clear();
+                                            }
+                                            state.port_vessel_preview = None;
+                                            dirty = true;
+                                        }
+                                        if arr_ok {
+                                            let ebtn = egui::Button::new(
+                                                egui::RichText::new(if arr_editing {
+                                                    "Selesai"
+                                                } else {
+                                                    "Edit"
+                                                })
+                                                .size(9.5)
+                                                .color(egui::Color32::WHITE),
+                                            )
+                                            .fill(if arr_editing {
+                                                egui::Color32::from_rgb(5, 150, 105)
                                             } else {
-                                                "+ Kapal Datang"
+                                                egui::Color32::from_rgb(51, 65, 85)
+                                            })
+                                            .small();
+                                            if ui
+                                                .add(ebtn)
+                                                .on_hover_text(
+                                                    "Edit titik jalur Kapal Datang langsung di peta",
+                                                )
+                                                .clicked()
+                                            {
+                                                toggle_lane_edit(state, route_edit, a.id, arr_enc);
+                                            }
+                                        }
+                                        let dbtn = egui::Button::new(
+                                            egui::RichText::new(if arr_ok {
+                                                "Ulang"
+                                            } else {
+                                                "+ Gambar"
                                             })
                                             .size(9.5)
                                             .color(egui::Color32::WHITE),
                                         )
                                         .fill(egui::Color32::from_rgb(8, 145, 178))
-                                        .min_size(egui::vec2(half_w, 22.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    start_draw(
-                                        state,
-                                        DrawingPortKind::BerthVesselArrival(b_idx),
-                                        "Zona 3: Gambar Rute Kapal Datang (Cyan -> titik sandar), tekan Enter.",
-                                    );
-                                }
-                                let dep_ok = berth.vessel_departure_geom.len() >= 2;
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new(if dep_ok {
-                                                "Kapal Pergi [OK]"
+                                        .small();
+                                        if ui.add(dbtn).clicked() {
+                                            start_draw(
+                                                state,
+                                                DrawingPortKind::BerthVesselArrival(b_idx),
+                                                "Zona 3: Gambar Rute Kapal Datang (Cyan -> titik sandar), tekan Enter.",
+                                            );
+                                        }
+                                    },
+                                );
+                            });
+
+                            // Rute Kapal Pergi (Kuning) — Gambar/Ulang + Edit Titik + Hapus
+                            let dep_ok = berth.vessel_departure_geom.len() >= 2;
+                            let dep_enc = PortLaneRef::BerthVesselDeparture(b_idx).encode();
+                            let dep_editing = route_edit.editing_anim_id == Some(a.id)
+                                && route_edit.traffic_lane_idx == Some(dep_enc);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(if dep_ok {
+                                        format!(
+                                            "Kapal Pergi ({} ttk)",
+                                            berth.vessel_departure_geom.len()
+                                        )
+                                    } else {
+                                        "Kapal Pergi (kosong)".to_string()
+                                    })
+                                    .size(9.5)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(250, 204, 21)),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if dep_ok
+                                            && ui
+                                                .small_button(
+                                                    egui::RichText::new("X").color(
+                                                        egui::Color32::from_rgb(248, 113, 113),
+                                                    ),
+                                                )
+                                                .on_hover_text("Hapus jalur Kapal Pergi")
+                                                .clicked()
+                                        {
+                                            berth.vessel_departure_geom.clear();
+                                            if dep_editing {
+                                                route_edit.clear();
+                                            }
+                                            dirty = true;
+                                        }
+                                        if dep_ok {
+                                            let ebtn = egui::Button::new(
+                                                egui::RichText::new(if dep_editing {
+                                                    "Selesai"
+                                                } else {
+                                                    "Edit"
+                                                })
+                                                .size(9.5)
+                                                .color(egui::Color32::WHITE),
+                                            )
+                                            .fill(if dep_editing {
+                                                egui::Color32::from_rgb(5, 150, 105)
                                             } else {
-                                                "+ Kapal Pergi"
+                                                egui::Color32::from_rgb(51, 65, 85)
+                                            })
+                                            .small();
+                                            if ui
+                                                .add(ebtn)
+                                                .on_hover_text(
+                                                    "Edit titik jalur Kapal Pergi langsung di peta",
+                                                )
+                                                .clicked()
+                                            {
+                                                toggle_lane_edit(state, route_edit, a.id, dep_enc);
+                                            }
+                                        }
+                                        let dbtn = egui::Button::new(
+                                            egui::RichText::new(if dep_ok {
+                                                "Ulang"
+                                            } else {
+                                                "+ Gambar"
                                             })
                                             .size(9.5)
                                             .color(egui::Color32::WHITE),
                                         )
                                         .fill(egui::Color32::from_rgb(202, 138, 4))
-                                        .min_size(egui::vec2(half_w, 22.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    start_draw(
-                                        state,
-                                        DrawingPortKind::BerthVesselDeparture(b_idx),
-                                        "Zona 3: Gambar Rute Kapal Pergi (Kuning, dari titik sandar ke laut), tekan Enter.",
-                                    );
-                                }
+                                        .small();
+                                        if ui.add(dbtn).clicked() {
+                                            start_draw(
+                                                state,
+                                                DrawingPortKind::BerthVesselDeparture(b_idx),
+                                                "Zona 3: Gambar Rute Kapal Pergi (Kuning, dari titik sandar ke laut), tekan Enter.",
+                                            );
+                                        }
+                                    },
+                                );
                             });
 
                             ui.add_space(4.0);
                             ui.label(
                                 egui::RichText::new(if berth.vessel_pool.is_empty() {
-                                    "Pool Kapal Dermaga (kosong -> pakai Pool Kapal Default di Tab Z4)"
+                                    "Pool Kapal Khusus Dermaga (kosong -> pakai Pool Kapal Default di Tab Z4)"
                                         .to_string()
                                 } else {
                                     format!("Pool Kapal Khusus Dermaga ({})", berth.vessel_pool.len())
                                 })
-                                .size(9.5)
-                                .color(egui::Color32::from_rgb(148, 163, 184)),
+                                .size(10.0)
+                                .strong()
+                                .color(egui::Color32::from_rgb(226, 232, 240)),
                             );
-                            let mut rm_ship = None;
-                            for (si, ship) in berth.vessel_pool.iter_mut().enumerate() {
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(&ship.name).size(9.5));
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui.small_button("X").clicked() {
-                                                rm_ship = Some(si);
-                                            }
-                                            if numeric_spinner_u32_w(
-                                                ui,
-                                                ("port_bship_cap", b_idx, si),
-                                                &mut ship.capacity,
-                                                68.0,
-                                                1,
-                                                500,
-                                                5,
-                                                0.1,
-                                            ) {
-                                                dirty = true;
-                                            }
-                                        },
-                                    );
-                                });
-                                ui.horizontal(|ui| {
-                                    for mode in VesselActivityMode::ALL {
-                                        if ui
-                                            .selectable_label(
-                                                ship.activity_mode == *mode,
-                                                mode.label(),
-                                            )
-                                            .clicked()
-                                        {
-                                            ship.activity_mode = *mode;
-                                            dirty = true;
-                                        }
-                                    }
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("Sandar").size(9.5));
-                                    if numeric_spinner_w(
-                                        ui,
-                                        ("port_bship_dry", b_idx, si),
-                                        &mut ship.dock_rot_y_deg,
-                                        66.0,
-                                        SpinnerConfig {
-                                            min: -180.0,
-                                            max: 180.0,
-                                            step: 15.0,
-                                            drag_speed: 1.0,
-                                            decimals: 0,
-                                            suffix: "°",
-                                            wrap_around: false,
-                                        },
-                                    ) {
-                                        dirty = true;
-                                    }
-                                    ui.label(egui::RichText::new("Brgkt").size(9.5));
-                                    if numeric_spinner_w(
-                                        ui,
-                                        ("port_bship_depry", b_idx, si),
-                                        &mut ship.departure_rot_y_deg,
-                                        66.0,
-                                        SpinnerConfig {
-                                            min: -180.0,
-                                            max: 180.0,
-                                            step: 15.0,
-                                            drag_speed: 1.0,
-                                            decimals: 0,
-                                            suffix: "°",
-                                            wrap_around: false,
-                                        },
-                                    ) {
-                                        dirty = true;
-                                    }
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("Jarak Manuver").size(9.5));
-                                    if numeric_spinner_w(
-                                        ui,
-                                        ("port_bship_mand", b_idx, si),
-                                        &mut ship.maneuver_distance_m,
-                                        74.0,
-                                        SpinnerConfig {
-                                            min: 2.0,
-                                            max: 200.0,
-                                            step: 2.0,
-                                            drag_speed: 0.5,
-                                            decimals: 0,
-                                            suffix: "m",
-                                            wrap_around: false,
-                                        },
-                                    ) {
-                                        dirty = true;
-                                    }
-                                });
-                            }
-                            if let Some(si) = rm_ship {
-                                berth.vessel_pool.remove(si);
+                            let has_this_berth = berth.vessel_arrival_geom.len() >= 2;
+                            if draw_port_vessel_pool_cards(
+                                ui,
+                                state,
+                                a.id,
+                                b_idx,
+                                has_this_berth,
+                                false,
+                                &mut berth.vessel_pool,
+                                editable,
+                                "port_bship",
+                            ) {
                                 dirty = true;
                             }
                         });
@@ -1263,6 +1668,7 @@ pub(crate) fn draw_traffic_port_inspector_cards(
 
                 if delete_this_berth {
                     cfg.berths.remove(b_idx);
+                    state.port_vessel_preview = None;
                     if state.port_selected_berth_idx > 0
                         && state.port_selected_berth_idx >= cfg.berths.len()
                     {
@@ -1277,13 +1683,96 @@ pub(crate) fn draw_traffic_port_inspector_cards(
             section_frame(
                 ui,
                 &format!(
-                    "Zona 4 — Jalur Keluar Bongkar Bersama ({})",
+                    "Zona 4A — Penghubung Bongkar / Kolektor ({})",
+                    cfg.unload_connector_lanes.len()
+                ),
+                |ui| {
+                    ui.label(
+                        egui::RichText::new(
+                            "Hubungkan titik akhir jalur Bongkar tiap dermaga ke titik awal Keluar Bersama. Bisa 1 garis panjang (T-Junction otomatis di depan semua dermaga) atau beberapa cabang yang saling auto-snap — mobil otomatis antre bergantian di persimpangan!",
+                        )
+                        .size(9.5)
+                        .color(egui::Color32::from_rgb(240, 171, 252)),
+                    );
+                    ui.add_space(4.0);
+                    ui.add_enabled_ui(editable, |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("+ Gambar Penghubung Bongkar (Auto-Snap)")
+                                        .size(10.0)
+                                        .strong()
+                                        .color(egui::Color32::WHITE),
+                                )
+                                .fill(egui::Color32::from_rgb(192, 38, 211))
+                                .min_size(egui::vec2(ui.available_width(), 24.0)),
+                            )
+                            .clicked()
+                        {
+                            start_draw(
+                                state,
+                                DrawingPortKind::UnloadConnector,
+                                "Zona 4: Gambar Jalur Penghubung Bongkar (Magenta) dari ujung Bongkar / antar cabang menuju awal Keluar Bersama (auto-snap 18m), tekan Enter.",
+                            );
+                        }
+                        let mut rm_conn = None;
+                        for (i, l) in cfg.unload_connector_lanes.iter().enumerate() {
+                            let enc = PortLaneRef::UnloadConnector(i).encode();
+                            let is_ed = route_edit.editing_anim_id == Some(a.id)
+                                && route_edit.traffic_lane_idx == Some(enc);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(&l.name)
+                                        .size(10.0)
+                                        .color(egui::Color32::from_rgb(245, 208, 254)),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.small_button("X").clicked() {
+                                            rm_conn = Some(i);
+                                        }
+                                        let ebtn = egui::Button::new(
+                                            egui::RichText::new(if is_ed {
+                                                "Selesai"
+                                            } else {
+                                                "Edit"
+                                            })
+                                            .size(9.5)
+                                            .color(egui::Color32::WHITE),
+                                        )
+                                        .fill(if is_ed {
+                                            egui::Color32::from_rgb(5, 150, 105)
+                                        } else {
+                                            egui::Color32::from_rgb(51, 65, 85)
+                                        })
+                                        .small();
+                                        if ui.add(ebtn).clicked() {
+                                            toggle_lane_edit(state, route_edit, a.id, enc);
+                                        }
+                                    },
+                                );
+                            });
+                        }
+                        if let Some(i) = rm_conn {
+                            cfg.unload_connector_lanes.remove(i);
+                            route_edit.clear();
+                            dirty = true;
+                        }
+                    });
+                },
+            );
+
+            section_frame(
+                ui,
+                &format!(
+                    "Zona 4B — Jalur Keluar Bongkar Bersama ({})",
                     cfg.unload_exit_lanes.len()
                 ),
                 |ui| {
                     ui.label(
                         egui::RichText::new(
-                            "Opsional: kendaraan hasil bongkar dari semua dermaga (MB & LCM) akan menyatu keluar lewat koridor ini.",
+                            "Opsional: koridor utama keluar pelabuhan tempat semua kendaraan bongkar dari Penghubung / Dermaga menyatu keluar.",
                         )
                         .size(9.5)
                         .color(egui::Color32::from_rgb(148, 163, 184)),
@@ -1310,6 +1799,9 @@ pub(crate) fn draw_traffic_port_inspector_cards(
                         }
                         let mut rm = None;
                         for (i, l) in cfg.unload_exit_lanes.iter().enumerate() {
+                            let enc = PortLaneRef::UnloadExit(i).encode();
+                            let is_ed = route_edit.editing_anim_id == Some(a.id)
+                                && route_edit.traffic_lane_idx == Some(enc);
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(&l.name).size(10.0));
                                 ui.with_layout(
@@ -1318,12 +1810,23 @@ pub(crate) fn draw_traffic_port_inspector_cards(
                                         if ui.small_button("X").clicked() {
                                             rm = Some(i);
                                         }
-                                        if ui.small_button("Edit").clicked() {
-                                            enter_lane_edit(
-                                                route_edit,
-                                                a.id,
-                                                PortLaneRef::UnloadExit(i).encode(),
-                                            );
+                                        let ebtn = egui::Button::new(
+                                            egui::RichText::new(if is_ed {
+                                                "Selesai"
+                                            } else {
+                                                "Edit"
+                                            })
+                                            .size(9.5)
+                                            .color(egui::Color32::WHITE),
+                                        )
+                                        .fill(if is_ed {
+                                            egui::Color32::from_rgb(5, 150, 105)
+                                        } else {
+                                            egui::Color32::from_rgb(51, 65, 85)
+                                        })
+                                        .small();
+                                        if ui.add(ebtn).clicked() {
+                                            toggle_lane_edit(state, route_edit, a.id, enc);
                                         }
                                     },
                                 );
@@ -1331,7 +1834,105 @@ pub(crate) fn draw_traffic_port_inspector_cards(
                         }
                         if let Some(i) = rm {
                             cfg.unload_exit_lanes.remove(i);
+                            route_edit.clear();
                             dirty = true;
+                        }
+
+                        ui.add_space(4.0);
+                        ui.separator();
+                        if ui
+                            .checkbox(
+                                &mut cfg.exit_random_speed_overtake,
+                                "Kecepatan Acak & Saling Salip di Jalur Keluar",
+                            )
+                            .on_hover_text(
+                                "Saat kendaraan masuk Jalur Keluar Bersama, kecepatannya diacak (mobil/motor lebih cepat dari truk) sehingga bisa saling menyalip dengan mulus.",
+                            )
+                            .changed()
+                        {
+                            dirty = true;
+                        }
+                        if cfg.exit_random_speed_overtake {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("Min").size(9.5));
+                                if numeric_spinner_w(
+                                    ui,
+                                    "port_ex_vmin",
+                                    &mut cfg.exit_speed_min_mps,
+                                    74.0,
+                                    SpinnerConfig {
+                                        min: 2.0,
+                                        max: 40.0,
+                                        step: 0.5,
+                                        drag_speed: 0.1,
+                                        decimals: 1,
+                                        suffix: "m/s",
+                                        wrap_around: false,
+                                    },
+                                ) {
+                                    if cfg.exit_speed_max_mps < cfg.exit_speed_min_mps {
+                                        cfg.exit_speed_max_mps = cfg.exit_speed_min_mps;
+                                    }
+                                    dirty = true;
+                                }
+                                ui.label(egui::RichText::new("Max").size(9.5));
+                                if numeric_spinner_w(
+                                    ui,
+                                    "port_ex_vmax",
+                                    &mut cfg.exit_speed_max_mps,
+                                    74.0,
+                                    SpinnerConfig {
+                                        min: 2.0,
+                                        max: 50.0,
+                                        step: 0.5,
+                                        drag_speed: 0.1,
+                                        decimals: 1,
+                                        suffix: "m/s",
+                                        wrap_around: false,
+                                    },
+                                ) {
+                                    if cfg.exit_speed_min_mps > cfg.exit_speed_max_mps {
+                                        cfg.exit_speed_min_mps = cfg.exit_speed_max_mps;
+                                    }
+                                    dirty = true;
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("Lebar Salip").size(9.5));
+                                if numeric_spinner_w(
+                                    ui,
+                                    "port_ex_lat",
+                                    &mut cfg.exit_overtake_offset_m,
+                                    72.0,
+                                    SpinnerConfig {
+                                        min: 1.8,
+                                        max: 8.0,
+                                        step: 0.2,
+                                        drag_speed: 0.05,
+                                        decimals: 1,
+                                        suffix: "m",
+                                        wrap_around: false,
+                                    },
+                                ) {
+                                    dirty = true;
+                                }
+                                ui.label(egui::RichText::new("Sisi").size(9.5));
+                                for side in OvertakeSide::ALL {
+                                    if ui
+                                        .selectable_label(
+                                            cfg.exit_overtake_side == *side,
+                                            match side {
+                                                OvertakeSide::Right => "Kanan",
+                                                OvertakeSide::Left => "Kiri",
+                                            },
+                                        )
+                                        .clicked()
+                                    {
+                                        cfg.exit_overtake_side = *side;
+                                        dirty = true;
+                                    }
+                                }
+                            });
                         }
                     });
                 },
@@ -1341,192 +1942,30 @@ pub(crate) fn draw_traffic_port_inspector_cards(
                 ui,
                 &format!("Pool Kapal 3D Default ({})", cfg.default_vessel_pool.len()),
                 |ui| {
-                    ui.add_enabled_ui(editable, |ui| {
-                        let mut rm_v = None;
-                        for (i, v) in cfg.default_vessel_pool.iter_mut().enumerate() {
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(&v.name).size(10.0));
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.small_button("X").clicked() {
-                                            rm_v = Some(i);
-                                        }
-                                        if numeric_spinner_u32_w(
-                                            ui,
-                                            ("port_dv_cap", i),
-                                            &mut v.capacity,
-                                            70.0,
-                                            1,
-                                            500,
-                                            5,
-                                            0.1,
-                                        ) {
-                                            dirty = true;
-                                        }
-                                    },
-                                );
-                            });
-                            ui.horizontal(|ui| {
-                                for mode in VesselActivityMode::ALL {
-                                    if ui
-                                        .selectable_label(v.activity_mode == *mode, mode.label())
-                                        .clicked()
-                                    {
-                                        v.activity_mode = *mode;
-                                        dirty = true;
-                                    }
-                                }
-                                if v.activity_mode == VesselActivityMode::UnloadThenLoad {
-                                    if numeric_spinner_u32_w(
-                                        ui,
-                                        ("port_dv_unl", i),
-                                        &mut v.unload_count,
-                                        64.0,
-                                        1,
-                                        200,
-                                        2,
-                                        0.1,
-                                    ) {
-                                        dirty = true;
-                                    }
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("Scale").size(9.5));
-                                if numeric_spinner_w(
-                                    ui,
-                                    ("port_dv_sc", i),
-                                    &mut v.scale,
-                                    68.0,
-                                    SpinnerConfig {
-                                        min: 0.05,
-                                        max: 20.0,
-                                        step: 0.1,
-                                        drag_speed: 0.02,
-                                        decimals: 2,
-                                        suffix: "x",
-                                        wrap_around: false,
-                                    },
-                                ) {
-                                    dirty = true;
-                                }
-                                ui.label(egui::RichText::new("Jalan").size(9.5));
-                                if numeric_spinner_w(
-                                    ui,
-                                    ("port_dv_yaw", i),
-                                    &mut v.rot_y_offset_deg,
-                                    66.0,
-                                    SpinnerConfig {
-                                        min: 0.0,
-                                        max: 360.0,
-                                        step: 15.0,
-                                        drag_speed: 0.5,
-                                        decimals: 0,
-                                        suffix: "°",
-                                        wrap_around: true,
-                                    },
-                                ) {
-                                    dirty = true;
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("Sandar").size(9.5));
-                                if numeric_spinner_w(
-                                    ui,
-                                    ("port_dv_dry", i),
-                                    &mut v.dock_rot_y_deg,
-                                    66.0,
-                                    SpinnerConfig {
-                                        min: -180.0,
-                                        max: 180.0,
-                                        step: 15.0,
-                                        drag_speed: 1.0,
-                                        decimals: 0,
-                                        suffix: "°",
-                                        wrap_around: false,
-                                    },
-                                ) {
-                                    dirty = true;
-                                }
-                                ui.label(egui::RichText::new("Brgkt").size(9.5));
-                                if numeric_spinner_w(
-                                    ui,
-                                    ("port_dv_depry", i),
-                                    &mut v.departure_rot_y_deg,
-                                    66.0,
-                                    SpinnerConfig {
-                                        min: -180.0,
-                                        max: 180.0,
-                                        step: 15.0,
-                                        drag_speed: 1.0,
-                                        decimals: 0,
-                                        suffix: "°",
-                                        wrap_around: false,
-                                    },
-                                ) {
-                                    dirty = true;
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("Manuver").size(9.5));
-                                if numeric_spinner_w(
-                                    ui,
-                                    ("port_dv_mand", i),
-                                    &mut v.maneuver_distance_m,
-                                    74.0,
-                                    SpinnerConfig {
-                                        min: 2.0,
-                                        max: 200.0,
-                                        step: 2.0,
-                                        drag_speed: 0.5,
-                                        decimals: 0,
-                                        suffix: "m",
-                                        wrap_around: false,
-                                    },
-                                ) {
-                                    dirty = true;
-                                }
-                            });
-                            ui.separator();
-                        }
-                        if let Some(i) = rm_v {
-                            cfg.default_vessel_pool.remove(i);
-                            dirty = true;
-                        }
-
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Tambah Kapal:").size(10.0));
-                            ui.text_edit_singleline(&mut state.boarding_vessel_search);
+                    let preview_berth_idx = cfg
+                        .berths
+                        .get(state.port_selected_berth_idx)
+                        .filter(|b| b.vessel_arrival_geom.len() >= 2)
+                        .map(|_| state.port_selected_berth_idx)
+                        .or_else(|| {
+                            cfg.berths
+                                .iter()
+                                .position(|b| b.vessel_arrival_geom.len() >= 2)
                         });
-                        let q = state.boarding_vessel_search.trim().to_lowercase();
-                        egui::ScrollArea::vertical()
-                            .id_salt("port_vessel_catalog_scroll")
-                            .max_height(100.0)
-                            .show(ui, |ui| {
-                                for m in &state.catalog {
-                                    if !m.ready || !state.is_model_path_allowed(&m.model_path) {
-                                        continue;
-                                    }
-                                    if !q.is_empty()
-                                        && !m.name.to_lowercase().contains(&q)
-                                        && !m.category.to_lowercase().contains(&q)
-                                    {
-                                        continue;
-                                    }
-                                    if ui.small_button(format!("+ {}", m.name)).clicked() {
-                                        let mut entry = BoardingVesselEntry::new(
-                                            m.model_path.clone(),
-                                            m.name.clone(),
-                                            35,
-                                        );
-                                        entry.rot_y_offset_deg = m.default_rotation_deg[1];
-                                        cfg.default_vessel_pool.push(entry);
-                                        dirty = true;
-                                    }
-                                }
-                            });
-                    });
+                    let has_any_berth = preview_berth_idx.is_some();
+                    if draw_port_vessel_pool_cards(
+                        ui,
+                        state,
+                        a.id,
+                        preview_berth_idx.unwrap_or(0),
+                        has_any_berth,
+                        true,
+                        &mut cfg.default_vessel_pool,
+                        editable,
+                        "port_dv",
+                    ) {
+                        dirty = true;
+                    }
                 },
             );
         }

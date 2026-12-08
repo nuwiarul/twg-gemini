@@ -2,8 +2,10 @@ use twg_shared::{
     geo::GeoAnchor,
     traffic_anim::TrafficVehicleEntry,
     traffic_staging::{
-        StagingLane, StagingLaneRef, StagingPairedLane, TrafficStagingConfig,
-        TrafficStagingSimEngine, preview_auto_56_67_bridges, preview_auto_zone34_bridges,
+        BufferEntryMode, StagingLane, StagingLaneRef, StagingLayoutMode, StagingLiveAction,
+        StagingPairedLane, TrafficStagingConfig, TrafficStagingSimEngine,
+        build_auto_blue_feeder_lane, build_parallel_staging_lane, preview_auto_56_67_bridges,
+        preview_auto_zone34_bridges,
     },
 };
 use uuid::Uuid;
@@ -231,6 +233,7 @@ fn lane_ref_roundtrip() {
         StagingLaneRef::Stage45(2),
         StagingLaneRef::Stage56(2),
         StagingLaneRef::Stage67(0),
+        StagingLaneRef::Bypass(2),
     ] {
         assert_eq!(StagingLaneRef::decode(r.encode()), r);
     }
@@ -422,4 +425,436 @@ fn staging_stop_spawn_drains_and_resumes() {
         st_resumed.total_vehicles > 0,
         "Expected vehicles to resume spawning after Resume Spawn"
     );
+}
+
+fn sample_filter_bypass_config(anchor: GeoAnchor) -> TrafficStagingConfig {
+    // Matches the user's exact 4-color diagram:
+    // Orange (Spawn) -> Green (Filtered: Truck & Bus) OR Blue (3 parallel Buffer) -> Pink (L-collector)
+    let orange = StagingLane::new(
+        "Spawn 1",
+        vec![pt(anchor, -95.0, 40.0), pt(anchor, -40.0, 40.0)],
+    );
+    let green = StagingLane::new(
+        "Filter Hijau 1",
+        vec![pt(anchor, -38.0, 40.0), pt(anchor, 65.0, 40.0)],
+    );
+    let blue1 = StagingLane::new(
+        "Buffer 1",
+        vec![pt(anchor, -38.0, 0.0), pt(anchor, 20.0, 0.0)],
+    );
+    let blue2 = build_parallel_staging_lane(&blue1, 12.0, true, "Buffer 2").unwrap();
+    let blue3 = build_parallel_staging_lane(&blue2, 12.0, true, "Buffer 3").unwrap();
+    let pink = StagingLane::new(
+        "Akhir Pink 1",
+        vec![
+            pt(anchor, 22.0, 0.0),
+            pt(anchor, 22.0, 12.0),
+            pt(anchor, 22.0, 24.0),
+            pt(anchor, 65.0, 24.0),
+        ],
+    );
+
+    TrafficStagingConfig {
+        layout_mode: StagingLayoutMode::FilterBypass,
+        stage_12_lanes: vec![orange],
+        bypass_lanes: vec![green],
+        stage_23_lanes: vec![blue1, blue2, blue3],
+        stage_67_lanes: vec![pink],
+        bypass_model_paths: vec![
+            "models/kendaraans/truck.glb".into(),
+            "models/kendaraans/bus.glb".into(),
+        ],
+        vehicle_pool: vec![
+            TrafficVehicleEntry {
+                model_path: "models/kendaraans/avanza.glb".into(),
+                name: "Avanza".into(),
+                scale: 1.0,
+                length_m: 4.5,
+                weight: 2.0,
+                rot_y_offset_deg: 0.0,
+            },
+            TrafficVehicleEntry {
+                model_path: "models/kendaraans/truck.glb".into(),
+                name: "Truk".into(),
+                scale: 1.0,
+                length_m: 8.0,
+                weight: 1.0,
+                rot_y_offset_deg: 0.0,
+            },
+            TrafficVehicleEntry {
+                model_path: "models/kendaraans/bus.glb".into(),
+                name: "Bus".into(),
+                scale: 1.0,
+                length_m: 9.5,
+                weight: 1.0,
+                rot_y_offset_deg: 0.0,
+            },
+        ],
+        exit_pause_sec: 3.0,
+        exit_batch_count: 5,
+        green_exit_pause_sec: 2.5,
+        green_exit_batch_count: 2,
+        stage23_batch_size: 2,
+        cruise_speed_mps: 9.0,
+        crossing_speed_mps: 7.0,
+        min_safe_gap_m: 2.0,
+        spawn_interval_sec: 1.0,
+        prefill_initial: true,
+        seed: 909090,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn filter_bypass_routes_filtered_models_to_green_and_others_to_blue_pink_with_independent_holds() {
+    let anchor = GeoAnchor::new(114.435, -8.165);
+    let cfg = sample_filter_bypass_config(anchor);
+    assert!(cfg.is_filter_bypass());
+    assert!(cfg.has_playable_setup());
+
+    // Auto-preview should project all 3 Blue lanes onto the L-shaped Pink collector
+    let pink_merges = preview_auto_56_67_bridges(&cfg, anchor);
+    assert_eq!(pink_merges.len(), 3);
+
+    let mut eng = TrafficStagingSimEngine::new(&cfg, anchor);
+
+    // At t = 1.0s (inside both hold durations), BOTH Green and Pink hold vehicles with 0 exited!
+    eng.advance_to(1.0);
+    let st1 = eng.live_status();
+    assert!(st1.is_filter_bypass);
+    assert_eq!(st1.total_exited_green, 0);
+    assert_eq!(st1.total_exited_pink, 0);
+    assert!(st1.count_bypass >= 3, "Green lane should be holding filtered vehicles");
+    assert!(st1.count_23 >= 6, "Blue Buffer lanes should hold non-filtered vehicles");
+    assert!(st1.count_67 >= 3, "Pink collector should hold non-filtered vehicles");
+
+    // Advance 45 seconds and strictly verify vehicle-type filtering on BOTH branches!
+    for step in 2..=450 {
+        let t = step as f64 * 0.1;
+        eng.advance_to(t);
+        for p in eng.active_poses() {
+            // Vehicles cleanly inside Green lane (x > -30, z > 36) MUST ONLY be Truck or Bus!
+            if p.x > -30.0 && p.z > 36.0 {
+                assert!(
+                    p.model_path.contains("truck") || p.model_path.contains("bus"),
+                    "At t={t:.1}s, non-filtered model '{}' entered Green bypass lane!",
+                    p.model_path
+                );
+            }
+            // Vehicles cleanly inside Blue/Pink buffer zone (x > -30, z < 28) MUST ONLY be Avanza!
+            if p.x > -30.0 && p.z < 28.0 {
+                assert!(
+                    p.model_path.contains("avanza"),
+                    "At t={t:.1}s, filtered model '{}' entered Blue/Pink buffer instead of Green!",
+                    p.model_path
+                );
+            }
+        }
+    }
+
+    let st_end = eng.live_status();
+    assert!(
+        st_end.total_exited_green >= 4,
+        "Expected filtered vehicles to exit Green end after hold, got {}",
+        st_end.total_exited_green
+    );
+    assert!(
+        st_end.total_exited_pink >= 6,
+        "Expected buffer vehicles to exit Pink end after hold, got {}",
+        st_end.total_exited_pink
+    );
+}
+
+#[test]
+fn filter_bypass_live_green_and_pink_free_flow_syncs_deterministically() {
+    let anchor = GeoAnchor::new(114.435, -8.165);
+    let cfg = sample_filter_bypass_config(anchor);
+    let mut op = TrafficStagingSimEngine::new(&cfg, anchor);
+    let mut big = TrafficStagingSimEngine::new(&cfg, anchor);
+
+    let events = vec![
+        (2.0, StagingLiveAction::SetGreenFreeFlow { active: true }),
+        (4.0, StagingLiveAction::SetPinkFreeFlow { active: true }),
+    ];
+
+    op.advance_to_with_events(18.0, &events);
+    big.advance_to_with_events(18.0, &events);
+
+    let st = op.live_status();
+    assert!(st.green_free_flow);
+    assert!(st.pink_free_flow);
+    assert!(st.total_exited_green >= 5);
+    assert!(st.total_exited_pink >= 8);
+
+    let p1 = op.active_poses();
+    let p2 = big.active_poses();
+    assert_eq!(p1.len(), p2.len());
+    for (a, b) in p1.iter().zip(p2.iter()) {
+        assert_eq!(a.vehicle_id, b.vehicle_id);
+        assert_eq!(a.x.to_bits(), b.x.to_bits());
+        assert_eq!(a.z.to_bits(), b.z.to_bits());
+    }
+}
+
+#[test]
+fn filter_bypass_shared_feeder_routes_along_editable_feeder_into_all_blue_lanes_without_overlap() {
+    assert_eq!(
+        StagingLaneRef::decode(StagingLaneRef::BlueFeeder(3).encode()),
+        StagingLaneRef::BlueFeeder(3)
+    );
+
+    let anchor = GeoAnchor::new(114.435, -8.165);
+    // Reproduce the user's exact street layout (highway on the right, 1 horizontal feeder going left,
+    // 3 vertical Blue alleys going up into Pink!)
+    let orange = StagingLane::new(
+        "Spawn 1",
+        vec![pt(anchor, 80.0, 50.0), pt(anchor, 80.0, 0.0)],
+    );
+    let green = StagingLane::new(
+        "Filter Hijau 1",
+        vec![pt(anchor, 80.0, -2.0), pt(anchor, 80.0, -70.0)],
+    );
+    let blue1 = StagingLane::new(
+        "Buffer 1",
+        vec![pt(anchor, 45.0, 0.0), pt(anchor, 45.0, -60.0)],
+    );
+    let blue2 = StagingLane::new(
+        "Buffer 2",
+        vec![pt(anchor, 10.0, 0.0), pt(anchor, 10.0, -60.0)],
+    );
+    let blue3 = StagingLane::new(
+        "Buffer 3",
+        vec![pt(anchor, -25.0, 0.0), pt(anchor, -25.0, -60.0)],
+    );
+    let pink = StagingLane::new(
+        "Akhir Pink 1",
+        vec![
+            pt(anchor, -25.0, -63.0),
+            pt(anchor, 10.0, -63.0),
+            pt(anchor, 45.0, -63.0),
+            pt(anchor, 45.0, -110.0),
+        ],
+    );
+
+    let mut cfg = TrafficStagingConfig {
+        layout_mode: StagingLayoutMode::FilterBypass,
+        buffer_entry_mode: BufferEntryMode::SharedFeeder,
+        stage_12_lanes: vec![orange],
+        bypass_lanes: vec![green],
+        stage_23_lanes: vec![blue1, blue2, blue3],
+        stage_67_lanes: vec![pink],
+        bypass_model_paths: vec!["models/kendaraans/truck.glb".into()],
+        vehicle_pool: vec![
+            TrafficVehicleEntry {
+                model_path: "models/kendaraans/avanza.glb".into(),
+                name: "Avanza".into(),
+                scale: 1.0,
+                length_m: 4.5,
+                weight: 2.0,
+                rot_y_offset_deg: 0.0,
+            },
+            TrafficVehicleEntry {
+                model_path: "models/kendaraans/bus.glb".into(),
+                name: "Bus".into(),
+                scale: 1.0,
+                length_m: 11.0,
+                weight: 1.5,
+                rot_y_offset_deg: 0.0,
+            },
+            TrafficVehicleEntry {
+                model_path: "models/kendaraans/truck.glb".into(),
+                name: "Truck".into(),
+                scale: 1.0,
+                length_m: 9.0,
+                weight: 2.0,
+                rot_y_offset_deg: 0.0,
+            },
+        ],
+        green_exit_pause_sec: 1.0,
+        green_exit_batch_count: 5,
+        exit_pause_sec: 1.0,
+        exit_batch_count: 8,
+        cruise_speed_mps: 12.0,
+        crossing_speed_mps: 10.0,
+        spawn_interval_sec: 0.6,
+        prefill_initial: false,
+        ..TrafficStagingConfig::default()
+    };
+
+    // Auto-build the 1 editable feeder polyline from Orange end through Blue 1, 2, 3 starts!
+    let auto_feeder = build_auto_blue_feeder_lane(&cfg).expect("Auto feeder must be created");
+    assert_eq!(
+        auto_feeder.geom.len(),
+        4,
+        "Feeder should have 4 points: Orange end + 3 Blue starts"
+    );
+    cfg.blue_feeder_lanes = vec![auto_feeder];
+    assert!(cfg.has_playable_setup());
+    assert!(cfg.missing_parts_labels().is_empty());
+
+    let mut op = TrafficStagingSimEngine::new(&cfg, anchor);
+    let mut big = TrafficStagingSimEngine::new(&cfg, anchor);
+
+    let mut saw_blue1 = false;
+    let mut saw_blue2 = false;
+    let mut saw_blue3 = false;
+    let mut saw_green = false;
+
+    for step in 1..=130 {
+        let t = step as f64 * 0.5;
+        op.advance_to(t);
+        let poses = op.active_poses();
+        for p in &poses {
+            if p.z < -12.0 && p.z > -55.0 {
+                if (p.x - 80.0).abs() < 4.0 {
+                    saw_green = true;
+                    assert!(
+                        p.model_path.contains("truck"),
+                        "Only truck should enter Green bypass, saw {}",
+                        p.model_path
+                    );
+                } else if (p.x - 45.0).abs() < 4.0 {
+                    saw_blue1 = true;
+                    assert!(!p.model_path.contains("truck"));
+                } else if (p.x - 10.0).abs() < 4.0 {
+                    saw_blue2 = true;
+                    assert!(!p.model_path.contains("truck"));
+                } else if (p.x + 25.0).abs() < 4.0 {
+                    saw_blue3 = true;
+                    assert!(!p.model_path.contains("truck"));
+                }
+            }
+        }
+    }
+
+    assert!(saw_green, "Expected trucks on Green bypass");
+    assert!(saw_blue1, "Expected vehicles turning into Blue 1 from SharedFeeder");
+    assert!(saw_blue2, "Expected vehicles turning into Blue 2 from SharedFeeder");
+    assert!(saw_blue3, "Expected vehicles (incl. long buses) reaching farthest Blue 3 from SharedFeeder");
+
+    let st = op.live_status();
+    assert!(
+        st.total_exited_pink >= 6,
+        "Expected vehicles to flow Orange -> SharedFeeder -> Blue -> Pink -> Exit, got {} | status: {:?}",
+        st.total_exited_pink,
+        st
+    );
+    assert!(
+        st.total_exited_green >= 3,
+        "Expected trucks to exit Green, got {} | status: {:?}",
+        st.total_exited_green,
+        st
+    );
+
+    // Verify deterministic Operator vs Layar Besar bit-identity
+    big.advance_to(65.0);
+    let p1 = op.active_poses();
+    let p2 = big.active_poses();
+    assert_eq!(p1.len(), p2.len());
+    for (a, b) in p1.iter().zip(p2.iter()) {
+        assert_eq!(a.vehicle_id, b.vehicle_id);
+        assert_eq!(a.x.to_bits(), b.x.to_bits());
+        assert_eq!(a.z.to_bits(), b.z.to_bits());
+    }
+}
+
+#[test]
+fn cascading_optional_green_filter_and_live_point7_free_flow() {
+    let anchor = GeoAnchor::new(114.435, -8.165);
+    let mut cfg = sample_port_config(anchor);
+    assert_eq!(cfg.layout_mode, StagingLayoutMode::Cascading);
+
+    // Add an optional Green filter bypass lane branching from Stage 1-2 end (x = -60, z = 0)
+    // along z = 55 so trucks bypass stages 2-3..6-7 completely while Avanzas still traverse all 6 stages!
+    cfg.bypass_lanes = vec![StagingLane::new(
+        "Filter Hijau 1",
+        vec![pt(anchor, -58.0, 55.0), pt(anchor, 40.0, 55.0)],
+    )];
+    cfg.bypass_model_paths = vec!["models/kendaraans/truck.glb".into()];
+    cfg.vehicle_pool = vec![
+        TrafficVehicleEntry {
+            model_path: "models/kendaraans/avanza.glb".into(),
+            name: "Avanza".into(),
+            scale: 1.0,
+            length_m: 4.5,
+            weight: 2.0,
+            rot_y_offset_deg: 0.0,
+        },
+        TrafficVehicleEntry {
+            model_path: "models/kendaraans/truck.glb".into(),
+            name: "Truck".into(),
+            scale: 1.0,
+            length_m: 9.0,
+            weight: 2.0,
+            rot_y_offset_deg: 0.0,
+        },
+    ];
+    cfg.exit_pause_sec = 30.0; // Long Point 7 hold until live free-flow flips it to LANCAR!
+    cfg.green_exit_pause_sec = 30.0; // Long Green hold until live free-flow flips it to LANCAR!
+    cfg.prefill_initial = true;
+
+    // Must remain Cascading mode (NOT flipped to FilterBypass!) and be playable
+    assert!(!cfg.is_filter_bypass());
+    assert!(cfg.has_playable_setup());
+    assert!(cfg.missing_parts_labels().is_empty());
+
+    let mut op = TrafficStagingSimEngine::new(&cfg, anchor);
+    let mut big = TrafficStagingSimEngine::new(&cfg, anchor);
+
+    // Phase 1: Both Point 7 & Green are TAHAN (holding) -> 0 exited at t = 6s
+    op.advance_to(6.0);
+    let st_hold = op.live_status();
+    assert!(!st_hold.is_filter_bypass);
+    assert!(st_hold.has_bypass);
+    assert_eq!(st_hold.total_exited_pink, 0);
+    assert_eq!(st_hold.total_exited_green, 0);
+
+    // Verify strict model separation: Green has ONLY trucks, main 6-stage queue (x > -52, z < 20) has ONLY Avanzas!
+    for p in op.active_poses() {
+        if p.z > 40.0 {
+            assert!(
+                p.model_path.contains("truck"),
+                "Non-filtered '{}' entered Green bypass in Cascading mode!",
+                p.model_path
+            );
+        } else if p.x > -52.0 && p.z < 20.0 {
+            assert!(
+                p.model_path.contains("avanza"),
+                "Filtered '{}' entered 6-stage main queue instead of Green bypass!",
+                p.model_path
+            );
+        }
+    }
+
+    // Phase 2: Live-switch Point 7 -> LANCAR at t=8s and Green -> LANCAR at t=10s!
+    let events = vec![
+        (8.0, StagingLiveAction::SetPinkFreeFlow { active: true }),
+        (10.0, StagingLiveAction::SetGreenFreeFlow { active: true }),
+    ];
+    op.advance_to_with_events(26.0, &events);
+    big.advance_to_with_events(26.0, &events);
+
+    let st_open = op.live_status();
+    assert!(st_open.pink_free_flow);
+    assert!(st_open.green_free_flow);
+    assert!(
+        st_open.total_exited_pink >= 6,
+        "Expected Point 7 free-flow to drain Cascading queue, got {}",
+        st_open.total_exited_pink
+    );
+    assert!(
+        st_open.total_exited_green >= 3,
+        "Expected Green free-flow to drain Cascading bypass, got {}",
+        st_open.total_exited_green
+    );
+
+    // Deterministic bit-identity Operator vs Layar Besar
+    let p1 = op.active_poses();
+    let p2 = big.active_poses();
+    assert_eq!(p1.len(), p2.len());
+    for (a, b) in p1.iter().zip(p2.iter()) {
+        assert_eq!(a.vehicle_id, b.vehicle_id);
+        assert_eq!(a.x.to_bits(), b.x.to_bits());
+        assert_eq!(a.z.to_bits(), b.z.to_bits());
+    }
 }

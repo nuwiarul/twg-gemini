@@ -517,19 +517,23 @@ pub fn draw_projected_labels(
             ToolMode::DrawTrafficStagingLane => format!(
                 "Gambar {} ({} titik) — Min 2 titik, Enter selesai, Backspace undo, Esc batal",
                 match state.drawing_staging_target {
-                    Some((_, DrawingStagingKind::Stage12)) => "Jalur 1-2 Pendekat (Antrean Berantai)",
-                    Some((_, DrawingStagingKind::Stage23)) => "Jalur 2-3 Antre D-G (Antrean Berantai)",
+                    Some((_, DrawingStagingKind::Stage12)) => "Jalur Spawn / 1-2 (Antrean Berantai)",
+                    Some((_, DrawingStagingKind::Bypass)) => "Garis Hijau Filter Bypass (Antrean Filter)",
+                    Some((_, DrawingStagingKind::BlueFeeder)) => "Garis Penghubung Oranye -> Biru (Bisa Edit)",
+                    Some((_, DrawingStagingKind::Stage23)) => "Jalur Buffer Biru / 2-3 (Antrean Berantai)",
                     Some((_, DrawingStagingKind::Stage45New)) => "Jalur 4-5 Antre Tahap 2 (lalu otomatis 5-6)",
                     Some((_, DrawingStagingKind::Stage56For(_))) => "Jalur 5-6 Merge A-C (menuju Titik 6)",
-                    Some((_, DrawingStagingKind::Stage67)) => "Jalur 6-7 Jalur Akhir (menuju Titik 7)",
-                    None => "Jalur 1-2 Pendekat Baru (Antrean Berantai)",
+                    Some((_, DrawingStagingKind::Stage67)) => "Garis Pink / 6-7 Jalur Akhir",
+                    None => "Jalur Spawn 1 (Oranye / 1-2)",
                 },
                 state.draft_points_lnglat.len()
             ),
             ToolMode::DrawTrafficGateLane => format!(
                 "Gambar {} ({} titik) — Min 2 titik, Enter selesai, Backspace undo, Esc batal",
                 match state.drawing_gate_target {
-                    Some((_, DrawingGateKind::Approach)) => "Jalur Pendekat Masuk (Gate Tiket)",
+                    Some((_, DrawingGateKind::Approach)) => "Jalur Spawn / Pendekat Masuk (Gate Tiket)",
+                    Some((_, DrawingGateKind::Buffer)) => "Garis Biru Buffer Zone (Gate Tiket Pelabuhan)",
+                    Some((_, DrawingGateKind::Connector)) => "Garis Pink Penghubung Buffer -> Gate",
                     Some((_, DrawingGateKind::Booth)) => "Jalur Gardu Baru (Gate Tiket + Palang 3D)",
                     Some((_, DrawingGateKind::Exit)) => "Jalur Keluar (Gate Tiket)",
                     None => "Jalur Gardu 1 (Gate Tiket + Palang 3D)",

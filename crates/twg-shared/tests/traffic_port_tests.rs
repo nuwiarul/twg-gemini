@@ -205,3 +205,158 @@ fn stop_spawn_drains_land_queue_and_weather_hold_pauses_new_ships() {
     assert!(!rt.live_status().spawn_paused);
     assert!(!rt.live_status().weather_hold);
 }
+
+#[test]
+fn idle_port_vessel_preview_resolves_per_berth_and_default_pool() {
+    use twg_shared::traffic_port::resolve_idle_port_vessel_pose;
+
+    let mut cfg = sample_port_config();
+    cfg.berths[0].vessel_pool[0].dock_rot_y_deg = 90.0;
+    cfg.berths[0].vessel_pool[0].y_offset_m = 1.5;
+
+    let p_berth = resolve_idle_port_vessel_pose(&cfg, anchor(), 0, 0, false)
+        .expect("Per-berth vessel preview should resolve at berth 0 dock");
+    assert_eq!(p_berth.model_path, "models/ferry.glb");
+    assert!((p_berth.y - 1.5).abs() < 1e-3);
+
+    // Default vessel pool fallback preview
+    let mut def_ship = BoardingVesselEntry::new("models/lcm_default.glb", "KMP Default", 25);
+    def_ship.scale = 1.25;
+    cfg.default_vessel_pool.push(def_ship);
+    let p_def = resolve_idle_port_vessel_pose(&cfg, anchor(), 1, 0, true)
+        .expect("Default pool vessel preview should resolve at berth 1 dock");
+    assert_eq!(p_def.model_path, "models/lcm_default.glb");
+    assert!((p_def.scale - 1.25).abs() < 1e-4);
+}
+
+#[test]
+fn two_berths_unloading_through_shared_collector_merge_without_collision() {
+    use twg_shared::traffic_port::{PORT_VESSEL_ID_BASE, snap_port_unload_geom};
+
+    let mut cfg = sample_port_config();
+    // Both berths unload 6 vehicles simultaneously (just like the 2-berth Gilimanuk scenario!)
+    cfg.berths[0].vessel_pool[0].activity_mode = VesselActivityMode::UnloadThenLoad;
+    cfg.berths[0].vessel_pool[0].unload_count = 6;
+    cfg.berths[0].unload_lanes = vec![BoardingLane::new(
+        "Unload MB 1",
+        geo_line(220.0, -12.0, 160.0, -12.0),
+    )];
+    cfg.berths[1].vessel_pool[0].activity_mode = VesselActivityMode::UnloadThenLoad;
+    cfg.berths[1].vessel_pool[0].unload_count = 6;
+    cfg.berths[1].unload_lanes = vec![BoardingLane::new(
+        "Unload LCM 1",
+        geo_line(220.0, 18.0, 160.0, 18.0),
+    )];
+
+    // Draw 1 shared collector trunk running past both berth unload endpoints (x=160, z=-12..+30)
+    // and snapped at the end to the shared exit start (160, 30) -> (90, 30)
+    cfg.unload_exit_lanes = vec![BoardingLane::new("Exit 1", geo_line(160.0, 30.0, 90.0, 30.0))];
+    let mut conn_geom = geo_line(160.5, -12.5, 160.5, 29.5); // slightly off -> test auto-snap!
+    let (sn_s, sn_e) = snap_port_unload_geom(&cfg, anchor(), &mut conn_geom, true, true, 18.0);
+    assert!(sn_s, "Connector start should auto-snap to Berth 1 unload end");
+    assert!(sn_e, "Connector end should auto-snap to Shared Exit start");
+    cfg.unload_connector_lanes = vec![BoardingLane::new("Kolektor Utama", conn_geom)];
+
+    // Also verify a second connector can T-junction snap onto the body of Kolektor Utama
+    let mut branch_geom = geo_line(180.0, 5.0, 162.0, 5.0);
+    let (_, sn_branch) = snap_port_unload_geom(&cfg, anchor(), &mut branch_geom, false, true, 18.0);
+    assert!(sn_branch, "Branch connector end should auto-snap onto Kolektor Utama body");
+
+    let mut rt = TrafficPortRuntime::new(&cfg, anchor());
+    // Pause land spawn so we isolate purely the 2-berth simultaneous unloading + collector merge!
+    rt.apply_action(PortLiveAction::SetSpawnPaused { paused: true });
+
+    for step in 1..=900 {
+        let t = step as f64 * 0.1;
+        rt.advance_to(t);
+        // Check that NO two vehicles along the shared collector/exit corridor (x <= 160.5, z >= -11.0)
+        // overlap or drive side-by-side!
+        let poses: Vec<_> = rt
+            .sample_poses()
+            .into_iter()
+            .filter(|p| {
+                p.vehicle_id < PORT_VESSEL_ID_BASE && p.x <= 160.6 && p.z >= -11.0
+            })
+            .collect();
+        for i in 0..poses.len() {
+            for j in (i + 1)..poses.len() {
+                let dx = poses[i].x - poses[j].x;
+                let dz = poses[i].z - poses[j].z;
+                let dist = (dx * dx + dz * dz).sqrt();
+                assert!(
+                    dist >= 3.5,
+                    "Overlap detected on shared unload collector/exit at t={t:.1}s: dist={dist:.2}m between ({:.1},{:.1}) and ({:.1},{:.1})",
+                    poses[i].x, poses[i].z, poses[j].x, poses[j].z
+                );
+            }
+        }
+    }
+
+    assert!(
+        rt.live_status().total_unloaded >= 12,
+        "Expected all 12 unloaded vehicles (6 from Berth 1 + 6 from Berth 2) to merge and exit cleanly, got {}",
+        rt.live_status().total_unloaded
+    );
+}
+
+#[test]
+fn shared_exit_random_speed_allows_faster_vehicle_to_overtake_slower_vehicle() {
+    use twg_shared::traffic_anim::TrafficBehaviorState;
+    use twg_shared::traffic_port::PORT_VESSEL_ID_BASE;
+
+    let mut cfg = sample_port_config();
+    // Long 240m shared exit road so faster cars have plenty of distance to overtake slower trucks!
+    cfg.berths[0].vessel_pool[0].activity_mode = VesselActivityMode::UnloadThenLoad;
+    cfg.berths[0].vessel_pool[0].unload_count = 10;
+    cfg.berths[0].unload_lanes = vec![BoardingLane::new(
+        "Unload 1",
+        geo_line(220.0, 0.0, 180.0, 0.0),
+    )];
+    cfg.berths[1].vessel_pool[0].activity_mode = VesselActivityMode::LoadOnly;
+    cfg.unload_connector_lanes.clear();
+    cfg.unload_exit_lanes = vec![BoardingLane::new(
+        "Exit Panjang",
+        geo_line(180.0, 0.0, -60.0, 0.0),
+    )];
+    cfg.exit_random_speed_overtake = true;
+    cfg.exit_speed_min_mps = 6.0;
+    cfg.exit_speed_max_mps = 16.0;
+    cfg.exit_overtake_offset_m = 3.2;
+
+    let mut rt = TrafficPortRuntime::new(&cfg, anchor());
+    rt.apply_action(PortLiveAction::SetSpawnPaused { paused: true });
+
+    let mut saw_overtaking = false;
+    let mut max_speed_seen = 0.0_f32;
+    let mut min_cruise_speed_seen = f32::INFINITY;
+
+    for step in 1..=600 {
+        rt.advance_to(step as f64 * 0.1);
+        for p in rt.sample_poses() {
+            if p.vehicle_id >= PORT_VESSEL_ID_BASE {
+                continue;
+            }
+            if p.x < 175.0 && p.x > -55.0 {
+                if p.behavior == TrafficBehaviorState::Overtaking {
+                    saw_overtaking = true;
+                }
+                if p.speed_mps > max_speed_seen {
+                    max_speed_seen = p.speed_mps;
+                }
+                if p.speed_mps > 3.0 && p.speed_mps < min_cruise_speed_seen {
+                    min_cruise_speed_seen = p.speed_mps;
+                }
+            }
+        }
+    }
+
+    assert!(
+        saw_overtaking,
+        "Expected at least one faster vehicle to laterally pull out and overtake a slower vehicle on SharedUnloadExit!"
+    );
+    assert!(
+        max_speed_seen - min_cruise_speed_seen >= 2.0,
+        "Expected randomized speed spread on SharedUnloadExit (min={min_cruise_speed_seen:.2}, max={max_speed_seen:.2})"
+    );
+    assert!(rt.live_status().total_unloaded >= 10);
+}

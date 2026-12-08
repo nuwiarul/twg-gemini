@@ -65,7 +65,7 @@ use twg_shared::{
     },
     traffic_port::{
         TRAFFIC_PORT_ANIM_TYPE, TrafficPortConfig, is_traffic_port_anim,
-        parse_traffic_port_config, write_traffic_port_config,
+        parse_traffic_port_config, snap_port_unload_geom, write_traffic_port_config,
     },
 };
 use uuid::Uuid;
@@ -9662,29 +9662,73 @@ pub fn finish_active_draft(state: &mut AppState, api: &ApiClientBridge) {
                     match kind {
                         DrawingStagingKind::Stage12 => {
                             let idx = cfg.stage_12_lanes.len() + 1;
-                            cfg.stage_12_lanes
-                                .push(StagingLane::new(format!("Pendekat {idx}"), geom));
+                            let label = if cfg.is_filter_bypass() {
+                                format!("Spawn {idx}")
+                            } else {
+                                format!("Pendekat {idx}")
+                            };
+                            cfg.stage_12_lanes.push(StagingLane::new(label, geom));
+                            write_traffic_staging_config(existing, &cfg);
+                            let updated = existing.clone();
+                            state.selected = SelectedEntity::Anim(target_aid);
+                            state.anim_edit = Some(updated);
+                            state.dirty_anim_ids.insert(target_aid);
+                            state.status_banner = Some(if cfg.is_filter_bypass() {
+                                format!("Garis Oranye (Spawn {idx}) ditambahkan!")
+                            } else {
+                                format!("Jalur 1-2 (Pendekat {idx}) ditambahkan!")
+                            });
+                        }
+                        DrawingStagingKind::Bypass => {
+                            let idx = cfg.bypass_lanes.len() + 1;
+                            cfg.bypass_lanes
+                                .push(StagingLane::new(format!("Filter Hijau {idx}"), geom));
                             write_traffic_staging_config(existing, &cfg);
                             let updated = existing.clone();
                             state.selected = SelectedEntity::Anim(target_aid);
                             state.anim_edit = Some(updated);
                             state.dirty_anim_ids.insert(target_aid);
                             state.status_banner = Some(format!(
-                                "Jalur 1-2 (Pendekat {idx}) ditambahkan!"
+                                "Garis Hijau (Filter {idx}) ditambahkan! Centang kendaraan yang lewat jalur Hijau di Inspector."
+                            ));
+                        }
+                        DrawingStagingKind::BlueFeeder => {
+                            let idx = cfg.blue_feeder_lanes.len() + 1;
+                            cfg.buffer_entry_mode =
+                                twg_shared::traffic_staging::BufferEntryMode::SharedFeeder;
+                            cfg.blue_feeder_lanes
+                                .push(StagingLane::new(format!("Penghubung Buffer {idx}"), geom));
+                            write_traffic_staging_config(existing, &cfg);
+                            let updated = existing.clone();
+                            state.selected = SelectedEntity::Anim(target_aid);
+                            state.anim_edit = Some(updated);
+                            state.dirty_anim_ids.insert(target_aid);
+                            state.status_banner = Some(format!(
+                                "Garis Penghubung Biru ({idx}) ditambahkan! Anda bisa Edit Titik langsung di peta."
                             ));
                         }
                         DrawingStagingKind::Stage23 => {
                             let idx = cfg.stage_23_lanes.len();
-                            let label = StagingLane::default_stage23_label(idx);
+                            let label = if cfg.is_filter_bypass() {
+                                format!("Buffer {}", idx + 1)
+                            } else {
+                                StagingLane::default_stage23_label(idx)
+                            };
                             cfg.stage_23_lanes.push(StagingLane::new(label.clone(), geom));
                             write_traffic_staging_config(existing, &cfg);
                             let updated = existing.clone();
                             state.selected = SelectedEntity::Anim(target_aid);
                             state.anim_edit = Some(updated);
                             state.dirty_anim_ids.insert(target_aid);
-                            state.status_banner = Some(format!(
-                                "Jalur 2-3 ({label}) ditambahkan! Zona 3-4 otomatis terhubung ke jalur 4-5."
-                            ));
+                            state.status_banner = Some(if cfg.is_filter_bypass() {
+                                format!(
+                                    "Garis Biru ({label}) ditambahkan! Bisa '+ Duplikat Biru Sejajar' 1 klik di Inspector."
+                                )
+                            } else {
+                                format!(
+                                    "Jalur 2-3 ({label}) ditambahkan! Zona 3-4 otomatis terhubung ke jalur 4-5."
+                                )
+                            });
                         }
                         DrawingStagingKind::Stage45New => {
                             let new_idx = cfg.stage_456_lanes.len();
@@ -9789,8 +9833,14 @@ pub fn finish_active_draft(state: &mut AppState, api: &ApiClientBridge) {
                     .collect();
             }
 
+            let is_fb = state.new_traffic_staging_mode
+                == twg_shared::traffic_staging::StagingLayoutMode::FilterBypass;
             let cfg = TrafficStagingConfig {
-                stage_12_lanes: vec![StagingLane::new("Pendekat 1", geom.clone())],
+                layout_mode: state.new_traffic_staging_mode,
+                stage_12_lanes: vec![StagingLane::new(
+                    if is_fb { "Spawn 1" } else { "Pendekat 1" },
+                    geom.clone(),
+                )],
                 vehicle_pool: auto_pool,
                 seed: 20_261_206_u64.wrapping_add((state.anims.len() as u64 + 1) * 7919),
                 ..Default::default()
@@ -9871,15 +9921,51 @@ pub fn finish_active_draft(state: &mut AppState, api: &ApiClientBridge) {
                     match kind {
                         DrawingGateKind::Approach => {
                             let idx = cfg.approach_lanes.len() + 1;
-                            cfg.approach_lanes
-                                .push(GateSimpleLane::new(format!("Pendekat {idx}"), geom));
+                            let label = if cfg.is_port_ticket_layout() {
+                                format!("Spawn {idx}")
+                            } else {
+                                format!("Pendekat {idx}")
+                            };
+                            cfg.approach_lanes.push(GateSimpleLane::new(label, geom));
+                            write_traffic_gate_config(existing, &cfg);
+                            let updated = existing.clone();
+                            state.selected = SelectedEntity::Anim(target_aid);
+                            state.anim_edit = Some(updated);
+                            state.dirty_anim_ids.insert(target_aid);
+                            state.status_banner = Some(if cfg.is_port_ticket_layout() {
+                                format!(
+                                    "Jalur Spawn Oranye {idx} ditambahkan! Kendaraan otomatis masuk Buffer Zone."
+                                )
+                            } else {
+                                format!(
+                                    "Jalur Pendekat {idx} ditambahkan! Kendaraan otomatis memilih gardu terpendek."
+                                )
+                            });
+                        }
+                        DrawingGateKind::Buffer => {
+                            let idx = cfg.buffer_lanes.len() + 1;
+                            cfg.buffer_lanes
+                                .push(GateSimpleLane::new(format!("Buffer {idx}"), geom));
                             write_traffic_gate_config(existing, &cfg);
                             let updated = existing.clone();
                             state.selected = SelectedEntity::Anim(target_aid);
                             state.anim_edit = Some(updated);
                             state.dirty_anim_ids.insert(target_aid);
                             state.status_banner = Some(format!(
-                                "Jalur Pendekat {idx} ditambahkan! Kendaraan otomatis memilih gardu terpendek."
+                                "Jalur Buffer Zone Biru {idx} ditambahkan! Gunakan '+ Duplikat Sejajar' untuk jalur paralel."
+                            ));
+                        }
+                        DrawingGateKind::Connector => {
+                            let idx = cfg.connector_lanes.len() + 1;
+                            cfg.connector_lanes
+                                .push(GateSimpleLane::new(format!("Penghubung {idx}"), geom));
+                            write_traffic_gate_config(existing, &cfg);
+                            let updated = existing.clone();
+                            state.selected = SelectedEntity::Anim(target_aid);
+                            state.anim_edit = Some(updated);
+                            state.dirty_anim_ids.insert(target_aid);
+                            state.status_banner = Some(format!(
+                                "Jalur Penghubung Pink {idx} ditambahkan! Mode Pink Kosong / Penuh bisa diubah live saat Play."
                             ));
                         }
                         DrawingGateKind::Booth => {
@@ -9962,12 +10048,13 @@ pub fn finish_active_draft(state: &mut AppState, api: &ApiClientBridge) {
                     .collect();
             }
 
-            let cfg = TrafficGateConfig {
+            let mut cfg = TrafficGateConfig {
                 booth_lanes: vec![GateBoothLane::new("Gardu 1", geom.clone())],
                 vehicle_pool: auto_pool,
                 seed: 20_261_207_u64.wrapping_add((state.anims.len() as u64 + 1) * 7919),
                 ..Default::default()
             };
+            cfg.apply_preset(state.new_traffic_gate_preset);
             let data = serde_json::json!({ "traffic_gate": cfg });
             let sort_order = (state.anims.len() + 1) as i32;
 
@@ -10249,7 +10336,7 @@ pub fn finish_active_draft(state: &mut AppState, api: &ApiClientBridge) {
                 state.status_banner = Some("Minimal 2 titik untuk jalur Pelabuhan Terpadu.".into());
                 return;
             }
-            let geom: Vec<[f64; 3]> = pts.iter().map(|p| [p[0], p[1], 0.0]).collect();
+            let mut geom: Vec<[f64; 3]> = pts.iter().map(|p| [p[0], p[1], 0.0]).collect();
 
             if let Some((target_aid, kind)) = state.drawing_port_target.take() {
                 if let Some(existing) = state
@@ -10327,6 +10414,14 @@ pub fn finish_active_draft(state: &mut AppState, api: &ApiClientBridge) {
                             format!("Zona 3: Ramp Masuk Merah {label}")
                         }
                         DrawingPortKind::BerthUnload(b_idx) => {
+                            let (_, snapped_e) = snap_port_unload_geom(
+                                &cfg,
+                                state.geo_anchor,
+                                &mut geom,
+                                false,
+                                true,
+                                16.0,
+                            );
                             let mut label = format!("Dermaga {}", b_idx + 1);
                             if let Some(b) = cfg.berths.get_mut(b_idx) {
                                 let n = b.unload_lanes.len() + 1;
@@ -10334,7 +10429,11 @@ pub fn finish_active_draft(state: &mut AppState, api: &ApiClientBridge) {
                                     .push(BoardingLane::new(format!("Bongkar {n}"), geom));
                                 label = format!("{} (Bongkar {n})", b.name);
                             }
-                            format!("Zona 3: Jalur Bongkar Ungu {label}")
+                            if snapped_e {
+                                format!("Zona 3: Jalur Bongkar Ungu {label} [Auto-Snap ke Penghubung/Keluar]")
+                            } else {
+                                format!("Zona 3: Jalur Bongkar Ungu {label}")
+                            }
                         }
                         DrawingPortKind::BerthVesselArrival(b_idx) => {
                             let mut label = format!("Dermaga {}", b_idx + 1);
@@ -10352,11 +10451,45 @@ pub fn finish_active_draft(state: &mut AppState, api: &ApiClientBridge) {
                             }
                             format!("Zona 3: Rute Kapal Pergi {label}")
                         }
+                        DrawingPortKind::UnloadConnector => {
+                            let (sn_s, sn_e) = snap_port_unload_geom(
+                                &cfg,
+                                state.geo_anchor,
+                                &mut geom,
+                                true,
+                                true,
+                                18.0,
+                            );
+                            let idx = cfg.unload_connector_lanes.len() + 1;
+                            cfg.unload_connector_lanes.push(BoardingLane::new(
+                                format!("Penghubung Bongkar {idx}"),
+                                geom,
+                            ));
+                            let snap_note = match (sn_s, sn_e) {
+                                (true, true) => " [Auto-Snap Awal & Akhir]",
+                                (true, false) => " [Auto-Snap Awal]",
+                                (false, true) => " [Auto-Snap Akhir]",
+                                (false, false) => "",
+                            };
+                            format!("Zona 4: Penghubung Bongkar {idx}{snap_note}")
+                        }
                         DrawingPortKind::UnloadExit => {
+                            let (sn_s, _) = snap_port_unload_geom(
+                                &cfg,
+                                state.geo_anchor,
+                                &mut geom,
+                                true,
+                                false,
+                                16.0,
+                            );
                             let idx = cfg.unload_exit_lanes.len() + 1;
                             cfg.unload_exit_lanes
                                 .push(BoardingLane::new(format!("Keluar Pelabuhan {idx}"), geom));
-                            format!("Zona 4: Keluar Bongkar Bersama {idx}")
+                            if sn_s {
+                                format!("Zona 4: Keluar Bongkar Bersama {idx} [Auto-Snap ke Penghubung]")
+                            } else {
+                                format!("Zona 4: Keluar Bongkar Bersama {idx}")
+                            }
                         }
                     };
                     write_traffic_port_config(existing, &cfg);

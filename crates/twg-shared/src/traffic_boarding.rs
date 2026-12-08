@@ -250,6 +250,10 @@ pub struct BoardingLane {
     pub geom: Vec<[f64; 3]>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// When true (on `waiting_lanes`), this lane is reserved for special filtered vehicles
+    /// (e.g. motorbikes) that board LAST once the regular vehicle quota is full!
+    #[serde(default)]
+    pub is_special: bool,
 }
 
 impl BoardingLane {
@@ -259,6 +263,7 @@ impl BoardingLane {
             name: name.into(),
             geom,
             enabled: true,
+            is_special: false,
         }
     }
 
@@ -280,6 +285,7 @@ impl BoardingLane {
             },
             geom: self.geom.clone(),
             enabled: self.enabled,
+            is_special: self.is_special,
         }
     }
 }
@@ -363,10 +369,18 @@ pub struct BoardingVesselEntry {
     pub y_offset_m: f64,
     #[serde(default = "default_vessel_capacity")]
     pub capacity: u32,
+    /// Quota reserved out of `capacity` for special filtered waiting-lane vehicles (loaded LAST
+    /// once the regular `capacity - special_capacity` quota is full). Only active when at least
+    /// one Blue waiting lane is marked `is_special`.
+    #[serde(default)]
+    pub special_capacity: u32,
     #[serde(default)]
     pub activity_mode: VesselActivityMode,
     #[serde(default = "default_vessel_unload_count")]
     pub unload_count: u32,
+    /// Optional special-vehicle quota unloaded LAST during `UnloadThenLoad` (`None` = auto matches `special_capacity.min(unload_count)`).
+    #[serde(default)]
+    pub special_unload_count: Option<u32>,
     #[serde(default = "default_weight")]
     pub weight: f32,
 }
@@ -384,8 +398,10 @@ impl BoardingVesselEntry {
             maneuver_distance_m: default_vessel_maneuver_distance(),
             y_offset_m: 0.0,
             capacity: capacity.clamp(1, 500),
+            special_capacity: 0,
             activity_mode: VesselActivityMode::LoadOnly,
             unload_count: default_vessel_unload_count(),
+            special_unload_count: None,
             weight: 1.0,
         }
     }
@@ -434,8 +450,12 @@ impl BoardingVesselEntry {
                 0.0
             },
             capacity: self.capacity.clamp(1, 500),
+            special_capacity: self.special_capacity.min(self.capacity.clamp(1, 500)),
             activity_mode: self.activity_mode,
             unload_count: self.unload_count.clamp(1, 500),
+            special_unload_count: self
+                .special_unload_count
+                .map(|c| c.min(self.unload_count.clamp(1, 500))),
             weight: if self.weight.is_finite() {
                 self.weight.clamp(0.05, 100.0)
             } else {
@@ -475,6 +495,10 @@ pub struct TrafficBoardingConfig {
     /// 3D Vehicle Pool (reuses standard calibrated `TrafficVehicleEntry`).
     #[serde(default)]
     pub vehicle_pool: Vec<TrafficVehicleEntry>,
+    /// Vehicle model paths routed exclusively to `waiting_lanes` marked `is_special == true`
+    /// (e.g. motorbikes) and loaded at the end of each ship/building quota.
+    #[serde(default)]
+    pub special_model_paths: Vec<String>,
     /// 3D Vessel Pool (Mode Kapal): each vessel has its own model & capacity (e.g. 30, 60 cars).
     #[serde(default)]
     pub vessel_pool: Vec<BoardingVesselEntry>,
@@ -496,6 +520,9 @@ pub struct TrafficBoardingConfig {
     // Building mode parameters
     #[serde(default = "default_building_capacity")]
     pub building_capacity: u32,
+    /// Reserved tail-end quota out of `building_capacity` for special waiting-lane vehicles.
+    #[serde(default)]
+    pub building_special_quota: u32,
     #[serde(default)]
     pub building_initial_occupancy: u32,
     #[serde(default = "default_building_pause_min")]
@@ -535,6 +562,7 @@ impl Default for TrafficBoardingConfig {
             vessel_arrival_geom: Vec::new(),
             vessel_departure_geom: Vec::new(),
             vehicle_pool: Vec::new(),
+            special_model_paths: Vec::new(),
             vessel_pool: Vec::new(),
             vessel_order: VesselOrderMode::RoundRobin,
             vessel_speed_mps: default_vessel_speed(),
@@ -543,6 +571,7 @@ impl Default for TrafficBoardingConfig {
             unload_interval_sec: default_unload_interval(),
             vessel_start_docked: true,
             building_capacity: default_building_capacity(),
+            building_special_quota: 0,
             building_initial_occupancy: 0,
             building_full_pause_min_sec: default_building_pause_min(),
             building_full_pause_max_sec: default_building_pause_max(),
@@ -560,8 +589,21 @@ impl Default for TrafficBoardingConfig {
 }
 
 impl TrafficBoardingConfig {
+    pub fn has_special_waiting_lanes(&self) -> bool {
+        self.waiting_lanes
+            .iter()
+            .any(|l| l.enabled && l.is_valid() && l.is_special)
+    }
+
+    pub fn model_is_special(&self, model_path: &str) -> bool {
+        self.special_model_paths
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(model_path))
+    }
+
     pub fn sanitized(&self) -> Self {
         let b_cap = self.building_capacity.clamp(1, 500);
+        let b_spec = self.building_special_quota.min(b_cap);
         let b_init = self.building_initial_occupancy.min(b_cap.saturating_sub(1));
         let p_min = if self.building_full_pause_min_sec.is_finite() {
             self.building_full_pause_min_sec.clamp(0.5, 120.0)
@@ -610,6 +652,12 @@ impl TrafficBoardingConfig {
                 .map(TrafficVehicleEntry::sanitized)
                 .filter(|v| !v.model_path.is_empty())
                 .collect(),
+            special_model_paths: self
+                .special_model_paths
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
             vessel_pool: self
                 .vessel_pool
                 .iter()
@@ -640,6 +688,7 @@ impl TrafficBoardingConfig {
             },
             vessel_start_docked: self.vessel_start_docked,
             building_capacity: b_cap,
+            building_special_quota: b_spec,
             building_initial_occupancy: b_init,
             building_full_pause_min_sec: p_min,
             building_full_pause_max_sec: p_max,
@@ -775,7 +824,9 @@ impl TrafficBoardingConfig {
         self.unload_interval_sec.to_bits().hash(&mut h);
         self.vessel_start_docked.hash(&mut h);
         self.building_capacity.hash(&mut h);
+        self.building_special_quota.hash(&mut h);
         self.building_initial_occupancy.hash(&mut h);
+        self.special_model_paths.hash(&mut h);
         self.building_full_pause_min_sec.to_bits().hash(&mut h);
         self.building_full_pause_max_sec.to_bits().hash(&mut h);
         self.building_release_min.hash(&mut h);
@@ -798,6 +849,7 @@ impl TrafficBoardingConfig {
             for l in list {
                 l.id.hash(&mut h);
                 l.enabled.hash(&mut h);
+                l.is_special.hash(&mut h);
                 l.geom.len().hash(&mut h);
                 for pt in &l.geom {
                     pt[0].to_bits().hash(&mut h);
@@ -833,8 +885,10 @@ impl TrafficBoardingConfig {
             s.maneuver_distance_m.to_bits().hash(&mut h);
             s.y_offset_m.to_bits().hash(&mut h);
             s.capacity.hash(&mut h);
+            s.special_capacity.hash(&mut h);
             (s.activity_mode as u8).hash(&mut h);
             s.unload_count.hash(&mut h);
+            s.special_unload_count.hash(&mut h);
             s.weight.to_bits().hash(&mut h);
         }
         h.finish()
@@ -888,6 +942,12 @@ pub struct TrafficBoardingLiveStatus {
     pub current_occupancy: u32,
     pub current_reserved: u32,
     pub current_capacity: u32,
+    pub has_special_quota: bool,
+    pub boarding_special_phase: bool,
+    pub current_regular_boarded: u32,
+    pub current_regular_quota: u32,
+    pub current_special_boarded: u32,
+    pub current_special_quota: u32,
     pub boarding_open: bool,
     pub is_unloading: bool,
     pub vehicles_in_boarding_zone: usize,
@@ -1260,6 +1320,8 @@ struct CompiledLane {
     source_idx: usize,
     poly: CompiledPoly,
     spawn_cooldown: f64,
+    is_special: bool,
+    pending_pool_idx: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1276,6 +1338,7 @@ enum BoardingVehicleStage {
 struct BoardingVehicle {
     id: u64,
     pool_idx: usize,
+    is_special: bool,
     stage: BoardingVehicleStage,
     s: f64,
     speed: f64,
@@ -1297,16 +1360,26 @@ struct ActiveVessel {
     id: u64,
     pool_idx: usize,
     capacity: u32,
+    regular_quota: u32,
+    special_quota: u32,
     activity_mode: VesselActivityMode,
     unload_count: u32,
+    regular_unload_quota: u32,
+    special_unload_quota: u32,
     unloaded_spawned: u32,
     unloaded_exited: u32,
+    regular_unloaded_exited: u32,
+    special_unloaded_exited: u32,
     forced_finish_unload: bool,
     phase: VesselPhase,
     s: f64,
     speed: f64,
     boarded: u32,
+    regular_boarded: u32,
+    special_boarded: u32,
     reserved: u32,
+    regular_reserved: u32,
+    special_reserved: u32,
     forced_depart: bool,
     depart_elapsed_sec: f64,
     empty_berth_idle_sec: f64,
@@ -1342,11 +1415,17 @@ pub struct TrafficBoardingSimEngine {
     // Building mode state
     building_state: BuildingState,
     building_occupancy: u32,
+    building_regular_occupancy: u32,
+    building_special_occupancy: u32,
     building_reserved: u32,
+    building_regular_reserved: u32,
+    building_special_reserved: u32,
 
     // Stateful Round-Robin (`Blue -> Green/Red`) & Unload lane cursor
     rr_lane_idx: usize,
     rr_sent_in_batch: u32,
+    special_rr_lane_idx: usize,
+    special_rr_sent_in_batch: u32,
     entry_rr_cursor: usize,
     unload_rr_cursor: usize,
 
@@ -1380,6 +1459,8 @@ impl TrafficBoardingSimEngine {
                     source_idx: i,
                     poly: CompiledPoly::from_geo(&l.geom, anchor)?,
                     spawn_cooldown: 0.15 * i as f64,
+                    is_special: false,
+                    pending_pool_idx: None,
                 })
             })
             .collect();
@@ -1393,6 +1474,8 @@ impl TrafficBoardingSimEngine {
                     source_idx: i,
                     poly: CompiledPoly::from_geo(&l.geom, anchor)?,
                     spawn_cooldown: 0.0,
+                    is_special: l.is_special,
+                    pending_pool_idx: None,
                 })
             })
             .collect();
@@ -1406,6 +1489,8 @@ impl TrafficBoardingSimEngine {
                     source_idx: i,
                     poly: CompiledPoly::from_geo(&l.geom, anchor)?,
                     spawn_cooldown: 0.0,
+                    is_special: false,
+                    pending_pool_idx: None,
                 })
             })
             .collect();
@@ -1419,6 +1504,8 @@ impl TrafficBoardingSimEngine {
                     source_idx: i,
                     poly: CompiledPoly::from_geo(&l.geom, anchor)?,
                     spawn_cooldown: 0.0,
+                    is_special: false,
+                    pending_pool_idx: None,
                 })
             })
             .collect();
@@ -1439,6 +1526,20 @@ impl TrafficBoardingSimEngine {
         let vessel_arrival_poly = CompiledPoly::from_geo(&clean.vessel_arrival_geom, anchor);
         let vessel_departure_poly = CompiledPoly::from_geo(&clean.vessel_departure_geom, anchor);
         let init_occ = clean.building_initial_occupancy;
+        let has_special_w = waiting_lanes.iter().any(|l| l.is_special);
+        let has_regular_w = waiting_lanes.iter().any(|l| !l.is_special);
+        let b_spec_q = if has_special_w {
+            if !has_regular_w {
+                clean.building_capacity
+            } else {
+                clean.building_special_quota.min(clean.building_capacity)
+            }
+        } else {
+            0
+        };
+        let b_reg_q = clean.building_capacity.saturating_sub(b_spec_q);
+        let init_reg = init_occ.min(b_reg_q);
+        let init_spec = init_occ.saturating_sub(init_reg).min(b_spec_q);
 
         let mut engine = Self {
             rng: SplitMix64::new(clean.seed),
@@ -1457,9 +1558,15 @@ impl TrafficBoardingSimEngine {
             next_vessel_id: 1,
             building_state: BuildingState::Accepting,
             building_occupancy: init_occ,
+            building_regular_occupancy: init_reg,
+            building_special_occupancy: init_spec,
             building_reserved: init_occ,
+            building_regular_reserved: init_reg,
+            building_special_reserved: init_spec,
             rr_lane_idx: 0,
             rr_sent_in_batch: 0,
+            special_rr_lane_idx: 0,
+            special_rr_sent_in_batch: 0,
             entry_rr_cursor: 0,
             unload_rr_cursor: 0,
             total_boarded: 0,
@@ -1508,10 +1615,20 @@ impl TrafficBoardingSimEngine {
         self.next_vessel_pool_cursor = 0;
         self.next_vessel_id = 1;
         self.building_state = BuildingState::Accepting;
-        self.building_occupancy = self.cfg.building_initial_occupancy;
-        self.building_reserved = self.cfg.building_initial_occupancy;
+        let (b_reg_q, b_spec_q) = self.building_quotas();
+        let init_occ = self.cfg.building_initial_occupancy;
+        let init_reg = init_occ.min(b_reg_q);
+        let init_spec = init_occ.saturating_sub(init_reg).min(b_spec_q);
+        self.building_occupancy = init_occ;
+        self.building_regular_occupancy = init_reg;
+        self.building_special_occupancy = init_spec;
+        self.building_reserved = init_occ;
+        self.building_regular_reserved = init_reg;
+        self.building_special_reserved = init_spec;
         self.rr_lane_idx = 0;
         self.rr_sent_in_batch = 0;
+        self.special_rr_lane_idx = 0;
+        self.special_rr_sent_in_batch = 0;
         self.entry_rr_cursor = 0;
         self.unload_rr_cursor = 0;
         self.total_boarded = 0;
@@ -1527,29 +1644,81 @@ impl TrafficBoardingSimEngine {
         self.render_alpha_sec = 0.0;
         for (i, l) in self.spawn_lanes.iter_mut().enumerate() {
             l.spawn_cooldown = 0.15 * i as f64;
+            l.pending_pool_idx = None;
         }
         for l in &mut self.unload_lanes {
             l.spawn_cooldown = 0.0;
+            l.pending_pool_idx = None;
         }
         if self.is_ready() {
             self.seed_initial();
         }
     }
 
+    fn has_special_waiting(&self) -> bool {
+        self.waiting_lanes.iter().any(|l| l.is_special)
+    }
+
+    fn has_regular_waiting(&self) -> bool {
+        self.waiting_lanes.iter().any(|l| !l.is_special)
+    }
+
+    fn building_quotas(&self) -> (u32, u32) {
+        let cap = self.cfg.building_capacity;
+        if !self.has_special_waiting() {
+            return (cap, 0);
+        }
+        if !self.has_regular_waiting() {
+            return (0, cap);
+        }
+        let spec_q = self.cfg.building_special_quota.min(cap);
+        (cap.saturating_sub(spec_q), spec_q)
+    }
+
+    fn pool_idx_is_special(&self, pool_idx: usize) -> bool {
+        self.cfg
+            .vehicle_pool
+            .get(pool_idx)
+            .is_some_and(|e| self.cfg.model_is_special(&e.model_path))
+    }
+
     fn pick_vehicle_pool_idx(&mut self) -> usize {
+        self.pick_vehicle_pool_idx_filtered(None)
+    }
+
+    fn pick_vehicle_pool_idx_filtered(&mut self, want_special: Option<bool>) -> usize {
         let pool = &self.cfg.vehicle_pool;
         if pool.len() <= 1 {
             return 0;
         }
-        let total_w: f64 = pool.iter().map(|v| (v.weight as f64).max(0.05)).sum();
+        let candidates: Vec<usize> = match want_special {
+            None => (0..pool.len()).collect(),
+            Some(flag) => {
+                let sub: Vec<usize> = (0..pool.len())
+                    .filter(|&i| self.cfg.model_is_special(&pool[i].model_path) == flag)
+                    .collect();
+                if sub.is_empty() {
+                    (0..pool.len()).collect()
+                } else {
+                    sub
+                }
+            }
+        };
+        if candidates.len() == 1 {
+            return candidates[0];
+        }
+        let total_w: f64 = candidates
+            .iter()
+            .map(|&i| (pool[i].weight as f64).max(0.05))
+            .sum();
         let mut r = self.rng.next_f64() * total_w;
-        for (i, v) in pool.iter().enumerate() {
-            r -= (v.weight as f64).max(0.05);
+        for &i in &candidates {
+            r -= (pool[i].weight as f64).max(0.05);
             if r <= 0.0 {
                 return i;
             }
         }
-        pool.len() - 1
+        *candidates.last().unwrap_or(&0)
     }
 
     fn pick_next_vessel_pool_idx(&mut self) -> usize {
@@ -1584,8 +1753,32 @@ impl TrafficBoardingSimEngine {
         let pool_idx = self.pick_next_vessel_pool_idx();
         let entry = &self.cfg.vessel_pool[pool_idx];
         let capacity = entry.capacity.max(1);
+        let special_quota = if self.has_special_waiting() {
+            if !self.has_regular_waiting() {
+                capacity
+            } else {
+                entry.special_capacity.min(capacity)
+            }
+        } else {
+            0
+        };
+        let regular_quota = capacity.saturating_sub(special_quota);
         let activity_mode = entry.activity_mode;
         let unload_count = entry.unload_count.max(1);
+        let special_unload_quota =
+            if self.has_special_waiting() && !self.cfg.special_model_paths.is_empty() {
+                if !self.has_regular_waiting() {
+                    unload_count
+                } else {
+                    entry
+                        .special_unload_count
+                        .unwrap_or(entry.special_capacity)
+                        .min(unload_count)
+                }
+            } else {
+                0
+            };
+        let regular_unload_quota = unload_count.saturating_sub(special_unload_quota);
         let will_unload = activity_mode == VesselActivityMode::UnloadThenLoad
             && !self.unload_lanes.is_empty();
         let id = self.next_vessel_id;
@@ -1607,16 +1800,26 @@ impl TrafficBoardingSimEngine {
             id,
             pool_idx,
             capacity,
+            regular_quota,
+            special_quota,
             activity_mode,
             unload_count,
+            regular_unload_quota,
+            special_unload_quota,
             unloaded_spawned: 0,
             unloaded_exited: 0,
+            regular_unloaded_exited: 0,
+            special_unloaded_exited: 0,
             forced_finish_unload: false,
             phase,
             s,
             speed,
             boarded: 0,
+            regular_boarded: 0,
+            special_boarded: 0,
             reserved: 0,
+            regular_reserved: 0,
+            special_reserved: 0,
             forced_depart: false,
             depart_elapsed_sec: 0.0,
             empty_berth_idle_sec: 0.0,
@@ -1639,13 +1842,25 @@ impl TrafficBoardingSimEngine {
         let n_wt = self.waiting_lanes.len();
         let mut wait_tail_rear = vec![f64::INFINITY; n_wt];
 
+        let has_special_split = self.has_special_waiting() && !self.cfg.special_model_paths.is_empty();
         for wi in 0..n_wt {
             let has_orange = (0..n_sp).any(|si| self.bridges_spawn_wait[si * n_wt + wi].is_some());
             let lane_len = self.waiting_lanes[wi].poly.total_len;
+            let lane_is_special = self.waiting_lanes[wi].is_special;
+            let filter_opt = if has_special_split {
+                Some(lane_is_special)
+            } else {
+                None
+            };
             let mut cursor_front = lane_len;
             wait_tail_rear[wi] = lane_len;
             for _ in 0..40 {
-                let pool_idx = self.pick_vehicle_pool_idx();
+                let pool_idx = self.pick_vehicle_pool_idx_filtered(filter_opt);
+                let is_spec = if has_special_split {
+                    lane_is_special
+                } else {
+                    self.pool_idx_is_special(pool_idx)
+                };
                 let len = self.cfg.vehicle_pool[pool_idx].length_m.clamp(1.2, 24.0);
                 let s = cursor_front - 0.5 * len;
                 let min_s = if has_orange { 0.0 } else { 0.5 * len };
@@ -1657,6 +1872,7 @@ impl TrafficBoardingSimEngine {
                 self.vehicles.push(BoardingVehicle {
                     id,
                     pool_idx,
+                    is_special: is_spec,
                     stage: BoardingVehicleStage::Waiting { lane_idx: wi },
                     s,
                     speed: 0.0,
@@ -1707,10 +1923,22 @@ impl TrafficBoardingSimEngine {
                     orange_cursors[wi] = None;
                     continue;
                 };
-                let pool_idx = self.pick_vehicle_pool_idx();
+                let lane_is_special = self.waiting_lanes[wi].is_special;
+                let filter_opt = if has_special_split {
+                    Some(lane_is_special)
+                } else {
+                    None
+                };
+                let pool_idx = self.pick_vehicle_pool_idx_filtered(filter_opt);
+                let is_spec = if has_special_split {
+                    lane_is_special
+                } else {
+                    self.pool_idx_is_special(pool_idx)
+                };
                 let len = self.cfg.vehicle_pool[pool_idx].length_m.clamp(1.2, 24.0);
                 let s = cursor_front - 0.5 * len;
-                if s < 0.0 || s > br_len {
+                let throat_res = self.orange_throat_reserve_m(br_len, lane_is_special);
+                if s < 0.0 || s > br_len || (s - 0.5 * len) < throat_res {
                     orange_cursors[wi] = None;
                     continue;
                 }
@@ -1723,6 +1951,7 @@ impl TrafficBoardingSimEngine {
                 self.vehicles.push(BoardingVehicle {
                     id,
                     pool_idx,
+                    is_special: is_spec,
                     stage: BoardingVehicleStage::BridgeSpawnToWaiting {
                         spawn_idx: si,
                         wait_idx: wi,
@@ -1751,7 +1980,24 @@ impl TrafficBoardingSimEngine {
                 sp_len
             };
             for _ in 0..40 {
-                let pool_idx = self.pick_vehicle_pool_idx();
+                // When special waiting lanes are already pre-filled full, pre-fill Pink Spawn
+                // with regular vehicles (which board FIRST) so a special vehicle never blocks
+                // regular vehicles from replenishing the regular waiting lanes!
+                let spawn_filter = if has_special_split && self.has_regular_waiting() {
+                    let free_spec = self.remaining_buffer_space_for_category(true);
+                    let free_reg = self.remaining_buffer_space_for_category(false);
+                    if free_spec < 4.0 {
+                        Some(false)
+                    } else if free_reg < 4.0 {
+                        Some(true)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let pool_idx = self.pick_vehicle_pool_idx_filtered(spawn_filter);
+                let is_spec = self.pool_idx_is_special(pool_idx);
                 let len = self.cfg.vehicle_pool[pool_idx].length_m.clamp(1.2, 24.0);
                 let s = cursor_front - 0.5 * len;
                 if s < 0.5 * len {
@@ -1762,6 +2008,7 @@ impl TrafficBoardingSimEngine {
                 self.vehicles.push(BoardingVehicle {
                     id,
                     pool_idx,
+                    is_special: is_spec,
                     stage: BoardingVehicleStage::Spawn { lane_idx: si },
                     s,
                     speed: 0.0,
@@ -1770,6 +2017,81 @@ impl TrafficBoardingSimEngine {
                 cursor_front = s - 0.5 * len - gap;
             }
         }
+    }
+
+    /// Minimum rear-bumper distance (meters) from the start of an Orange fan-out bridge so a
+    /// parked queue on one branch (e.g. Special Motor lane waiting its turn) NEVER sits inside
+    /// the shared Y-split mouth and chokes sibling branches!
+    fn orange_throat_reserve_m(&self, br_len: f64, is_special: bool) -> f64 {
+        if !(self.has_special_waiting() && self.has_regular_waiting() && self.waiting_lanes.len() > 1)
+        {
+            return 0.0;
+        }
+        let max_pool_len = self
+            .cfg
+            .vehicle_pool
+            .iter()
+            .map(|v| v.length_m.clamp(1.2, 24.0))
+            .fold(4.5_f64, f64::max);
+        let base = 0.5 * max_pool_len + self.cfg.min_safe_gap_m * 0.85 + 0.5;
+        if is_special {
+            // Keep parked special-vehicle queues well around sharp 90-degree bends so regular
+            // vehicles (including long buses) always have a clean sweeping corner!
+            base.max(br_len * 0.55).min(br_len * 0.85)
+        } else {
+            base.min(br_len * 0.72)
+        }
+    }
+
+    /// Estimates remaining buffer space (meters) across waiting lanes + Orange bridges for either
+    /// special (`true`) or regular (`false`) vehicles, minus vehicles of that category already
+    /// in-flight on Pink Spawn lanes. Prevents Head-of-Line deadlock on shared Pink Spawn lanes!
+    fn remaining_buffer_space_for_category(&self, is_special: bool) -> f64 {
+        let gap = self.cfg.min_safe_gap_m;
+        let n_wt = self.waiting_lanes.len();
+        let mut total_free = 0.0_f64;
+
+        for wi in 0..n_wt {
+            if self.waiting_lanes[wi].is_special != is_special {
+                continue;
+            }
+            let wt_len = self.waiting_lanes[wi].poly.total_len;
+            let min_br = (0..self.spawn_lanes.len())
+                .filter_map(|si| {
+                    self.bridges_spawn_wait[si * n_wt + wi]
+                        .as_ref()
+                        .map(|b| b.total_len)
+                })
+                .fold(f64::INFINITY, f64::min);
+            let br_usable = if min_br.is_finite() {
+                (min_br - self.orange_throat_reserve_m(min_br, is_special)).max(0.0)
+            } else {
+                0.0
+            };
+            let mut occupied = 0.0_f64;
+            for v in &self.vehicles {
+                match v.stage {
+                    BoardingVehicleStage::Waiting { lane_idx } if lane_idx == wi => {
+                        occupied += v.length_m + gap;
+                    }
+                    BoardingVehicleStage::BridgeSpawnToWaiting { wait_idx, .. }
+                        if wait_idx == wi =>
+                    {
+                        occupied += v.length_m + gap;
+                    }
+                    _ => {}
+                }
+            }
+            total_free += (wt_len + br_usable - occupied).max(0.0);
+        }
+
+        let mut on_spawn = 0.0_f64;
+        for v in &self.vehicles {
+            if matches!(v.stage, BoardingVehicleStage::Spawn { .. }) && v.is_special == is_special {
+                on_spawn += v.length_m + gap;
+            }
+        }
+        total_free - on_spawn
     }
 
     fn events_compatible(
@@ -1869,13 +2191,92 @@ impl TrafficBoardingSimEngine {
         let rel = self
             .rng
             .range_u32(self.cfg.building_release_min, self.cfg.building_release_max);
-        let in_transit = self.count_vehicles_in_boarding_zone() as u32;
-        let removable = self.building_occupancy.min(rel);
-        self.building_occupancy = self.building_occupancy.saturating_sub(removable);
-        self.building_reserved = self
-            .building_reserved
-            .saturating_sub(removable)
-            .max(self.building_occupancy.saturating_add(in_transit));
+        let (reg_q, spec_q) = self.building_quotas();
+        let cap = self.cfg.building_capacity.max(1);
+        let in_transit_reg = self
+            .vehicles
+            .iter()
+            .filter(|v| {
+                !v.is_special
+                    && matches!(
+                        v.stage,
+                        BoardingVehicleStage::BridgeWaitingToEntry { .. }
+                            | BoardingVehicleStage::Entry { .. }
+                    )
+            })
+            .count() as u32;
+        let in_transit_spec = self
+            .vehicles
+            .iter()
+            .filter(|v| {
+                v.is_special
+                    && matches!(
+                        v.stage,
+                        BoardingVehicleStage::BridgeWaitingToEntry { .. }
+                            | BoardingVehicleStage::Entry { .. }
+                    )
+            })
+            .count() as u32;
+
+        if spec_q > 0 && reg_q > 0 {
+            let mut rem_spec = ((rel.saturating_mul(spec_q) + cap / 2) / cap)
+                .max(if rel >= 2 && self.building_special_occupancy > 0 {
+                    1
+                } else {
+                    0
+                })
+                .min(self.building_special_occupancy);
+            let mut rem_reg = rel
+                .saturating_sub(rem_spec)
+                .min(self.building_regular_occupancy);
+            // Spill any unused release budget to whichever bucket still has occupancy
+            let left = rel.saturating_sub(rem_spec + rem_reg);
+            if left > 0 {
+                let extra_reg = left.min(self.building_regular_occupancy.saturating_sub(rem_reg));
+                rem_reg += extra_reg;
+                let left2 = left.saturating_sub(extra_reg);
+                if left2 > 0 {
+                    let extra_spec =
+                        left2.min(self.building_special_occupancy.saturating_sub(rem_spec));
+                    rem_spec += extra_spec;
+                }
+            }
+            self.building_regular_occupancy =
+                self.building_regular_occupancy.saturating_sub(rem_reg);
+            self.building_special_occupancy =
+                self.building_special_occupancy.saturating_sub(rem_spec);
+            self.building_regular_reserved = self
+                .building_regular_reserved
+                .saturating_sub(rem_reg)
+                .max(self.building_regular_occupancy.saturating_add(in_transit_reg));
+            self.building_special_reserved = self
+                .building_special_reserved
+                .saturating_sub(rem_spec)
+                .max(self.building_special_occupancy.saturating_add(in_transit_spec));
+            self.building_occupancy =
+                self.building_regular_occupancy + self.building_special_occupancy;
+            self.building_reserved =
+                self.building_regular_reserved + self.building_special_reserved;
+        } else if spec_q > 0 {
+            let removable = self.building_special_occupancy.min(rel);
+            self.building_special_occupancy =
+                self.building_special_occupancy.saturating_sub(removable);
+            self.building_special_reserved = self
+                .building_special_reserved
+                .saturating_sub(removable)
+                .max(self.building_special_occupancy.saturating_add(in_transit_spec));
+            self.building_occupancy = self.building_special_occupancy;
+            self.building_reserved = self.building_special_reserved;
+        } else {
+            let removable = self.building_occupancy.min(rel);
+            self.building_occupancy = self.building_occupancy.saturating_sub(removable);
+            self.building_regular_occupancy = self.building_occupancy;
+            self.building_reserved = self
+                .building_reserved
+                .saturating_sub(removable)
+                .max(self.building_occupancy.saturating_add(in_transit_reg + in_transit_spec));
+            self.building_regular_reserved = self.building_reserved;
+        }
         self.building_state = BuildingState::Accepting;
     }
 
@@ -1971,38 +2372,128 @@ impl TrafficBoardingSimEngine {
             .count()
     }
 
-    /// Returns `true` iff a vehicle is currently allowed to reserve a slot and leave Blue -> Green!
-    fn is_boarding_quota_open(&self) -> bool {
+    fn has_any_regular_on_land(&self) -> bool {
+        self.vehicles.iter().any(|v| {
+            !v.is_special
+                && matches!(
+                    v.stage,
+                    BoardingVehicleStage::Spawn { .. }
+                        | BoardingVehicleStage::BridgeSpawnToWaiting { .. }
+                        | BoardingVehicleStage::Waiting { .. }
+                )
+        })
+    }
+
+    /// Determines WHICH waiting-lane group is currently permitted to board:
+    /// - `Some(false)` = **Regular waiting lanes FIRST** (while regular quota has open slots).
+    /// - `Some(true)`  = **Special waiting lanes LAST** (once regular quota is full, or if spawn is
+    ///   paused and zero regular vehicles remain on land!).
+    /// - `None`        = Boarding quota is closed/full.
+    fn active_boarding_lane_phase(&self) -> Option<bool> {
+        let has_spec = self.has_special_waiting();
+        let has_reg = self.has_regular_waiting();
         match self.cfg.target_mode {
-            BoardingTargetMode::Vessel => self.vessels.iter().any(|v| {
-                v.phase == VesselPhase::Boarding && !v.forced_depart && v.reserved < v.capacity
-            }),
+            BoardingTargetMode::Vessel => {
+                let v = self
+                    .vessels
+                    .iter()
+                    .find(|v| v.phase == VesselPhase::Boarding && !v.forced_depart)?;
+                if v.reserved >= v.capacity {
+                    return None;
+                }
+                if !has_spec || v.special_quota == 0 {
+                    return Some(false);
+                }
+                if !has_reg || v.regular_quota == 0 {
+                    return Some(true);
+                }
+                if v.regular_reserved < v.regular_quota {
+                    if self.spawn_paused
+                        && !self.has_any_regular_on_land()
+                        && v.special_reserved < v.special_quota
+                    {
+                        Some(true)
+                    } else {
+                        Some(false)
+                    }
+                } else if v.special_reserved < v.special_quota {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
             BoardingTargetMode::Building => {
-                self.building_state == BuildingState::Accepting
-                    && self.building_reserved < self.cfg.building_capacity
+                if self.building_state != BuildingState::Accepting
+                    || self.building_reserved >= self.cfg.building_capacity
+                {
+                    return None;
+                }
+                let (reg_q, spec_q) = self.building_quotas();
+                if !has_spec || spec_q == 0 {
+                    return Some(false);
+                }
+                if !has_reg || reg_q == 0 {
+                    return Some(true);
+                }
+                if self.building_regular_reserved < reg_q {
+                    if self.spawn_paused
+                        && !self.has_any_regular_on_land()
+                        && self.building_special_reserved < spec_q
+                    {
+                        Some(true)
+                    } else {
+                        Some(false)
+                    }
+                } else if self.building_special_reserved < spec_q {
+                    Some(true)
+                } else {
+                    None
+                }
             }
         }
     }
 
-    fn reserve_one_boarding_slot(&mut self) {
+    /// Returns `true` iff a vehicle is currently allowed to reserve a slot and leave Blue -> Green!
+    fn is_boarding_quota_open(&self) -> bool {
+        self.active_boarding_lane_phase().is_some()
+    }
+
+    fn reserve_one_boarding_slot(&mut self, is_special: bool) {
         match self.cfg.target_mode {
             BoardingTargetMode::Vessel => {
                 if let Some(v) = self.vessels.iter_mut().find(|v| v.phase == VesselPhase::Boarding) {
                     v.reserved = v.reserved.saturating_add(1);
+                    if is_special {
+                        v.special_reserved = v.special_reserved.saturating_add(1);
+                    } else {
+                        v.regular_reserved = v.regular_reserved.saturating_add(1);
+                    }
                 }
             }
             BoardingTargetMode::Building => {
                 self.building_reserved = self.building_reserved.saturating_add(1);
+                if is_special {
+                    self.building_special_reserved =
+                        self.building_special_reserved.saturating_add(1);
+                } else {
+                    self.building_regular_reserved =
+                        self.building_regular_reserved.saturating_add(1);
+                }
             }
         }
     }
 
-    fn record_one_vehicle_boarded(&mut self) {
+    fn record_one_vehicle_boarded(&mut self, is_special: bool) {
         self.total_boarded = self.total_boarded.saturating_add(1);
         match self.cfg.target_mode {
             BoardingTargetMode::Vessel => {
                 if let Some(v) = self.vessels.iter_mut().find(|v| v.phase == VesselPhase::Boarding) {
                     v.boarded = v.boarded.saturating_add(1);
+                    if is_special {
+                        v.special_boarded = v.special_boarded.saturating_add(1);
+                    } else {
+                        v.regular_boarded = v.regular_boarded.saturating_add(1);
+                    }
                 }
             }
             BoardingTargetMode::Building => {
@@ -2010,11 +2501,18 @@ impl TrafficBoardingSimEngine {
                     .building_occupancy
                     .saturating_add(1)
                     .min(self.cfg.building_capacity);
+                if is_special {
+                    self.building_special_occupancy =
+                        self.building_special_occupancy.saturating_add(1);
+                } else {
+                    self.building_regular_occupancy =
+                        self.building_regular_occupancy.saturating_add(1);
+                }
             }
         }
     }
 
-    fn record_one_vehicle_unloaded(&mut self) {
+    fn record_one_vehicle_unloaded(&mut self, is_special: bool) {
         self.total_unloaded = self.total_unloaded.saturating_add(1);
         if let Some(v) = self
             .vessels
@@ -2022,6 +2520,11 @@ impl TrafficBoardingSimEngine {
             .find(|v| v.phase == VesselPhase::Unloading)
         {
             v.unloaded_exited = v.unloaded_exited.saturating_add(1);
+            if is_special {
+                v.special_unloaded_exited = v.special_unloaded_exited.saturating_add(1);
+            } else {
+                v.regular_unloaded_exited = v.regular_unloaded_exited.saturating_add(1);
+            }
         }
     }
 
@@ -2065,7 +2568,17 @@ impl TrafficBoardingSimEngine {
             if self.unload_lanes[ui].spawn_cooldown > 0.0 {
                 continue;
             }
-            let pool_idx = self.pick_vehicle_pool_idx();
+            let (pool_idx, is_spec) = if self.vessels[v_idx].special_unload_quota > 0 {
+                let want_spec =
+                    self.vessels[v_idx].unloaded_spawned >= self.vessels[v_idx].regular_unload_quota;
+                (
+                    self.pick_vehicle_pool_idx_filtered(Some(want_spec)),
+                    want_spec,
+                )
+            } else {
+                let p = self.pick_vehicle_pool_idx();
+                (p, self.pool_idx_is_special(p))
+            };
             let len = self.cfg.vehicle_pool[pool_idx].length_m.clamp(1.2, 24.0);
             if !self.unload_has_space(ui, len) {
                 continue;
@@ -2075,6 +2588,7 @@ impl TrafficBoardingSimEngine {
             self.vehicles.push(BoardingVehicle {
                 id,
                 pool_idx,
+                is_special: is_spec,
                 stage: BoardingVehicleStage::Unload { lane_idx: ui },
                 s: 0.0,
                 speed: self.cfg.boarding_speed_mps * 0.65,
@@ -2277,6 +2791,7 @@ impl TrafficBoardingSimEngine {
         let w_cand_start = self.waiting_lanes[wait_idx].poly.sample(0.0);
         let gap = self.cfg.min_safe_gap_m;
 
+        let cand_is_special = self.waiting_lanes[wait_idx].is_special;
         for v in &self.vehicles {
             let BoardingVehicleStage::BridgeSpawnToWaiting {
                 spawn_idx: o_si,
@@ -2286,6 +2801,14 @@ impl TrafficBoardingSimEngine {
                 continue;
             };
             if o_si != spawn_idx || o_wi == wait_idx {
+                continue;
+            }
+            // A parked vehicle on a DIFFERENT category branch that has already cleared the
+            // immediate split mouth must never choke the open sibling category!
+            if self.waiting_lanes[o_wi].is_special != cand_is_special
+                && v.speed < 0.25
+                && (v.s - 0.5 * v.length_m) >= 3.0
+            {
                 continue;
             }
             let Some(o_br) = self
@@ -2361,8 +2884,17 @@ impl TrafficBoardingSimEngine {
         }
 
         let free_m = min_corridor_rear - other_spawn_inbound;
+        let throat_res = if br_opt.is_some() {
+            self.orange_throat_reserve_m(br_len, wt.is_special)
+        } else {
+            0.0
+        };
         let required_m = if br_opt.is_some() {
-            0.65 * incoming_len + gap * 0.85
+            if throat_res > 0.0 {
+                throat_res + incoming_len + gap
+            } else {
+                0.65 * incoming_len + gap * 0.85
+            }
         } else {
             incoming_len + gap
         };
@@ -2375,8 +2907,14 @@ impl TrafficBoardingSimEngine {
         Some((count, free_m))
     }
 
-    fn best_waiting_for_spawn(&self, spawn_idx: usize, veh_len: f64) -> Option<(usize, usize, f64)> {
+    fn best_waiting_for_spawn(
+        &self,
+        spawn_idx: usize,
+        veh_len: f64,
+        want_special: Option<bool>,
+    ) -> Option<(usize, usize, f64)> {
         (0..self.waiting_lanes.len())
+            .filter(|&wi| want_special.is_none_or(|flag| self.waiting_lanes[wi].is_special == flag))
             .filter_map(|wi| {
                 let (cnt, free_m) = self.spawn_to_waiting_entry_metrics(spawn_idx, wi, veh_len)?;
                 Some((wi, cnt, free_m))
@@ -2393,6 +2931,7 @@ impl TrafficBoardingSimEngine {
         if n_sp == 0 || n_wt == 0 {
             return;
         }
+        let enforce_special_split = self.has_special_waiting() && self.has_regular_waiting();
         for si in 0..n_sp {
             let lane_len = self.spawn_lanes[si].poly.total_len;
             let front = self
@@ -2407,15 +2946,22 @@ impl TrafficBoardingSimEngine {
                 })
                 .and_then(|(idx, v)| {
                     if v.s >= lane_len - 0.15 {
-                        Some((idx, v.length_m))
+                        Some((idx, v.length_m, v.is_special))
                     } else {
                         None
                     }
                 });
-            let Some((veh_idx, veh_len)) = front else {
+            let Some((veh_idx, veh_len, is_spec)) = front else {
                 continue;
             };
-            let Some((target_wt, _, _)) = self.best_waiting_for_spawn(si, veh_len) else {
+            let want_special = if enforce_special_split {
+                Some(is_spec)
+            } else {
+                None
+            };
+            let Some((target_wt, _, _)) =
+                self.best_waiting_for_spawn(si, veh_len, want_special)
+            else {
                 continue;
             };
             let overflow_s = (self.vehicles[veh_idx].s - lane_len).max(0.0);
@@ -2569,32 +3115,59 @@ impl TrafficBoardingSimEngine {
         }
         let batch = self.cfg.round_robin_batch.max(1);
         let max_dispatches = n_en.max(1);
+        let has_special_split = self.has_special_waiting() && self.has_regular_waiting();
 
         for _ in 0..max_dispatches {
-            if !self.is_boarding_quota_open() {
+            let Some(want_special) = self.active_boarding_lane_phase() else {
+                break;
+            };
+            let allowed_lanes: Vec<usize> = if has_special_split {
+                (0..n_wt)
+                    .filter(|&wi| self.waiting_lanes[wi].is_special == want_special)
+                    .collect()
+            } else {
+                (0..n_wt).collect()
+            };
+            if allowed_lanes.is_empty() {
                 break;
             }
-            // If the current RR lane is completely empty (no vehicles at all), advance to the
-            // next non-empty lane; if it has vehicles moving up toward the front, wait briefly
-            // for its turn to finish cleanly before switching lanes.
-            let mut chosen_lane: Option<usize> = None;
-            let cur = self.rr_lane_idx % n_wt;
-            if self.lane_has_any_waiting_vehicle(cur) {
-                chosen_lane = Some(cur);
+            let n_al = allowed_lanes.len();
+            let (cur_pos, sent_in_batch) = if want_special && has_special_split {
+                (
+                    self.special_rr_lane_idx % n_al,
+                    &mut self.special_rr_sent_in_batch,
+                )
             } else {
-                for offset in 1..n_wt {
-                    let cand = (cur + offset) % n_wt;
-                    if self.lane_has_any_waiting_vehicle(cand) {
-                        self.rr_lane_idx = cand;
-                        self.rr_sent_in_batch = 0;
-                        chosen_lane = Some(cand);
+                (self.rr_lane_idx % n_al, &mut self.rr_sent_in_batch)
+            };
+            let _ = sent_in_batch;
+
+            // If the current RR lane is completely empty (no vehicles at all), advance to the
+            // next non-empty allowed lane; if it has vehicles moving up toward the front, wait briefly
+            // for its turn to finish cleanly before switching lanes.
+            let mut chosen_pos: Option<usize> = None;
+            if self.lane_has_any_waiting_vehicle(allowed_lanes[cur_pos]) {
+                chosen_pos = Some(cur_pos);
+            } else {
+                for offset in 1..n_al {
+                    let cand_pos = (cur_pos + offset) % n_al;
+                    if self.lane_has_any_waiting_vehicle(allowed_lanes[cand_pos]) {
+                        if want_special && has_special_split {
+                            self.special_rr_lane_idx = cand_pos;
+                            self.special_rr_sent_in_batch = 0;
+                        } else {
+                            self.rr_lane_idx = cand_pos;
+                            self.rr_sent_in_batch = 0;
+                        }
+                        chosen_pos = Some(cand_pos);
                         break;
                     }
                 }
             }
-            let Some(wi) = chosen_lane else {
+            let Some(pos) = chosen_pos else {
                 break;
             };
+            let wi = allowed_lanes[pos];
             let Some((veh_idx, veh_len)) = self.front_waiting_vehicle_in_lane(wi) else {
                 // Vehicle in `wi` is still rolling up to the Blue stop line; wait for it!
                 break;
@@ -2618,14 +3191,29 @@ impl TrafficBoardingSimEngine {
                 self.vehicles[veh_idx].s = overflow_s;
             }
 
-            // Reserve capacity immediately so Green+Red will empty cleanly once quota hits max!
-            self.reserve_one_boarding_slot();
+            // Reserve capacity immediately in the appropriate regular/special bucket so Green+Red
+            // will empty cleanly once total quota hits max!
+            let reserve_as_special = if has_special_split {
+                want_special
+            } else {
+                self.waiting_lanes[wi].is_special
+            };
+            self.vehicles[veh_idx].is_special = reserve_as_special;
+            self.reserve_one_boarding_slot(reserve_as_special);
             self.entry_rr_cursor = (target_en + 1) % n_en;
 
-            self.rr_sent_in_batch += 1;
-            if self.rr_sent_in_batch >= batch {
-                self.rr_sent_in_batch = 0;
-                self.rr_lane_idx = (wi + 1) % n_wt;
+            if want_special && has_special_split {
+                self.special_rr_sent_in_batch += 1;
+                if self.special_rr_sent_in_batch >= batch {
+                    self.special_rr_sent_in_batch = 0;
+                    self.special_rr_lane_idx = (pos + 1) % n_al;
+                }
+            } else {
+                self.rr_sent_in_batch += 1;
+                if self.rr_sent_in_batch >= batch {
+                    self.rr_sent_in_batch = 0;
+                    self.rr_lane_idx = (pos + 1) % n_al;
+                }
             }
         }
     }
@@ -2659,34 +3247,66 @@ impl TrafficBoardingSimEngine {
         let base_interval = self.cfg.spawn_interval_sec;
         let mut blocked_cnt = 0usize;
 
+        let has_special_split = self.has_special_waiting()
+            && self.has_regular_waiting()
+            && !self.cfg.special_model_paths.is_empty();
+
         for si in 0..n_sp {
             self.spawn_lanes[si].spawn_cooldown =
                 (self.spawn_lanes[si].spawn_cooldown - dt).max(0.0);
-            let probe_len = self.cfg.vehicle_pool[0].length_m.clamp(1.2, 24.0);
-            if !self.spawn_has_space(si, probe_len) {
+            let spawn_filter = if has_special_split {
+                let free_spec = self.remaining_buffer_space_for_category(true);
+                let free_reg = self.remaining_buffer_space_for_category(false);
+                if free_spec < 4.5 && free_reg >= 4.5 {
+                    Some(false)
+                } else if free_reg < 4.5 && free_spec >= 4.5 {
+                    Some(true)
+                } else if free_spec < 4.5 && free_reg < 4.5 {
+                    // Both full: prefer regular since regular boards first and opens up first
+                    Some(false)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            // Lock next picked model per lane so long vehicles (Bus/Truck) are never starved
+            // by small motorbikes when Pink Spawn has backpressure!
+            let pool_idx = match self.spawn_lanes[si].pending_pool_idx {
+                Some(p)
+                    if p < self.cfg.vehicle_pool.len()
+                        && spawn_filter.is_none_or(|f| self.pool_idx_is_special(p) == f) =>
+                {
+                    p
+                }
+                _ => {
+                    let p = self.pick_vehicle_pool_idx_filtered(spawn_filter);
+                    self.spawn_lanes[si].pending_pool_idx = Some(p);
+                    p
+                }
+            };
+            let len = self.cfg.vehicle_pool[pool_idx].length_m.clamp(1.2, 24.0);
+            if !self.spawn_has_space(si, len) {
                 blocked_cnt += 1;
                 continue;
             }
             if self.spawn_lanes[si].spawn_cooldown > 0.0 {
                 continue;
             }
-            let pool_idx = self.pick_vehicle_pool_idx();
-            let len = self.cfg.vehicle_pool[pool_idx].length_m.clamp(1.2, 24.0);
-            if !self.spawn_has_space(si, len) {
-                blocked_cnt += 1;
-                continue;
-            }
+            let is_spec = self.pool_idx_is_special(pool_idx);
             let id = self.next_vehicle_id;
             self.next_vehicle_id += 1;
             let init_s = (0.5 * len).min(self.spawn_lanes[si].poly.total_len * 0.5);
             self.vehicles.push(BoardingVehicle {
                 id,
                 pool_idx,
+                is_special: is_spec,
                 stage: BoardingVehicleStage::Spawn { lane_idx: si },
                 s: init_s,
                 speed: self.cfg.approach_speed_mps * 0.65,
                 length_m: len,
             });
+            self.spawn_lanes[si].pending_pool_idx = None;
             let jitter = self.rng.range_f64(0.8, 1.25);
             self.spawn_lanes[si].spawn_cooldown = base_interval * jitter;
         }
@@ -2788,6 +3408,7 @@ impl TrafficBoardingSimEngine {
                 } => {
                     let p_v = poly.sample(v.s);
                     let w_v_start = self.waiting_lanes[wait_idx].poly.sample(0.0);
+                    let v_branch_special = self.waiting_lanes[wait_idx].is_special;
                     for j in 0..n {
                         if i == j {
                             continue;
@@ -2801,6 +3422,21 @@ impl TrafficBoardingSimEngine {
                             continue;
                         };
                         if o_si != spawn_idx || o_wi == wait_idx {
+                            continue;
+                        }
+                        // Never let a stopped vehicle parked on a DIFFERENT category branch (e.g.
+                        // waiting motorbike on Special branch) freeze a moving vehicle on an open branch!
+                        if self.waiting_lanes[o_wi].is_special != v_branch_special
+                            && other.speed < 0.25
+                        {
+                            continue;
+                        }
+                        // Strict antisymmetric priority so two vehicles curving around a 90-degree
+                        // Orange fan-out NEVER mutually yield to each other and deadlock!
+                        let other_has_priority = other.s > v.s + 0.15
+                            || ((other.s - v.s).abs() <= 0.15
+                                && (o_wi < wait_idx || (o_wi == wait_idx && other.id < v.id)));
+                        if !other_has_priority {
                             continue;
                         }
                         let Some(o_poly) = self.poly_for_stage(other.stage) else {
@@ -2869,11 +3505,19 @@ impl TrafficBoardingSimEngine {
             }
 
             // (2c) Spawn front-car look-ahead across the Pink -> Orange Y-split
+            let enforce_special_split = self.has_special_waiting() && self.has_regular_waiting();
             let mut spawn_can_enter_orange = false;
             if let BoardingVehicleStage::Spawn { lane_idx: si } = v.stage
                 && !min_headway.is_finite()
             {
-                if let Some((target_wi, _, _)) = self.best_waiting_for_spawn(si, v.length_m) {
+                let want_spec = if enforce_special_split {
+                    Some(v.is_special)
+                } else {
+                    None
+                };
+                if let Some((target_wi, _, _)) =
+                    self.best_waiting_for_spawn(si, v.length_m, want_spec)
+                {
                     spawn_can_enter_orange = true;
                     let dist_to_split = lane_len - (v.s + 0.5 * v.length_m);
                     let n_wt = self.waiting_lanes.len();
@@ -2986,7 +3630,12 @@ impl TrafficBoardingSimEngine {
             let can_cross_spawn =
                 if let BoardingVehicleStage::Spawn { lane_idx: si } = self.vehicles[i].stage {
                     let veh_len = self.vehicles[i].length_m;
-                    self.best_waiting_for_spawn(si, veh_len).is_some()
+                    let want_spec = if self.has_special_waiting() && self.has_regular_waiting() {
+                        Some(self.vehicles[i].is_special)
+                    } else {
+                        None
+                    };
+                    self.best_waiting_for_spawn(si, veh_len, want_spec).is_some()
                 } else {
                     false
                 };
@@ -3060,21 +3709,35 @@ impl TrafficBoardingSimEngine {
             }
         }
 
-        let mut boarded_now = 0usize;
-        let mut unloaded_now = 0usize;
+        let mut boarded_regular_now = 0usize;
+        let mut boarded_special_now = 0usize;
+        let mut unloaded_regular_now = 0usize;
+        let mut unloaded_special_now = 0usize;
         for (idx, is_unload) in to_remove.into_iter().rev() {
-            self.vehicles.swap_remove(idx);
+            let removed = self.vehicles.swap_remove(idx);
             if is_unload {
-                unloaded_now += 1;
+                if removed.is_special {
+                    unloaded_special_now += 1;
+                } else {
+                    unloaded_regular_now += 1;
+                }
+            } else if removed.is_special {
+                boarded_special_now += 1;
             } else {
-                boarded_now += 1;
+                boarded_regular_now += 1;
             }
         }
-        for _ in 0..boarded_now {
-            self.record_one_vehicle_boarded();
+        for _ in 0..boarded_regular_now {
+            self.record_one_vehicle_boarded(false);
         }
-        for _ in 0..unloaded_now {
-            self.record_one_vehicle_unloaded();
+        for _ in 0..boarded_special_now {
+            self.record_one_vehicle_boarded(true);
+        }
+        for _ in 0..unloaded_regular_now {
+            self.record_one_vehicle_unloaded(false);
+        }
+        for _ in 0..unloaded_special_now {
+            self.record_one_vehicle_unloaded(true);
         }
 
         self.enforce_non_overlap();
@@ -3293,6 +3956,22 @@ impl TrafficBoardingSimEngine {
                                     "Bongkar {name}: {}/{} (Menunggu mobil terakhir keluar...)",
                                     v.unloaded_exited, v.unload_count
                                 )
+                            } else if v.special_unload_quota > 0 {
+                                let in_spec_ul = v.unloaded_spawned >= v.regular_unload_quota;
+                                let prefix = if in_spec_ul {
+                                    "Bongkar Khusus"
+                                } else {
+                                    "Bongkar"
+                                };
+                                format!(
+                                    "{prefix} {name}: {}/{} (Biasa {}/{} • Khusus {}/{})",
+                                    v.unloaded_exited,
+                                    v.unload_count,
+                                    v.regular_unloaded_exited,
+                                    v.regular_unload_quota,
+                                    v.special_unloaded_exited,
+                                    v.special_unload_quota
+                                )
                             } else {
                                 format!(
                                     "Bongkar {name}: {}/{} keluar",
@@ -3310,6 +3989,24 @@ impl TrafficBoardingSimEngine {
                                     format!(
                                         "{name} Penuh ({}/{}) — Mengosongkan Ramp...",
                                         v.boarded, v.capacity
+                                    ),
+                                    v.boarded,
+                                    v.reserved,
+                                    v.capacity,
+                                    0.0,
+                                )
+                            } else if v.special_quota > 0 {
+                                let in_spec = v.regular_reserved >= v.regular_quota;
+                                let prefix = if in_spec { "Muat Khusus" } else { "Muat" };
+                                (
+                                    format!(
+                                        "{prefix} {name}: {}/{} (Biasa {}/{} • Khusus {}/{})",
+                                        v.boarded,
+                                        v.capacity,
+                                        v.regular_boarded,
+                                        v.regular_quota,
+                                        v.special_boarded,
+                                        v.special_quota
                                     ),
                                     v.boarded,
                                     v.reserved,
@@ -3348,6 +4045,14 @@ impl TrafficBoardingSimEngine {
                         current_occupancy: cur_occ,
                         current_reserved: cur_res,
                         current_capacity: cur_cap,
+                        has_special_quota: v.special_quota > 0,
+                        boarding_special_phase: v.special_quota > 0
+                            && v.phase == VesselPhase::Boarding
+                            && v.regular_reserved >= v.regular_quota,
+                        current_regular_boarded: v.regular_boarded,
+                        current_regular_quota: v.regular_quota,
+                        current_special_boarded: v.special_boarded,
+                        current_special_quota: v.special_quota,
                         boarding_open,
                         is_unloading,
                         vehicles_in_boarding_zone: in_boarding,
@@ -3368,6 +4073,12 @@ impl TrafficBoardingSimEngine {
                         current_occupancy: 0,
                         current_reserved: 0,
                         current_capacity: 0,
+                        has_special_quota: false,
+                        boarding_special_phase: false,
+                        current_regular_boarded: 0,
+                        current_regular_quota: 0,
+                        current_special_boarded: 0,
+                        current_special_quota: 0,
                         boarding_open: false,
                         is_unloading: false,
                         vehicles_in_boarding_zone: in_boarding,
@@ -3384,6 +4095,8 @@ impl TrafficBoardingSimEngine {
             }
             BoardingTargetMode::Building => {
                 let cap = self.cfg.building_capacity;
+                let (reg_q, spec_q) = self.building_quotas();
+                let in_spec = spec_q > 0 && self.building_regular_reserved >= reg_q;
                 let (phase_label, pause_rem) = match self.building_state {
                     BuildingState::Accepting => {
                         if self.building_reserved >= cap {
@@ -3391,6 +4104,24 @@ impl TrafficBoardingSimEngine {
                                 format!(
                                     "Gedung Penuh ({}/{}) — Mengosongkan Jalur Masuk...",
                                     self.building_occupancy, cap
+                                ),
+                                0.0,
+                            )
+                        } else if spec_q > 0 {
+                            let prefix = if in_spec {
+                                "Masuk Khusus Gedung"
+                            } else {
+                                "Masuk Gedung"
+                            };
+                            (
+                                format!(
+                                    "{prefix}: {}/{} (Biasa {}/{} • Khusus {}/{})",
+                                    self.building_occupancy,
+                                    cap,
+                                    self.building_regular_occupancy,
+                                    reg_q,
+                                    self.building_special_occupancy,
+                                    spec_q
                                 ),
                                 0.0,
                             )
@@ -3413,6 +4144,12 @@ impl TrafficBoardingSimEngine {
                     current_occupancy: self.building_occupancy,
                     current_reserved: self.building_reserved,
                     current_capacity: cap,
+                    has_special_quota: spec_q > 0,
+                    boarding_special_phase: in_spec && self.building_state == BuildingState::Accepting,
+                    current_regular_boarded: self.building_regular_occupancy,
+                    current_regular_quota: reg_q,
+                    current_special_boarded: self.building_special_occupancy,
+                    current_special_quota: spec_q,
                     boarding_open,
                     is_unloading: false,
                     vehicles_in_boarding_zone: in_boarding,

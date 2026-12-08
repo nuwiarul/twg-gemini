@@ -25,6 +25,7 @@ use twg_shared::{
     },
     traffic_port::{
         PortBerthCategory, PortLaneRef, is_traffic_port_anim, parse_traffic_port_config,
+        preview_port_unload_connections,
     },
 };
 use uuid::Uuid;
@@ -743,18 +744,48 @@ pub fn draw_lines_and_routes_system(
                         }
                     };
 
-                // Stage 1-2: Pink (Feeder / Spawn)
+                let is_fb = cfg.is_filter_bypass();
+                // Stage 1-2: Orange (FilterBypass Spawn) or Pink (Cascading Feeder)
+                let col_12 = if is_fb {
+                    Color::srgb(0.98, 0.56, 0.14)
+                } else {
+                    Color::srgb(0.98, 0.56, 0.72)
+                };
                 for (i, l) in cfg.stage_12_lanes.iter().enumerate() {
                     draw_stage_poly(
                         &mut gizmos,
                         &l.geom,
                         l.enabled,
                         StagingLaneRef::Stage12(i).encode(),
-                        Color::srgb(0.98, 0.56, 0.72),
+                        col_12,
                         None,
                     );
                 }
-                // Stage 2-3: Blue (Buffer D-G)
+                // Green Bypass lanes (FilterBypass: filtered vehicles directly from Orange -> end hold)
+                for (i, l) in cfg.bypass_lanes.iter().enumerate() {
+                    draw_stage_poly(
+                        &mut gizmos,
+                        &l.geom,
+                        l.enabled,
+                        StagingLaneRef::Bypass(i).encode(),
+                        Color::srgb(0.10, 0.88, 0.44),
+                        Some(Color::srgb(0.24, 1.0, 0.56)),
+                    );
+                }
+                // Cyan Shared Blue Feeder lanes (FilterBypass `SharedFeeder` mode: editable 1-line Orange -> Blue starts)
+                if cfg.uses_shared_blue_feeder() {
+                    for (i, l) in cfg.blue_feeder_lanes.iter().enumerate() {
+                        draw_stage_poly(
+                            &mut gizmos,
+                            &l.geom,
+                            l.enabled,
+                            StagingLaneRef::BlueFeeder(i).encode(),
+                            Color::srgb(0.08, 0.78, 0.96),
+                            Some(Color::srgb(0.45, 0.94, 1.0)),
+                        );
+                    }
+                }
+                // Stage 2-3: Blue (Buffer Zone)
                 for (i, l) in cfg.stage_23_lanes.iter().enumerate() {
                     draw_stage_poly(
                         &mut gizmos,
@@ -765,7 +796,7 @@ pub fn draw_lines_and_routes_system(
                         Some(Color::srgb(0.56, 0.78, 1.0)),
                     );
                 }
-                // Auto Zone 3-4 preview bridges: Soft lavender curves (only visible in Plot Editor)
+                // Auto crossing preview bridges (Zone 3-4 or Orange->Blue/Green)
                 let auto_bridges = preview_auto_zone34_bridges(&cfg, state.geo_anchor);
                 let bridge_col = if is_selected {
                     Color::srgba(0.76, 0.66, 0.98, 0.65)
@@ -777,7 +808,7 @@ pub fn draw_lines_and_routes_system(
                         gizmos.line(Vec3::from_array(w[0]), Vec3::from_array(w[1]), bridge_col);
                     }
                 }
-                // Stage 4-5 (Red) & 5-6 (Warm Brown/Amber) paired 1-to-1
+                // Stage 4-5 (Red) & 5-6 (Warm Brown/Amber) paired 1-to-1 (Cascading mode)
                 for (i, l) in cfg.stage_456_lanes.iter().enumerate() {
                     draw_stage_poly(
                         &mut gizmos,
@@ -796,14 +827,19 @@ pub fn draw_lines_and_routes_system(
                         Some(Color::srgb(0.98, 0.78, 0.25)),
                     );
                 }
-                // Stage 6-7: Purple (Final exit gate -> Point 7)
+                // Stage 6-7: Pink (FilterBypass Collector & Hold) or Purple (Cascading Final exit)
+                let col_67 = if is_fb {
+                    Color::srgb(0.98, 0.46, 0.74)
+                } else {
+                    Color::srgb(0.72, 0.28, 0.92)
+                };
                 for (i, l) in cfg.stage_67_lanes.iter().enumerate() {
                     draw_stage_poly(
                         &mut gizmos,
                         &l.geom,
                         l.enabled,
                         StagingLaneRef::Stage67(i).encode(),
-                        Color::srgb(0.72, 0.28, 0.92),
+                        col_67,
                         Some(Color::srgb(0.98, 0.25, 0.45)),
                     );
                 }
@@ -916,19 +952,51 @@ pub fn draw_lines_and_routes_system(
                     }
                 };
 
-                // Approach lanes: Sky Blue
+                let is_port_layout = cfg.is_port_ticket_layout();
+                // Approach / Spawn lanes: Orange (Port) or Sky Blue (Toll)
+                let app_col = if is_port_layout {
+                    Color::srgb(0.98, 0.56, 0.14)
+                } else {
+                    Color::srgb(0.22, 0.74, 0.98)
+                };
                 for (i, l) in cfg.approach_lanes.iter().enumerate() {
                     draw_gate_poly(
                         &mut gizmos,
                         &l.geom,
                         l.enabled,
                         GateLaneRef::Approach(i).encode(),
-                        Color::srgb(0.22, 0.74, 0.98),
+                        app_col,
                     );
                 }
-                // Booth lanes: Gold/Amber if initially open, Crimson if initially closed
+                // Buffer Zone lanes (Port Ticket Gate): Royal Blue
+                for (i, l) in cfg.buffer_lanes.iter().enumerate() {
+                    draw_gate_poly(
+                        &mut gizmos,
+                        &l.geom,
+                        l.enabled,
+                        GateLaneRef::Buffer(i).encode(),
+                        Color::srgb(0.22, 0.54, 0.98),
+                    );
+                }
+                // Connector lanes (Port Ticket Gate: Buffer -> Gate): Bright Pink
+                for (i, l) in cfg.connector_lanes.iter().enumerate() {
+                    draw_gate_poly(
+                        &mut gizmos,
+                        &l.geom,
+                        l.enabled,
+                        GateLaneRef::Connector(i).encode(),
+                        Color::srgb(0.98, 0.45, 0.72),
+                    );
+                }
+                // Booth lanes: Red (Port) or Gold/Amber (Toll) if initially open, Dark Red if closed
                 for (i, b) in cfg.booth_lanes.iter().enumerate() {
-                    let bcol = if b.initially_open {
+                    let bcol = if is_port_layout {
+                        if b.initially_open {
+                            Color::srgb(0.95, 0.24, 0.26)
+                        } else {
+                            Color::srgb(0.58, 0.14, 0.18)
+                        }
+                    } else if b.initially_open {
                         Color::srgb(0.98, 0.74, 0.14)
                     } else {
                         Color::srgb(0.94, 0.27, 0.30)
@@ -1073,14 +1141,19 @@ pub fn draw_lines_and_routes_system(
                         Color::srgb(0.98, 0.48, 0.72),
                     );
                 }
-                // Blue: Waiting / Holding lanes
+                // Blue: Waiting / Holding lanes (Amber-Gold when marked `is_special` for motorbikes / special vehicles!)
                 for (i, l) in cfg.waiting_lanes.iter().enumerate() {
+                    let w_col = if l.is_special {
+                        Color::srgb(0.98, 0.78, 0.14)
+                    } else {
+                        Color::srgb(0.24, 0.54, 0.98)
+                    };
                     draw_brd_poly(
                         &mut gizmos,
                         &l.geom,
                         l.enabled,
                         BoardingLaneRef::Waiting(i).encode(),
-                        Color::srgb(0.24, 0.54, 0.98),
+                        w_col,
                     );
                 }
                 // Red: Final Entry / Ramp lanes
@@ -1347,7 +1420,16 @@ pub fn draw_lines_and_routes_system(
                         );
                     }
                 }
-                // Zona 4: Keluar Bongkar Bersama
+                // Zona 4: Penghubung Bongkar (Magenta) & Keluar Bongkar Bersama (Ungu)
+                for (i, l) in cfg.unload_connector_lanes.iter().enumerate() {
+                    draw_port_poly(
+                        &mut gizmos,
+                        &l.geom,
+                        l.enabled,
+                        PortLaneRef::UnloadConnector(i).encode(),
+                        Color::srgb(0.92, 0.28, 0.82),
+                    );
+                }
                 for (i, l) in cfg.unload_exit_lanes.iter().enumerate() {
                     draw_port_poly(
                         &mut gizmos,
@@ -1356,6 +1438,44 @@ pub fn draw_lines_and_routes_system(
                         PortLaneRef::UnloadExit(i).encode(),
                         Color::srgb(0.56, 0.28, 0.92),
                     );
+                }
+                // Preview auto short curves linking Berth Unload -> Collector -> Shared Exit
+                if is_selected {
+                    for br in preview_port_unload_connections(&cfg, state.geo_anchor) {
+                        for w in br.windows(2) {
+                            gizmos.line(
+                                Vec3::from_array(w[0]),
+                                Vec3::from_array(w[1]),
+                                Color::srgba(0.95, 0.55, 0.92, 0.65),
+                            );
+                        }
+                    }
+                }
+
+                // Scale preview footprints (matching Masuk Kapal / Gedung)
+                for sp in resolve_traffic_scale_preview_poses(&state) {
+                    if sp.anim_id != anim.id {
+                        continue;
+                    }
+                    let yaw = sp.road_yaw_deg.to_radians();
+                    let fwd = Vec3::new(yaw.sin(), 0.0, yaw.cos());
+                    let right = Vec3::new(-fwd.z, 0.0, fwd.x);
+                    let half_l = (sp.visual_length_m * 0.5).max(0.75);
+                    let half_w = (sp.visual_width_m * 0.5).max(0.6);
+                    let base = Vec3::new(sp.world_pos.x, sp.world_pos.y + 0.14, sp.world_pos.z);
+                    let fl = base + fwd * half_l - right * half_w;
+                    let fr = base + fwd * half_l + right * half_w;
+                    let br = base - fwd * half_l + right * half_w;
+                    let bl = base - fwd * half_l - right * half_w;
+                    let box_col = if sp.is_active_gizmo {
+                        Color::srgb(0.22, 0.92, 0.98)
+                    } else {
+                        Color::srgb(0.98, 0.68, 0.16)
+                    };
+                    gizmos.line(fl, fr, box_col);
+                    gizmos.line(fr, br, box_col);
+                    gizmos.line(br, bl, box_col);
+                    gizmos.line(bl, fl, box_col);
                 }
                 continue;
             }
@@ -1635,10 +1755,36 @@ pub fn draw_lines_and_routes_system(
             let (hex, _) = state.new_tactical_arrow_preset.default_colors();
             parse_hex_color(hex, 1.0)
         } else if state.tool_mode == ToolMode::DrawTrafficGateLane {
+            let target_is_port = match state.drawing_gate_target {
+                Some((aid, _)) => state
+                    .anims
+                    .iter()
+                    .find(|a| a.id == aid)
+                    .map(|a| parse_traffic_gate_config(a).is_port_ticket_layout())
+                    .unwrap_or(false),
+                None => {
+                    state.new_traffic_gate_preset
+                        == twg_shared::traffic_gate::GatePresetKind::PortTicketGate
+                }
+            };
             match state.drawing_gate_target {
-                Some((_, DrawingGateKind::Approach)) => Color::srgb(0.22, 0.74, 0.98),
+                Some((_, DrawingGateKind::Approach)) => {
+                    if target_is_port {
+                        Color::srgb(0.98, 0.56, 0.14)
+                    } else {
+                        Color::srgb(0.22, 0.74, 0.98)
+                    }
+                }
+                Some((_, DrawingGateKind::Buffer)) => Color::srgb(0.22, 0.54, 0.98),
+                Some((_, DrawingGateKind::Connector)) => Color::srgb(0.98, 0.45, 0.72),
                 Some((_, DrawingGateKind::Exit)) => Color::srgb(0.10, 0.88, 0.56),
-                _ => Color::srgb(0.98, 0.74, 0.14),
+                _ => {
+                    if target_is_port {
+                        Color::srgb(0.95, 0.24, 0.26)
+                    } else {
+                        Color::srgb(0.98, 0.74, 0.14)
+                    }
+                }
             }
         } else if state.tool_mode == ToolMode::DrawTrafficBoardingLane {
             match state.drawing_boarding_target {
@@ -1661,6 +1807,7 @@ pub fn draw_lines_and_routes_system(
                 Some((_, DrawingPortKind::BerthEntry(_))) => Color::srgb(0.95, 0.24, 0.26),
                 Some((_, DrawingPortKind::BerthUnload(_)))
                 | Some((_, DrawingPortKind::UnloadExit)) => Color::srgb(0.68, 0.36, 0.98),
+                Some((_, DrawingPortKind::UnloadConnector)) => Color::srgb(0.92, 0.28, 0.82),
                 Some((_, DrawingPortKind::BerthVesselArrival(_))) => Color::srgb(0.12, 0.84, 0.96),
                 Some((_, DrawingPortKind::BerthVesselDeparture(_))) => {
                     Color::srgb(0.96, 0.78, 0.20)
@@ -1668,12 +1815,38 @@ pub fn draw_lines_and_routes_system(
                 _ => Color::srgb(0.98, 0.74, 0.14),
             }
         } else if state.tool_mode == ToolMode::DrawTrafficStagingLane {
+            let target_is_fb = match state.drawing_staging_target {
+                Some((aid, _)) => state
+                    .anims
+                    .iter()
+                    .find(|a| a.id == aid)
+                    .map(|a| parse_traffic_staging_config(a).is_filter_bypass())
+                    .unwrap_or(false),
+                None => {
+                    state.new_traffic_staging_mode
+                        == twg_shared::traffic_staging::StagingLayoutMode::FilterBypass
+                }
+            };
             match state.drawing_staging_target {
+                Some((_, DrawingStagingKind::Bypass)) => Color::srgb(0.10, 0.88, 0.44),
+                Some((_, DrawingStagingKind::BlueFeeder)) => Color::srgb(0.08, 0.78, 0.96),
                 Some((_, DrawingStagingKind::Stage23)) => Color::srgb(0.24, 0.54, 0.98),
                 Some((_, DrawingStagingKind::Stage45New)) => Color::srgb(0.95, 0.26, 0.28),
                 Some((_, DrawingStagingKind::Stage56For(_))) => Color::srgb(0.84, 0.54, 0.28),
-                Some((_, DrawingStagingKind::Stage67)) => Color::srgb(0.72, 0.28, 0.92),
-                _ => Color::srgb(0.98, 0.56, 0.72),
+                Some((_, DrawingStagingKind::Stage67)) => {
+                    if target_is_fb {
+                        Color::srgb(0.98, 0.46, 0.74)
+                    } else {
+                        Color::srgb(0.72, 0.28, 0.92)
+                    }
+                }
+                _ => {
+                    if target_is_fb {
+                        Color::srgb(0.98, 0.56, 0.14)
+                    } else {
+                        Color::srgb(0.98, 0.56, 0.72)
+                    }
+                }
             }
         } else if state.tool_mode == ToolMode::DrawTrafficDiversionLane {
             match state.drawing_diversion_target {

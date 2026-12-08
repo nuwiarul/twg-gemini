@@ -26,7 +26,8 @@ use twg_shared::{
     },
     traffic_staging::{StagingLiveAction, is_traffic_staging_anim, parse_traffic_staging_config},
     traffic_gate::{
-        GateLiveAction, GateTrafficCondition, is_traffic_gate_anim, parse_traffic_gate_config,
+        GateLiveAction, GateTrafficCondition, PortConnectorMode, is_traffic_gate_anim,
+        parse_traffic_gate_config,
     },
     traffic_boarding::{
         BoardingLiveAction, BoardingTargetMode, is_traffic_boarding_anim,
@@ -970,6 +971,11 @@ pub fn draw_play_animation_panel(
                         } else {
                             None
                         };
+                        let tst_cfg = if is_traffic_staging {
+                            Some(parse_traffic_staging_config(anim))
+                        } else {
+                            None
+                        };
                         let tst_live = if is_traffic_staging {
                             state.traffic_staging_live_status.get(&anim.id).cloned()
                         } else {
@@ -1624,9 +1630,32 @@ pub fn draw_play_animation_panel(
                                     } else if is_traffic_diversion {
                                         ("[ALIH ARUS]", egui::Color32::from_rgb(56, 189, 248))
                                     } else if is_traffic_staging {
-                                        ("[ANTREAN BERANTAI]", egui::Color32::from_rgb(216, 180, 254))
+                                        if tst_cfg
+                                            .as_ref()
+                                            .is_some_and(|c| c.is_filter_bypass())
+                                        {
+                                            (
+                                                "[ANTREAN FILTER]",
+                                                egui::Color32::from_rgb(52, 211, 153),
+                                            )
+                                        } else {
+                                            (
+                                                "[ANTREAN BERANTAI]",
+                                                egui::Color32::from_rgb(216, 180, 254),
+                                            )
+                                        }
                                     } else if is_traffic_gate {
-                                        ("[GATE TIKET]", egui::Color32::from_rgb(250, 204, 21))
+                                        if tg_cfg
+                                            .as_ref()
+                                            .is_some_and(|c| c.is_port_ticket_layout())
+                                        {
+                                            (
+                                                "[GATE PELABUHAN]",
+                                                egui::Color32::from_rgb(244, 114, 182),
+                                            )
+                                        } else {
+                                            ("[GATE TOL]", egui::Color32::from_rgb(250, 204, 21))
+                                        }
                                     } else if is_traffic_boarding {
                                         match tb_cfg.as_ref().map(|c| c.target_mode).unwrap_or_default() {
                                             BoardingTargetMode::Vessel => (
@@ -2616,6 +2645,91 @@ pub fn draw_play_animation_panel(
                                             });
                                             ui.add_space(3.0);
 
+                                            // Port Ticket Gate live Pink connector mode toggle (KeepEmpty vs AllowQueue)
+                                            let is_port_gate = tg_cfg
+                                                .as_ref()
+                                                .is_some_and(|c| c.is_port_ticket_layout())
+                                                || tg_live
+                                                    .as_ref()
+                                                    .is_some_and(|s| s.is_port_buffer_mode);
+                                            if is_port_gate {
+                                                let cur_pink_mode = tg_live
+                                                    .as_ref()
+                                                    .map(|s| s.port_connector_mode)
+                                                    .unwrap_or_else(|| {
+                                                        tg_cfg
+                                                            .as_ref()
+                                                            .map(|c| c.initial_port_connector_mode)
+                                                            .unwrap_or_default()
+                                                    });
+                                                ui.horizontal(|ui| {
+                                                    let gap = ui.spacing().item_spacing.x;
+                                                    let w = ((ui.available_width() - gap) * 0.5)
+                                                        .floor()
+                                                        .max(60.0);
+                                                    let empty_on = cur_pink_mode
+                                                        == PortConnectorMode::KeepEmpty;
+                                                    let empty_btn = egui::Button::new(
+                                                        egui::RichText::new("PINK: KOSONG")
+                                                            .size(10.0)
+                                                            .strong()
+                                                            .color(egui::Color32::WHITE),
+                                                    )
+                                                    .fill(if empty_on {
+                                                        egui::Color32::from_rgb(37, 99, 235)
+                                                    } else {
+                                                        egui::Color32::from_rgb(30, 41, 59)
+                                                    })
+                                                    .min_size(egui::vec2(w, 24.0));
+                                                    if ui
+                                                        .add(empty_btn)
+                                                        .on_hover_text(
+                                                            "Tahan mobil di Buffer Zone (Biru); segera alirkan bergantian lewat Pink begitu ada gardu aktif tinggal <= batas mobil",
+                                                        )
+                                                        .clicked()
+                                                        && !empty_on
+                                                    {
+                                                        action_gate_live = Some((
+                                                            anim.id,
+                                                            GateLiveAction::SetPortConnectorMode {
+                                                                mode: PortConnectorMode::KeepEmpty,
+                                                            },
+                                                        ));
+                                                    }
+
+                                                    let full_on = cur_pink_mode
+                                                        == PortConnectorMode::AllowQueue;
+                                                    let full_btn = egui::Button::new(
+                                                        egui::RichText::new("PINK: PENUH")
+                                                            .size(10.0)
+                                                            .strong()
+                                                            .color(egui::Color32::WHITE),
+                                                    )
+                                                    .fill(if full_on {
+                                                        egui::Color32::from_rgb(219, 39, 119)
+                                                    } else {
+                                                        egui::Color32::from_rgb(30, 41, 59)
+                                                    })
+                                                    .min_size(egui::vec2(w, 24.0));
+                                                    if ui
+                                                        .add(full_btn)
+                                                        .on_hover_text(
+                                                            "Buka penuh jalur Pink agar kendaraan bisa antre kontinu dari Gate Tiket sampai Buffer Zone",
+                                                        )
+                                                        .clicked()
+                                                        && !full_on
+                                                    {
+                                                        action_gate_live = Some((
+                                                            anim.id,
+                                                            GateLiveAction::SetPortConnectorMode {
+                                                                mode: PortConnectorMode::AllowQueue,
+                                                            },
+                                                        ));
+                                                    }
+                                                });
+                                                ui.add_space(3.0);
+                                            }
+
                                             // Emergency Free Flow toggle (all barriers lifted)
                                             let ff_btn = egui::Button::new(
                                                 egui::RichText::new(if is_ff {
@@ -2710,8 +2824,33 @@ pub fn draw_play_animation_panel(
                                                         }
                                                     }
                                                 });
-                                                ui.label(
-                                                    egui::RichText::new(format!(
+                                                let telemetry = if st.is_port_buffer_mode {
+                                                    let wave_tag = if st.port_connector_mode
+                                                        == PortConnectorMode::KeepEmpty
+                                                    {
+                                                        if st.buffer_release_wave_active {
+                                                            "  [ALIRKAN PINK]"
+                                                        } else {
+                                                            "  [TAHAN BUFFER]"
+                                                        }
+                                                    } else {
+                                                        "  [ANTRE PINK]"
+                                                    };
+                                                    format!(
+                                                        "Buffer: {}  •  Pink: {}  •  Lolos: {}  •  Total: {}{}{}",
+                                                        st.buffer_queued_vehicles,
+                                                        st.pink_vehicles,
+                                                        st.total_passed,
+                                                        st.total_vehicles,
+                                                        wave_tag,
+                                                        if st.spawn_blocked_backpressure {
+                                                            "  [SPAWN PENUH]"
+                                                        } else {
+                                                            ""
+                                                        }
+                                                    )
+                                                } else {
+                                                    format!(
                                                         "Antre: {}  •  Lolos Gate: {}  •  Total: {}{}",
                                                         st.queued_vehicles,
                                                         st.total_passed,
@@ -2721,9 +2860,14 @@ pub fn draw_play_animation_panel(
                                                         } else {
                                                             ""
                                                         }
-                                                    ))
-                                                    .size(9.0)
-                                                    .color(egui::Color32::from_rgb(148, 163, 184)),
+                                                    )
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(telemetry)
+                                                        .size(9.0)
+                                                        .color(egui::Color32::from_rgb(
+                                                            148, 163, 184,
+                                                        )),
                                                 );
                                             }
                                             ui.add_space(4.0);
@@ -2731,6 +2875,8 @@ pub fn draw_play_animation_panel(
                                             if let Some(ref st) = tb_live {
                                                 let col = if st.is_unloading {
                                                     egui::Color32::from_rgb(216, 180, 254)
+                                                } else if st.boarding_special_phase {
+                                                    egui::Color32::from_rgb(253, 224, 71)
                                                 } else if st.boarding_open {
                                                     egui::Color32::from_rgb(125, 211, 252)
                                                 } else {
@@ -2751,6 +2897,8 @@ pub fn draw_play_animation_panel(
                                                             .desired_height(8.0)
                                                             .fill(if st.is_unloading {
                                                                 egui::Color32::from_rgb(168, 85, 247)
+                                                            } else if st.boarding_special_phase {
+                                                                egui::Color32::from_rgb(234, 179, 8)
                                                             } else if st.boarding_open {
                                                                 egui::Color32::from_rgb(14, 165, 233)
                                                             } else {
@@ -3090,91 +3238,424 @@ pub fn draw_play_animation_panel(
                                         } else if is_traffic_staging
                                             && let Some(ref st) = tst_live
                                         {
-                                            let gate_txt = if st.exit_is_draining {
-                                                format!(
-                                                    "Gate 7 BUKA ({}/{} keluar • Total: {})",
-                                                    st.exit_batch_done,
-                                                    st.exit_batch_target,
-                                                    st.total_exited
-                                                )
-                                            } else if st.exit_waiting_first_vehicle {
-                                                format!(
-                                                    "Gate 7 TAHAN (menunggu mobil tiba • Total: {})",
-                                                    st.total_exited
-                                                )
-                                            } else {
-                                                format!(
-                                                    "Gate 7 TAHAN ({:.1}s lagi • Total: {})",
-                                                    st.exit_pause_remaining_sec, st.total_exited
-                                                )
-                                            };
-                                            ui.label(
-                                                egui::RichText::new(gate_txt)
+                                            if st.is_filter_bypass {
+                                                let green_txt = if st.green_free_flow {
+                                                    format!(
+                                                        "Hijau LANCAR (Lepas • Keluar: {})",
+                                                        st.total_exited_green
+                                                    )
+                                                } else if st.green_is_draining {
+                                                    format!(
+                                                        "Hijau BUKA (lepas gelombang • Keluar: {})",
+                                                        st.total_exited_green
+                                                    )
+                                                } else if st.green_pause_remaining_sec > 0.05 {
+                                                    format!(
+                                                        "Hijau TAHAN ({:.1}s • Keluar: {})",
+                                                        st.green_pause_remaining_sec,
+                                                        st.total_exited_green
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "Hijau TAHAN (tunggu mobil • Keluar: {})",
+                                                        st.total_exited_green
+                                                    )
+                                                };
+                                                let pink_txt = if st.pink_free_flow {
+                                                    format!(
+                                                        "Pink LANCAR (Lepas • Keluar: {})",
+                                                        st.total_exited_pink
+                                                    )
+                                                } else if st.exit_is_draining {
+                                                    format!(
+                                                        "Pink BUKA ({}/{} • Keluar: {})",
+                                                        st.exit_batch_done,
+                                                        st.exit_batch_target,
+                                                        st.total_exited_pink
+                                                    )
+                                                } else if st.exit_waiting_first_vehicle {
+                                                    format!(
+                                                        "Pink TAHAN (tunggu mobil • Keluar: {})",
+                                                        st.total_exited_pink
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "Pink TAHAN ({:.1}s • Keluar: {})",
+                                                        st.exit_pause_remaining_sec,
+                                                        st.total_exited_pink
+                                                    )
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(green_txt)
+                                                        .size(9.5)
+                                                        .strong()
+                                                        .color(if st.green_free_flow || st.green_is_draining {
+                                                            egui::Color32::from_rgb(110, 231, 183)
+                                                        } else {
+                                                            egui::Color32::from_rgb(253, 230, 138)
+                                                        }),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(pink_txt)
+                                                        .size(9.5)
+                                                        .strong()
+                                                        .color(if st.pink_free_flow || st.exit_is_draining {
+                                                            egui::Color32::from_rgb(249, 168, 212)
+                                                        } else {
+                                                            egui::Color32::from_rgb(253, 230, 138)
+                                                        }),
+                                                );
+                                                ui.add_space(3.0);
+                                                ui.horizontal(|ui| {
+                                                    let gap = ui.spacing().item_spacing.x;
+                                                    let w = ((ui.available_width() - gap) * 0.5)
+                                                        .floor()
+                                                        .max(60.0);
+                                                    let g_btn = egui::Button::new(
+                                                        egui::RichText::new(if st.green_free_flow {
+                                                            "HIJAU: LANCAR"
+                                                        } else {
+                                                            "HIJAU: TAHAN"
+                                                        })
+                                                        .size(9.5)
+                                                        .strong()
+                                                        .color(egui::Color32::WHITE),
+                                                    )
+                                                    .fill(if st.green_free_flow {
+                                                        egui::Color32::from_rgb(5, 150, 105)
+                                                    } else {
+                                                        egui::Color32::from_rgb(180, 83, 9)
+                                                    })
+                                                    .min_size(egui::vec2(w, 22.0));
+                                                    if ui
+                                                        .add(g_btn)
+                                                        .on_hover_text(
+                                                            "Toggle tahan macet vs lepas lancar di ujung Garis Hijau (Bypass)",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        action_staging_live = Some((
+                                                            anim.id,
+                                                            StagingLiveAction::SetGreenFreeFlow {
+                                                                active: !st.green_free_flow,
+                                                            },
+                                                        ));
+                                                    }
+                                                    let p_btn = egui::Button::new(
+                                                        egui::RichText::new(if st.pink_free_flow {
+                                                            "PINK: LANCAR"
+                                                        } else {
+                                                            "PINK: TAHAN"
+                                                        })
+                                                        .size(9.5)
+                                                        .strong()
+                                                        .color(egui::Color32::WHITE),
+                                                    )
+                                                    .fill(if st.pink_free_flow {
+                                                        egui::Color32::from_rgb(219, 39, 119)
+                                                    } else {
+                                                        egui::Color32::from_rgb(180, 83, 9)
+                                                    })
+                                                    .min_size(egui::vec2(w, 22.0));
+                                                    if ui
+                                                        .add(p_btn)
+                                                        .on_hover_text(
+                                                            "Toggle tahan macet vs lepas lancar di ujung Garis Pink (Akhir Buffer)",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        action_staging_live = Some((
+                                                            anim.id,
+                                                            StagingLiveAction::SetPinkFreeFlow {
+                                                                active: !st.pink_free_flow,
+                                                            },
+                                                        ));
+                                                    }
+                                                });
+                                                ui.add_space(3.0);
+                                                let sp_btn = egui::Button::new(
+                                                    egui::RichText::new(if st.spawn_paused {
+                                                        "RESUME SPAWN (Munculkan Mobil)"
+                                                    } else {
+                                                        "STOP SPAWN (Kuras Antrean)"
+                                                    })
                                                     .size(10.0)
                                                     .strong()
-                                                    .color(if st.exit_is_draining {
-                                                        egui::Color32::from_rgb(110, 231, 183)
-                                                    } else {
-                                                        egui::Color32::from_rgb(253, 230, 138)
-                                                    }),
-                                            );
-                                            ui.add_space(3.0);
-                                            let sp_btn = egui::Button::new(
-                                                egui::RichText::new(if st.spawn_paused {
-                                                    "RESUME SPAWN (Munculkan Mobil)"
+                                                    .color(egui::Color32::WHITE),
+                                                )
+                                                .fill(if st.spawn_paused {
+                                                    egui::Color32::from_rgb(5, 150, 105)
                                                 } else {
-                                                    "STOP SPAWN (Kuras Antrean)"
+                                                    egui::Color32::from_rgb(185, 28, 28)
                                                 })
-                                                .size(10.0)
-                                                .strong()
-                                                .color(egui::Color32::WHITE),
-                                            )
-                                            .fill(if st.spawn_paused {
-                                                egui::Color32::from_rgb(5, 150, 105)
+                                                .min_size(egui::vec2(ui.available_width(), 22.0));
+                                                if ui.add(sp_btn).clicked() {
+                                                    action_staging_live = Some((
+                                                        anim.id,
+                                                        StagingLiveAction::SetSpawnPaused {
+                                                            paused: !st.spawn_paused,
+                                                        },
+                                                    ));
+                                                }
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "Giliran Biru->Pink: {} ({}/{})",
+                                                        st.rr_23_lane_name,
+                                                        st.rr_23_sent_in_turn,
+                                                        st.rr_23_batch_size,
+                                                    ))
+                                                    .size(9.5)
+                                                    .color(egui::Color32::from_rgb(147, 197, 253)),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "Oranye:{} | Hijau:{} | Biru:{} | Pink:{}{}",
+                                                        st.count_12,
+                                                        st.count_bypass,
+                                                        st.count_23,
+                                                        st.count_67,
+                                                        if st.spawn_blocked_backpressure {
+                                                            "  [SPAWN PENUH]"
+                                                        } else {
+                                                            ""
+                                                        }
+                                                    ))
+                                                    .size(9.0)
+                                                    .color(egui::Color32::from_rgb(148, 163, 184)),
+                                                );
+                                                ui.add_space(4.0);
                                             } else {
-                                                egui::Color32::from_rgb(185, 28, 28)
-                                            })
-                                            .min_size(egui::vec2(ui.available_width(), 22.0));
-                                            if ui.add(sp_btn).clicked() {
-                                                action_staging_live = Some((
-                                                    anim.id,
-                                                    StagingLiveAction::SetSpawnPaused {
-                                                        paused: !st.spawn_paused,
-                                                    },
-                                                ));
-                                            }
-                                            ui.label(
-                                                egui::RichText::new(format!(
-                                                    "Giliran 2-3: {} ({}/{})  •  5-6: {} ({}/{})",
-                                                    st.rr_23_lane_name,
-                                                    st.rr_23_sent_in_turn,
-                                                    st.rr_23_batch_size,
-                                                    st.rr_56_lane_name,
-                                                    st.rr_56_sent_in_turn,
-                                                    st.rr_56_batch_size
-                                                ))
-                                                .size(9.5)
-                                                .color(egui::Color32::from_rgb(216, 180, 254)),
-                                            );
-                                            ui.label(
-                                                egui::RichText::new(format!(
-                                                    "1-2:{} | 2-3:{} | 3-4:{} | 4-5:{} | 5-6:{} | 6-7:{}{}",
-                                                    st.count_12,
-                                                    st.count_23,
-                                                    st.count_34_crossing,
-                                                    st.count_45,
-                                                    st.count_56,
-                                                    st.count_67,
-                                                    if st.spawn_blocked_backpressure {
-                                                        "  [PENDEKAT PENUH]"
+                                                let gate_txt = if st.pink_free_flow {
+                                                    format!(
+                                                        "Gate 7 LANCAR (Lepas • Keluar: {})",
+                                                        st.total_exited_pink
+                                                    )
+                                                } else if st.exit_is_draining {
+                                                    format!(
+                                                        "Gate 7 BUKA ({}/{} keluar • Total: {})",
+                                                        st.exit_batch_done,
+                                                        st.exit_batch_target,
+                                                        st.total_exited_pink
+                                                    )
+                                                } else if st.exit_waiting_first_vehicle {
+                                                    format!(
+                                                        "Gate 7 TAHAN (menunggu mobil tiba • Total: {})",
+                                                        st.total_exited_pink
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "Gate 7 TAHAN ({:.1}s lagi • Total: {})",
+                                                        st.exit_pause_remaining_sec,
+                                                        st.total_exited_pink
+                                                    )
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(gate_txt)
+                                                        .size(10.0)
+                                                        .strong()
+                                                        .color(if st.pink_free_flow || st.exit_is_draining {
+                                                            egui::Color32::from_rgb(110, 231, 183)
+                                                        } else {
+                                                            egui::Color32::from_rgb(253, 230, 138)
+                                                        }),
+                                                );
+                                                if st.has_bypass {
+                                                    let green_txt = if st.green_free_flow {
+                                                        format!(
+                                                            "Hijau LANCAR (Lepas • Keluar: {})",
+                                                            st.total_exited_green
+                                                        )
+                                                    } else if st.green_is_draining {
+                                                        format!(
+                                                            "Hijau BUKA (lepas gelombang • Keluar: {})",
+                                                            st.total_exited_green
+                                                        )
+                                                    } else if st.green_pause_remaining_sec > 0.05 {
+                                                        format!(
+                                                            "Hijau TAHAN ({:.1}s • Keluar: {})",
+                                                            st.green_pause_remaining_sec,
+                                                            st.total_exited_green
+                                                        )
                                                     } else {
-                                                        ""
+                                                        format!(
+                                                            "Hijau TAHAN (tunggu mobil • Keluar: {})",
+                                                            st.total_exited_green
+                                                        )
+                                                    };
+                                                    ui.label(
+                                                        egui::RichText::new(green_txt)
+                                                            .size(9.5)
+                                                            .strong()
+                                                            .color(if st.green_free_flow || st.green_is_draining {
+                                                                egui::Color32::from_rgb(110, 231, 183)
+                                                            } else {
+                                                                egui::Color32::from_rgb(253, 230, 138)
+                                                            }),
+                                                    );
+                                                }
+                                                ui.add_space(3.0);
+                                                if st.has_bypass {
+                                                    ui.horizontal(|ui| {
+                                                        let gap = ui.spacing().item_spacing.x;
+                                                        let w = ((ui.available_width() - gap) * 0.5)
+                                                            .floor()
+                                                            .max(60.0);
+                                                        let p_btn = egui::Button::new(
+                                                            egui::RichText::new(if st.pink_free_flow {
+                                                                "TITIK 7: LANCAR"
+                                                            } else {
+                                                                "TITIK 7: TAHAN"
+                                                            })
+                                                            .size(9.5)
+                                                            .strong()
+                                                            .color(egui::Color32::WHITE),
+                                                        )
+                                                        .fill(if st.pink_free_flow {
+                                                            egui::Color32::from_rgb(126, 34, 206)
+                                                        } else {
+                                                            egui::Color32::from_rgb(180, 83, 9)
+                                                        })
+                                                        .min_size(egui::vec2(w, 22.0));
+                                                        if ui
+                                                            .add(p_btn)
+                                                            .on_hover_text(
+                                                                "Switch live ujung macet Titik 7: TAHAN <-> LANCAR",
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            action_staging_live = Some((
+                                                                anim.id,
+                                                                StagingLiveAction::SetPinkFreeFlow {
+                                                                    active: !st.pink_free_flow,
+                                                                },
+                                                            ));
+                                                        }
+                                                        let g_btn = egui::Button::new(
+                                                            egui::RichText::new(if st.green_free_flow {
+                                                                "HIJAU: LANCAR"
+                                                            } else {
+                                                                "HIJAU: TAHAN"
+                                                            })
+                                                            .size(9.5)
+                                                            .strong()
+                                                            .color(egui::Color32::WHITE),
+                                                        )
+                                                        .fill(if st.green_free_flow {
+                                                            egui::Color32::from_rgb(5, 150, 105)
+                                                        } else {
+                                                            egui::Color32::from_rgb(180, 83, 9)
+                                                        })
+                                                        .min_size(egui::vec2(w, 22.0));
+                                                        if ui
+                                                            .add(g_btn)
+                                                            .on_hover_text(
+                                                                "Switch live ujung macet Garis Hijau: TAHAN <-> LANCAR",
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            action_staging_live = Some((
+                                                                anim.id,
+                                                                StagingLiveAction::SetGreenFreeFlow {
+                                                                    active: !st.green_free_flow,
+                                                                },
+                                                            ));
+                                                        }
+                                                    });
+                                                } else {
+                                                    let p_btn = egui::Button::new(
+                                                        egui::RichText::new(if st.pink_free_flow {
+                                                            "TITIK 7: LANCAR (Lepas Macet)"
+                                                        } else {
+                                                            "TITIK 7: TAHAN (Mode Macet)"
+                                                        })
+                                                        .size(10.0)
+                                                        .strong()
+                                                        .color(egui::Color32::WHITE),
+                                                    )
+                                                    .fill(if st.pink_free_flow {
+                                                        egui::Color32::from_rgb(5, 150, 105)
+                                                    } else {
+                                                        egui::Color32::from_rgb(180, 83, 9)
+                                                    })
+                                                    .min_size(egui::vec2(ui.available_width(), 22.0));
+                                                    if ui
+                                                        .add(p_btn)
+                                                        .on_hover_text(
+                                                            "Switch live ujung macet Titik 7: TAHAN (tahan per gelombang) <-> LANCAR (lepas bebas)",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        action_staging_live = Some((
+                                                            anim.id,
+                                                            StagingLiveAction::SetPinkFreeFlow {
+                                                                active: !st.pink_free_flow,
+                                                            },
+                                                        ));
                                                     }
-                                                ))
-                                                .size(9.0)
-                                                .color(egui::Color32::from_rgb(148, 163, 184)),
-                                            );
-                                            ui.add_space(4.0);
+                                                }
+                                                ui.add_space(3.0);
+                                                let sp_btn = egui::Button::new(
+                                                    egui::RichText::new(if st.spawn_paused {
+                                                        "RESUME SPAWN (Munculkan Mobil)"
+                                                    } else {
+                                                        "STOP SPAWN (Kuras Antrean)"
+                                                    })
+                                                    .size(10.0)
+                                                    .strong()
+                                                    .color(egui::Color32::WHITE),
+                                                )
+                                                .fill(if st.spawn_paused {
+                                                    egui::Color32::from_rgb(5, 150, 105)
+                                                } else {
+                                                    egui::Color32::from_rgb(185, 28, 28)
+                                                })
+                                                .min_size(egui::vec2(ui.available_width(), 22.0));
+                                                if ui.add(sp_btn).clicked() {
+                                                    action_staging_live = Some((
+                                                        anim.id,
+                                                        StagingLiveAction::SetSpawnPaused {
+                                                            paused: !st.spawn_paused,
+                                                        },
+                                                    ));
+                                                }
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "Giliran 2-3: {} ({}/{})  •  5-6: {} ({}/{})",
+                                                        st.rr_23_lane_name,
+                                                        st.rr_23_sent_in_turn,
+                                                        st.rr_23_batch_size,
+                                                        st.rr_56_lane_name,
+                                                        st.rr_56_sent_in_turn,
+                                                        st.rr_56_batch_size
+                                                    ))
+                                                    .size(9.5)
+                                                    .color(egui::Color32::from_rgb(216, 180, 254)),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "1-2:{} | 2-3:{} | 3-4:{} | 4-5:{} | 5-6:{} | 6-7:{}{}{}",
+                                                        st.count_12,
+                                                        st.count_23,
+                                                        st.count_34_crossing,
+                                                        st.count_45,
+                                                        st.count_56,
+                                                        st.count_67,
+                                                        if st.has_bypass {
+                                                            format!(" | Hijau:{}", st.count_bypass)
+                                                        } else {
+                                                            String::new()
+                                                        },
+                                                        if st.spawn_blocked_backpressure {
+                                                            "  [PENDEKAT PENUH]"
+                                                        } else {
+                                                            ""
+                                                        }
+                                                    ))
+                                                    .size(9.0)
+                                                    .color(egui::Color32::from_rgb(148, 163, 184)),
+                                                );
+                                                ui.add_space(4.0);
+                                            }
                                         }
                                         ui.columns(2, |cols| {
                                             let pause_btn = egui::Button::new(

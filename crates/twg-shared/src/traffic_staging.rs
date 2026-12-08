@@ -46,6 +46,8 @@ pub enum StagingLaneRef {
     Stage45(usize),
     Stage56(usize),
     Stage67(usize),
+    Bypass(usize),
+    BlueFeeder(usize),
 }
 
 const STAGE_STRIDE: usize = 1000;
@@ -58,6 +60,8 @@ impl StagingLaneRef {
             Self::Stage45(i) => STAGE_STRIDE * 2 + i,
             Self::Stage56(i) => STAGE_STRIDE * 3 + i,
             Self::Stage67(i) => STAGE_STRIDE * 4 + i,
+            Self::Bypass(i) => STAGE_STRIDE * 5 + i,
+            Self::BlueFeeder(i) => STAGE_STRIDE * 6 + i,
         }
     }
 
@@ -69,7 +73,61 @@ impl StagingLaneRef {
             1 => Self::Stage23(idx),
             2 => Self::Stage45(idx),
             3 => Self::Stage56(idx),
-            _ => Self::Stage67(idx),
+            4 => Self::Stage67(idx),
+            5 => Self::Bypass(idx),
+            _ => Self::BlueFeeder(idx),
+        }
+    }
+}
+
+/// Layout variant of `traffic_staging`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StagingLayoutMode {
+    /// Classic 6-stage cascading queue (1-2 -> 2-3 -> 3-4 -> 4-5/5-6 -> 6-7).
+    #[default]
+    Cascading,
+    /// 4-color Filter Buffer / Skenario Kuning:
+    /// Orange (Spawn) -> Green (Filtered Bypass + Hold) OR Blue (Buffer Zone) -> Pink (Collector + Hold).
+    FilterBypass,
+}
+
+impl StagingLayoutMode {
+    pub const ALL: &'static [Self] = &[Self::Cascading, Self::FilterBypass];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cascading => "Antrean Berantai (6 Tahap)",
+            Self::FilterBypass => "Antrean Filter Buffer (Kuning)",
+        }
+    }
+}
+
+/// How vehicles enter parallel Blue Buffer lanes from Orange in `FilterBypass` mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BufferEntryMode {
+    /// Automatic curved Bezier fan-out from Orange end directly to each Blue lane start.
+    #[default]
+    DirectCurves,
+    /// Single editable distributor/feeder polyline from Orange end passing each Blue lane start.
+    SharedFeeder,
+}
+
+impl BufferEntryMode {
+    pub const ALL: &'static [Self] = &[Self::DirectCurves, Self::SharedFeeder];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DirectCurves => "Lengkung Otomatis ke Tiap Biru",
+            Self::SharedFeeder => "1 Garis Penghubung (Bisa Edit)",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::DirectCurves => "Lengkung Otomatis",
+            Self::SharedFeeder => "1 Garis Penghubung",
         }
     }
 }
@@ -213,36 +271,180 @@ fn polyline_geo_length_m(geom: &[[f64; 3]]) -> f64 {
         .sum()
 }
 
-/// Complete configuration for an `Antrean Berantai` (`traffic_staging`) animation,
+/// Duplicates a `StagingLane` laterally by `offset_m` meters to build parallel Blue Buffer lanes in 1 click.
+pub fn build_parallel_staging_lane(
+    source: &StagingLane,
+    offset_m: f64,
+    to_right: bool,
+    new_name: impl Into<String>,
+) -> Option<StagingLane> {
+    if source.geom.len() < 2 {
+        return None;
+    }
+    let anchor = GeoAnchor::new(source.geom[0][0], source.geom[0][1]);
+    let local_pts: Vec<[f64; 3]> = source
+        .geom
+        .iter()
+        .map(|p| {
+            let l = anchor.lng_lat_alt_to_local(p[0], p[1], p[2]);
+            [l[0] as f64, l[1] as f64, l[2] as f64]
+        })
+        .collect();
+    let sign = if to_right { 1.0 } else { -1.0 };
+    let dist = offset_m.clamp(1.0, 40.0) * sign;
+    let n = local_pts.len();
+    let mut seg_rights: Vec<(f64, f64)> = Vec::with_capacity(n - 1);
+    for w in local_pts.windows(2) {
+        let dx = w[1][0] - w[0][0];
+        let dz = w[1][2] - w[0][2];
+        let len = (dx * dx + dz * dz).sqrt().max(1e-6);
+        seg_rights.push((-dz / len, dx / len));
+    }
+    let mut out_geom = Vec::with_capacity(n);
+    for i in 0..n {
+        let (nx, nz) = if i == 0 {
+            seg_rights[0]
+        } else if i == n - 1 {
+            seg_rights[n - 2]
+        } else {
+            let a = seg_rights[i - 1];
+            let b = seg_rights[i];
+            let sx = a.0 + b.0;
+            let sz = a.1 + b.1;
+            let sl = (sx * sx + sz * sz).sqrt();
+            if sl > 1e-4 { (sx / sl, sz / sl) } else { a }
+        };
+        let p = local_pts[i];
+        let (lng, lat, alt) = anchor.local_to_lng_lat_alt([
+            (p[0] + nx * dist) as f32,
+            p[1] as f32,
+            (p[2] + nz * dist) as f32,
+        ]);
+        out_geom.push([lng, lat, alt]);
+    }
+    let mut copy = source.clone();
+    copy.id = Uuid::new_v4();
+    copy.name = new_name.into();
+    copy.geom = out_geom;
+    Some(copy)
+}
+
+/// Generates a single editable feeder polyline starting from the Orange end and passing
+/// through the start points of every enabled Blue buffer lane (ordered nearest-neighbor from Orange end).
+pub fn build_auto_blue_feeder_lane(cfg: &TrafficStagingConfig) -> Option<StagingLane> {
+    let orange_end = cfg
+        .stage_12_lanes
+        .iter()
+        .find(|l| l.enabled && l.geom.len() >= 2)
+        .or_else(|| cfg.stage_12_lanes.iter().find(|l| l.geom.len() >= 2))
+        .and_then(|l| l.geom.last().copied())?;
+    let mut blue_starts: Vec<[f64; 3]> = cfg
+        .stage_23_lanes
+        .iter()
+        .filter(|l| l.enabled && l.geom.len() >= 2)
+        .filter_map(|l| l.geom.first().copied())
+        .collect();
+    if blue_starts.is_empty() {
+        blue_starts = cfg
+            .stage_23_lanes
+            .iter()
+            .filter(|l| l.geom.len() >= 2)
+            .filter_map(|l| l.geom.first().copied())
+            .collect();
+    }
+    if blue_starts.is_empty() {
+        return None;
+    }
+
+    let anchor = GeoAnchor::new(orange_end[0], orange_end[1]);
+    let mut pts: Vec<[f64; 3]> = vec![orange_end];
+    let mut cur_local = anchor.lng_lat_alt_to_local(orange_end[0], orange_end[1], orange_end[2]);
+    let mut remaining: Vec<([f64; 3], [f32; 3])> = blue_starts
+        .into_iter()
+        .map(|g| (g, anchor.lng_lat_alt_to_local(g[0], g[1], g[2])))
+        .collect();
+
+    while !remaining.is_empty() {
+        let mut best_idx = 0usize;
+        let mut best_d2 = f64::INFINITY;
+        for (idx, (_, loc)) in remaining.iter().enumerate() {
+            let dx = (loc[0] - cur_local[0]) as f64;
+            let dz = (loc[2] - cur_local[2]) as f64;
+            let d2 = dx * dx + dz * dz;
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_idx = idx;
+            }
+        }
+        let (geo, loc) = remaining.remove(best_idx);
+        if best_d2.sqrt() >= 0.5 {
+            pts.push(geo);
+            cur_local = loc;
+        }
+    }
+
+    if pts.len() < 2 {
+        return None;
+    }
+    Some(StagingLane::new("Penghubung Buffer 1", pts))
+}
+
+/// Complete configuration for an `Antrean Berantai` / `Antrean Filter Buffer` (`traffic_staging`) animation,
 /// stored in `anim.data["traffic_staging"]`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrafficStagingConfig {
-    /// Stage 1–2 feeder lanes (spawn at Point 1 -> feed Stage 2–3 at Point 2).
+    /// Layout mode: classic 6-stage `Cascading` vs 4-color `FilterBypass` (Skenario Kuning).
+    #[serde(default)]
+    pub layout_mode: StagingLayoutMode,
+    /// How vehicles enter Blue buffer lanes from Orange in `FilterBypass` mode (`DirectCurves` vs `SharedFeeder`).
+    #[serde(default)]
+    pub buffer_entry_mode: BufferEntryMode,
+    /// Editable distributor/feeder polyline(s) connecting Orange end to Blue buffer starts (when `SharedFeeder` is active).
+    #[serde(default)]
+    pub blue_feeder_lanes: Vec<StagingLane>,
+    /// Stage 1–2 feeder lanes (Orange Spawn in FilterBypass mode).
     #[serde(default)]
     pub stage_12_lanes: Vec<StagingLane>,
-    /// Stage 2–3 parallel queue lanes (D, E, F, G -> auto-cross 3–4 -> Stage 4–5).
+    /// Stage 2–3 parallel queue lanes (Blue Buffer Zone in FilterBypass mode).
     #[serde(default)]
     pub stage_23_lanes: Vec<StagingLane>,
-    /// Stage 4–5 & 5–6 1-to-1 paired lanes (A, B, C -> merge at Point 6 -> Stage 6–7).
+    /// Stage 4–5 & 5–6 1-to-1 paired lanes (used in `Cascading` mode).
     #[serde(default)]
     pub stage_456_lanes: Vec<StagingPairedLane>,
-    /// Stage 6–7 final bottleneck lane(s) ending at Point 7.
+    /// Stage 6–7 final bottleneck lane(s) (Pink Collector & Hold in FilterBypass mode).
     #[serde(default)]
     pub stage_67_lanes: Vec<StagingLane>,
+    /// Green filtered bypass lanes (FilterBypass mode: directly from Orange end, filtered by `bypass_model_paths`).
+    #[serde(default)]
+    pub bypass_lanes: Vec<StagingLane>,
+    /// Model paths routed into Green `bypass_lanes` in `FilterBypass` mode. All other models go to Blue -> Pink.
+    #[serde(default)]
+    pub bypass_model_paths: Vec<String>,
     /// Shared 3D vehicle model pool.
     #[serde(default)]
     pub vehicle_pool: Vec<TrafficVehicleEntry>,
 
-    // --- Point 7 Gate Cycle ---
-    /// Pause duration at Point 7 (seconds): front vehicle stops this long before each exit wave opens.
+    // --- Point 7 / Pink Exit Hold Cycle ---
+    /// Pause duration at Point 7 / Pink end (seconds) before releasing each wave.
     #[serde(default = "default_exit_pause_sec")]
     pub exit_pause_sec: f64,
-    /// Number of vehicles that exit & despawn at Point 7 per wave before pausing again.
+    /// Number of vehicles that exit & despawn at Point 7 / Pink end per wave before pausing again.
     #[serde(default = "default_exit_batch_count")]
     pub exit_batch_count: u32,
-    /// Optional brief per-vehicle dwell pause at Point 7 while gate is open (0 = continuous exit).
+    /// Optional brief per-vehicle dwell pause at Point 7 / Pink end while gate is open.
     #[serde(default = "default_exit_vehicle_dwell_sec")]
     pub exit_vehicle_dwell_sec: f64,
+
+    // --- Green Bypass Exit Hold Cycle (FilterBypass mode) ---
+    /// Pause duration at Green bypass end (seconds) before releasing each wave.
+    #[serde(default = "default_green_exit_pause_sec")]
+    pub green_exit_pause_sec: f64,
+    /// Number of vehicles that exit & despawn at Green bypass end per wave (1 = hold per vehicle).
+    #[serde(default = "default_green_exit_batch_count")]
+    pub green_exit_batch_count: u32,
+    /// Optional per-vehicle dwell pause at Green bypass end while open.
+    #[serde(default = "default_exit_vehicle_dwell_sec")]
+    pub green_exit_vehicle_dwell_sec: f64,
 
     // --- Stateful Round-Robin Batching ---
     /// Vehicles released per lane turn from Stage 2–3 (D–G) across automatic Zone 3–4 into Stage 4–5.
@@ -280,6 +482,8 @@ pub struct TrafficStagingConfig {
     pub max_vehicles_per_56_lane: u32,
     #[serde(default)]
     pub max_vehicles_per_67_lane: u32,
+    #[serde(default)]
+    pub max_vehicles_per_bypass_lane: u32,
 
     /// Pre-fill queues neatly at `t = 0` so congestion is immediately visible on Play.
     #[serde(default = "default_true")]
@@ -294,6 +498,12 @@ fn default_exit_pause_sec() -> f64 {
 }
 fn default_exit_batch_count() -> u32 {
     10
+}
+fn default_green_exit_pause_sec() -> f64 {
+    4.0
+}
+fn default_green_exit_batch_count() -> u32 {
+    3
 }
 fn default_exit_vehicle_dwell_sec() -> f64 {
     0.0
@@ -326,14 +536,22 @@ fn default_seed() -> u64 {
 impl Default for TrafficStagingConfig {
     fn default() -> Self {
         Self {
+            layout_mode: StagingLayoutMode::Cascading,
+            buffer_entry_mode: BufferEntryMode::DirectCurves,
+            blue_feeder_lanes: Vec::new(),
             stage_12_lanes: Vec::new(),
             stage_23_lanes: Vec::new(),
             stage_456_lanes: Vec::new(),
             stage_67_lanes: Vec::new(),
+            bypass_lanes: Vec::new(),
+            bypass_model_paths: Vec::new(),
             vehicle_pool: Vec::new(),
             exit_pause_sec: default_exit_pause_sec(),
             exit_batch_count: default_exit_batch_count(),
             exit_vehicle_dwell_sec: default_exit_vehicle_dwell_sec(),
+            green_exit_pause_sec: default_green_exit_pause_sec(),
+            green_exit_batch_count: default_green_exit_batch_count(),
+            green_exit_vehicle_dwell_sec: default_exit_vehicle_dwell_sec(),
             stage23_batch_size: default_stage23_batch_size(),
             stage56_batch_size: default_stage56_batch_size(),
             round_robin_switch_pause_sec: default_rr_switch_pause_sec(),
@@ -346,6 +564,7 @@ impl Default for TrafficStagingConfig {
             max_vehicles_per_45_lane: 0,
             max_vehicles_per_56_lane: 0,
             max_vehicles_per_67_lane: 0,
+            max_vehicles_per_bypass_lane: 0,
             prefill_initial: true,
             seed: default_seed(),
         }
@@ -353,18 +572,43 @@ impl Default for TrafficStagingConfig {
 }
 
 impl TrafficStagingConfig {
+    pub fn is_filter_bypass(&self) -> bool {
+        self.layout_mode == StagingLayoutMode::FilterBypass
+    }
+
+    pub fn uses_shared_blue_feeder(&self) -> bool {
+        self.is_filter_bypass() && self.buffer_entry_mode == BufferEntryMode::SharedFeeder
+    }
+
+    pub fn model_goes_to_bypass(&self, model_path: &str) -> bool {
+        self.bypass_model_paths.iter().any(|p| p == model_path)
+    }
+
     pub fn sanitized(&self) -> Self {
+        let is_fb = self.is_filter_bypass();
         let stage_12_lanes = self
             .stage_12_lanes
             .iter()
             .enumerate()
-            .map(|(i, l)| l.sanitized(format!("Pendekat {}", i + 1)))
+            .map(|(i, l)| {
+                l.sanitized(if is_fb {
+                    format!("Spawn {}", i + 1)
+                } else {
+                    format!("Pendekat {}", i + 1)
+                })
+            })
             .collect();
         let stage_23_lanes = self
             .stage_23_lanes
             .iter()
             .enumerate()
-            .map(|(i, l)| l.sanitized(StagingLane::default_stage23_label(i)))
+            .map(|(i, l)| {
+                l.sanitized(if is_fb {
+                    format!("Buffer {}", i + 1)
+                } else {
+                    StagingLane::default_stage23_label(i)
+                })
+            })
             .collect();
         let stage_456_lanes = self
             .stage_456_lanes
@@ -376,7 +620,31 @@ impl TrafficStagingConfig {
             .stage_67_lanes
             .iter()
             .enumerate()
-            .map(|(i, l)| l.sanitized(format!("Jalur Akhir {}", i + 1)))
+            .map(|(i, l)| {
+                l.sanitized(if is_fb {
+                    format!("Akhir Pink {}", i + 1)
+                } else {
+                    format!("Jalur Akhir {}", i + 1)
+                })
+            })
+            .collect();
+        let bypass_lanes = self
+            .bypass_lanes
+            .iter()
+            .enumerate()
+            .map(|(i, l)| l.sanitized(format!("Filter Hijau {}", i + 1)))
+            .collect();
+        let blue_feeder_lanes = self
+            .blue_feeder_lanes
+            .iter()
+            .enumerate()
+            .map(|(i, l)| l.sanitized(format!("Penghubung Buffer {}", i + 1)))
+            .collect();
+        let bypass_model_paths: Vec<String> = self
+            .bypass_model_paths
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
             .collect();
         let vehicle_pool = self
             .vehicle_pool
@@ -386,10 +654,15 @@ impl TrafficStagingConfig {
             .collect();
 
         Self {
+            layout_mode: self.layout_mode,
+            buffer_entry_mode: self.buffer_entry_mode,
+            blue_feeder_lanes,
             stage_12_lanes,
             stage_23_lanes,
             stage_456_lanes,
             stage_67_lanes,
+            bypass_lanes,
+            bypass_model_paths,
             vehicle_pool,
             exit_pause_sec: if self.exit_pause_sec.is_finite() {
                 self.exit_pause_sec.clamp(0.5, 180.0)
@@ -399,6 +672,17 @@ impl TrafficStagingConfig {
             exit_batch_count: self.exit_batch_count.clamp(1, 200),
             exit_vehicle_dwell_sec: if self.exit_vehicle_dwell_sec.is_finite() {
                 self.exit_vehicle_dwell_sec.clamp(0.0, 15.0)
+            } else {
+                0.0
+            },
+            green_exit_pause_sec: if self.green_exit_pause_sec.is_finite() {
+                self.green_exit_pause_sec.clamp(0.5, 180.0)
+            } else {
+                default_green_exit_pause_sec()
+            },
+            green_exit_batch_count: self.green_exit_batch_count.clamp(1, 200),
+            green_exit_vehicle_dwell_sec: if self.green_exit_vehicle_dwell_sec.is_finite() {
+                self.green_exit_vehicle_dwell_sec.clamp(0.0, 15.0)
             } else {
                 0.0
             },
@@ -434,6 +718,7 @@ impl TrafficStagingConfig {
             max_vehicles_per_45_lane: self.max_vehicles_per_45_lane.min(80),
             max_vehicles_per_56_lane: self.max_vehicles_per_56_lane.min(80),
             max_vehicles_per_67_lane: self.max_vehicles_per_67_lane.min(80),
+            max_vehicles_per_bypass_lane: self.max_vehicles_per_bypass_lane.min(80),
             prefill_initial: self.prefill_initial,
             seed: if self.seed == 0 {
                 default_seed()
@@ -446,6 +731,32 @@ impl TrafficStagingConfig {
     /// Returns human-readable descriptions of any missing required stages before playback can start.
     pub fn missing_parts_labels(&self) -> Vec<String> {
         let mut missing = Vec::new();
+        if self.is_filter_bypass() {
+            if !self.stage_12_lanes.iter().any(|l| l.enabled && l.is_valid()) {
+                missing.push("Garis Oranye (Jalur Spawn)".to_string());
+            }
+            if !self.bypass_lanes.iter().any(|l| l.enabled && l.is_valid()) {
+                missing.push("Garis Hijau (Jalur Filter)".to_string());
+            }
+            if !self.stage_23_lanes.iter().any(|l| l.enabled && l.is_valid()) {
+                missing.push("Garis Biru (Buffer Zone)".to_string());
+            }
+            if self.uses_shared_blue_feeder()
+                && !self
+                    .blue_feeder_lanes
+                    .iter()
+                    .any(|l| l.enabled && l.is_valid())
+            {
+                missing.push("Garis Penghubung Oranye->Biru".to_string());
+            }
+            if !self.stage_67_lanes.iter().any(|l| l.enabled && l.is_valid()) {
+                missing.push("Garis Pink (Akhir Buffer)".to_string());
+            }
+            if self.vehicle_pool.is_empty() {
+                missing.push("Pool Model Kendaraan".to_string());
+            }
+            return missing;
+        }
         if !self.stage_12_lanes.iter().any(|l| l.enabled && l.is_valid()) {
             missing.push("Jalur 1-2 (Pendekat)".to_string());
         }
@@ -478,10 +789,21 @@ impl TrafficStagingConfig {
     pub fn has_playable_setup(&self) -> bool {
         let has_12 = self.stage_12_lanes.iter().any(|l| l.enabled && l.is_valid());
         let has_23 = self.stage_23_lanes.iter().any(|l| l.enabled && l.is_valid());
+        let has_67 = self.stage_67_lanes.iter().any(|l| l.enabled && l.is_valid());
+        if self.is_filter_bypass() {
+            let has_bypass = self.bypass_lanes.iter().any(|l| l.enabled && l.is_valid());
+            let blue_ok = has_23
+                && has_67
+                && (!self.uses_shared_blue_feeder()
+                    || self
+                        .blue_feeder_lanes
+                        .iter()
+                        .any(|l| l.enabled && l.is_valid()));
+            return has_12 && !self.vehicle_pool.is_empty() && (has_bypass || blue_ok);
+        }
         let enabled_456: Vec<&StagingPairedLane> =
             self.stage_456_lanes.iter().filter(|l| l.enabled).collect();
         let has_456 = !enabled_456.is_empty() && enabled_456.iter().all(|l| l.is_complete());
-        let has_67 = self.stage_67_lanes.iter().any(|l| l.enabled && l.is_valid());
         has_12 && has_23 && has_456 && has_67 && !self.vehicle_pool.is_empty()
     }
 
@@ -492,6 +814,18 @@ impl TrafficStagingConfig {
             .find(|l| l.enabled && l.geom.len() >= 2)
             .or_else(|| self.stage_12_lanes.iter().find(|l| l.geom.len() >= 2))
             .map(|l| l.geom.clone())
+            .or_else(|| {
+                self.bypass_lanes
+                    .iter()
+                    .find(|l| l.geom.len() >= 2)
+                    .map(|l| l.geom.clone())
+            })
+            .or_else(|| {
+                self.blue_feeder_lanes
+                    .iter()
+                    .find(|l| l.geom.len() >= 2)
+                    .map(|l| l.geom.clone())
+            })
             .or_else(|| {
                 self.stage_23_lanes
                     .iter()
@@ -516,6 +850,16 @@ impl TrafficStagingConfig {
     pub fn all_geoms(&self) -> Vec<&[[f64; 3]]> {
         let mut out = Vec::new();
         for l in &self.stage_12_lanes {
+            if l.geom.len() >= 2 {
+                out.push(l.geom.as_slice());
+            }
+        }
+        for l in &self.bypass_lanes {
+            if l.geom.len() >= 2 {
+                out.push(l.geom.as_slice());
+            }
+        }
+        for l in &self.blue_feeder_lanes {
             if l.geom.len() >= 2 {
                 out.push(l.geom.as_slice());
             }
@@ -545,9 +889,15 @@ impl TrafficStagingConfig {
         let mut h = DefaultHasher::new();
         anchor.origin_mx.to_bits().hash(&mut h);
         anchor.origin_my.to_bits().hash(&mut h);
+        (self.layout_mode as u8).hash(&mut h);
+        (self.buffer_entry_mode as u8).hash(&mut h);
+        self.bypass_model_paths.hash(&mut h);
         self.exit_pause_sec.to_bits().hash(&mut h);
         self.exit_batch_count.hash(&mut h);
         self.exit_vehicle_dwell_sec.to_bits().hash(&mut h);
+        self.green_exit_pause_sec.to_bits().hash(&mut h);
+        self.green_exit_batch_count.hash(&mut h);
+        self.green_exit_vehicle_dwell_sec.to_bits().hash(&mut h);
         self.stage23_batch_size.hash(&mut h);
         self.stage56_batch_size.hash(&mut h);
         self.round_robin_switch_pause_sec.to_bits().hash(&mut h);
@@ -560,10 +910,17 @@ impl TrafficStagingConfig {
         self.max_vehicles_per_45_lane.hash(&mut h);
         self.max_vehicles_per_56_lane.hash(&mut h);
         self.max_vehicles_per_67_lane.hash(&mut h);
+        self.max_vehicles_per_bypass_lane.hash(&mut h);
         self.prefill_initial.hash(&mut h);
         self.seed.hash(&mut h);
 
-        for list in [&self.stage_12_lanes, &self.stage_23_lanes, &self.stage_67_lanes] {
+        for list in [
+            &self.stage_12_lanes,
+            &self.bypass_lanes,
+            &self.blue_feeder_lanes,
+            &self.stage_23_lanes,
+            &self.stage_67_lanes,
+        ] {
             list.len().hash(&mut h);
             for l in list {
                 l.id.hash(&mut h);
@@ -644,24 +1001,37 @@ pub fn write_traffic_staging_config(anim: &mut Anim, cfg: &TrafficStagingConfig)
 // Live Runtime Telemetry Snapshot (for Play Panel & Plot Editor Preview)
 // ---------------------------------------------------------------------------
 
-/// Live deterministic operator commands for `Antrean Berantai` (`traffic_staging`), synced to Layar Besar.
+/// Live deterministic operator commands for `Antrean Berantai` / `Antrean Filter Buffer` (`traffic_staging`), synced to Layar Besar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum StagingLiveAction {
     /// Pause or resume vehicle spawning at Stage 1-2 so existing queues can drain completely.
     SetSpawnPaused { paused: bool },
+    /// Live toggle Green Bypass end between normal bottleneck hold (`false`) and Free Flow (`true`).
+    SetGreenFreeFlow { active: bool },
+    /// Live toggle Pink Collector / Point 7 end between normal bottleneck hold (`false`) and Free Flow (`true`).
+    SetPinkFreeFlow { active: bool },
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct TrafficStagingLiveStatus {
+    pub is_filter_bypass: bool,
+    pub has_bypass: bool,
     pub exit_is_draining: bool,
     pub exit_waiting_first_vehicle: bool,
     pub exit_pause_remaining_sec: f64,
     pub exit_batch_done: u32,
     pub exit_batch_target: u32,
+    pub green_is_draining: bool,
+    pub green_pause_remaining_sec: f64,
+    pub green_free_flow: bool,
+    pub pink_free_flow: bool,
     pub total_exited: u64,
+    pub total_exited_green: u64,
+    pub total_exited_pink: u64,
     pub total_vehicles: usize,
     pub count_12: usize,
+    pub count_bypass: usize,
     pub count_23: usize,
     pub count_34_crossing: usize,
     pub count_45: usize,
@@ -833,27 +1203,28 @@ impl CompiledPoly {
     }
 }
 
-/// Builds a smooth cubic Bezier polyline connecting the end of `from` to arc-length `target_s` on `to`.
+/// Builds a smooth cubic Bezier polyline connecting arc-length `from_s` on `from` to `to_s` on `to`.
 /// Returns `None` if endpoints already touch within 0.25 meters.
-fn build_smooth_bridge_to_s(
+fn build_smooth_bridge_from_s_to_s(
     from: &CompiledPoly,
+    from_s: f64,
     to: &CompiledPoly,
-    target_s: f64,
+    to_s: f64,
+    max_handle_m: f64,
 ) -> Option<CompiledPoly> {
-    let p0 = from.end_pt();
-    let sample = to.sample(target_s);
-    let p3 = [sample.x, sample.y, sample.z];
+    let s0 = from.sample(from_s);
+    let s3 = to.sample(to_s);
+    let p0 = [s0.x, s0.y, s0.z];
+    let p3 = [s3.x, s3.y, s3.z];
     let dist = ((p3[0] - p0[0]).powi(2) + (p3[2] - p0[2]).powi(2)).sqrt();
     if dist < 0.25 {
         return None;
     }
-    let (t0x, t0z) = from.end_tangent();
-    let (t3x, t3z) = (sample.fx, sample.fz);
-    let handle = (dist * 0.36).clamp(0.8, 22.0);
-    let p1 = [p0[0] + t0x * handle, p0[1], p0[2] + t0z * handle];
-    let p2 = [p3[0] - t3x * handle, p3[1], p3[2] - t3z * handle];
+    let handle = (dist * 0.38).clamp(0.8, max_handle_m.max(0.8));
+    let p1 = [p0[0] + s0.fx * handle, p0[1], p0[2] + s0.fz * handle];
+    let p2 = [p3[0] - s3.fx * handle, p3[1], p3[2] - s3.fz * handle];
 
-    let steps = ((dist / 2.2).ceil() as usize).clamp(6, 24);
+    let steps = ((dist / 2.0).ceil() as usize).clamp(6, 24);
     let mut pts = Vec::with_capacity(steps + 1);
     for i in 0..=steps {
         let t = i as f64 / steps as f64;
@@ -870,9 +1241,82 @@ fn build_smooth_bridge_to_s(
     CompiledPoly::build(pts)
 }
 
+/// Builds a smooth cubic Bezier polyline connecting the end of `from` to arc-length `target_s` on `to`.
+/// Returns `None` if endpoints already touch within 0.25 meters.
+fn build_smooth_bridge_to_s(
+    from: &CompiledPoly,
+    to: &CompiledPoly,
+    target_s: f64,
+) -> Option<CompiledPoly> {
+    build_smooth_bridge_from_s_to_s(from, from.total_len, to, target_s, 22.0)
+}
+
 /// Builds a smooth cubic Bezier polyline connecting the end of `from` to the start of `to`.
 fn build_smooth_bridge(from: &CompiledPoly, to: &CompiledPoly) -> Option<CompiledPoly> {
     build_smooth_bridge_to_s(from, to, 0.0)
+}
+
+#[derive(Debug, Clone)]
+struct CompiledFeederEntry {
+    entry_s: f64,
+    proj_dist: f64,
+    bridge_poly: Option<CompiledPoly>,
+}
+
+#[derive(Debug, Clone)]
+struct CompiledFeederTurnoff {
+    leave_s: f64,
+    landing_s: f64,
+    bridge_poly: Option<CompiledPoly>,
+}
+
+fn compile_feeder_turnoff(feeder: &CompiledPoly, blue: &CompiledPoly) -> CompiledFeederTurnoff {
+    let sp = blue.pts[0];
+    let (proj_s, proj_dist) = feeder.project_point(sp[0], sp[2]);
+    let turn_r = if proj_s >= 3.0 {
+        3.5_f64.min(proj_s * 0.5)
+    } else {
+        proj_s * 0.4
+    };
+    let leave_s = (proj_s - turn_r).max(0.0);
+    let landing_s = if proj_dist < 2.0 {
+        3.0_f64.min(blue.total_len * 0.22)
+    } else {
+        0.0
+    };
+    let bridge_poly = build_smooth_bridge_from_s_to_s(feeder, leave_s, blue, landing_s, 10.0);
+    CompiledFeederTurnoff {
+        leave_s,
+        landing_s,
+        bridge_poly,
+    }
+}
+
+fn compile_feeder_entry(
+    orange: &CompiledPoly,
+    feeder: &CompiledPoly,
+    earliest_leave_s: f64,
+) -> CompiledFeederEntry {
+    let ep = orange.end_pt();
+    let fp = feeder.pts[0];
+    let dist = ((fp[0] - ep[0]).powi(2) + (fp[2] - ep[2]).powi(2)).sqrt();
+    let (ox, oz) = orange.end_tangent();
+    let fs = feeder.sample(0.0);
+    let dot = (ox * fs.fx + oz * fs.fz).clamp(-1.0, 1.0);
+    let sharp_corner = dot < 0.92; // > ~23 deg turn
+    let entry_s = if dist < 2.0 && sharp_corner {
+        3.5_f64
+            .min(feeder.total_len * 0.2)
+            .min((earliest_leave_s * 0.6).max(0.0))
+    } else {
+        0.0
+    };
+    let bridge_poly = build_smooth_bridge_from_s_to_s(orange, orange.total_len, feeder, entry_s, 12.0);
+    CompiledFeederEntry {
+        entry_s,
+        proj_dist: dist,
+        bridge_poly,
+    }
 }
 
 /// Computes the nearest merge point `(merge_s, dist_m)` on `to_67` for the end of `from_56`.
@@ -890,18 +1334,25 @@ fn resolve_56_to_67_merge_s(from_56: &CompiledPoly, to_67: &CompiledPoly) -> (f6
     (merge_s, dist)
 }
 
-/// Generates local-space preview curves & merge dots from each Stage 5–6 end to its
-/// nearest projected point on Stage 6–7 (for Plot Editor gizmos).
+/// Generates local-space preview curves & merge dots into Stage 6–7 (Stage 5–6 in `Cascading`,
+/// or Blue Buffer `Stage 2–3` -> Pink `Stage 6–7` in `FilterBypass` mode).
 pub fn preview_auto_56_67_bridges(
     cfg: &TrafficStagingConfig,
     anchor: GeoAnchor,
 ) -> Vec<(Vec<[f32; 3]>, [f32; 3])> {
-    let s56: Vec<CompiledPoly> = cfg
-        .stage_456_lanes
-        .iter()
-        .filter(|l| l.enabled && l.stage_56_geom.len() >= 2)
-        .filter_map(|l| CompiledPoly::from_geo(&l.stage_56_geom, anchor))
-        .collect();
+    let sources: Vec<CompiledPoly> = if cfg.is_filter_bypass() {
+        cfg.stage_23_lanes
+            .iter()
+            .filter(|l| l.enabled && l.is_valid())
+            .filter_map(|l| CompiledPoly::from_geo(&l.geom, anchor))
+            .collect()
+    } else {
+        cfg.stage_456_lanes
+            .iter()
+            .filter(|l| l.enabled && l.stage_56_geom.len() >= 2)
+            .filter_map(|l| CompiledPoly::from_geo(&l.stage_56_geom, anchor))
+            .collect()
+    };
     let s67: Vec<CompiledPoly> = cfg
         .stage_67_lanes
         .iter()
@@ -910,8 +1361,7 @@ pub fn preview_auto_56_67_bridges(
         .collect();
 
     let mut out = Vec::new();
-    for a in &s56 {
-        // Connect to the nearest Stage 6-7 lane
+    for a in &sources {
         let best = s67
             .iter()
             .map(|b| {
@@ -936,11 +1386,97 @@ pub fn preview_auto_56_67_bridges(
     out
 }
 
-/// Generates local-space preview polylines for automatic Zone 3–4 bridges (for Plot Editor gizmos).
+/// Generates local-space preview polylines for automatic crossing bridges (Zone 3–4 in `Cascading`,
+/// or Orange -> Blue & Orange -> Green in `FilterBypass` mode).
 pub fn preview_auto_zone34_bridges(
     cfg: &TrafficStagingConfig,
     anchor: GeoAnchor,
 ) -> Vec<Vec<[f32; 3]>> {
+    if cfg.is_filter_bypass() {
+        let s12: Vec<CompiledPoly> = cfg
+            .stage_12_lanes
+            .iter()
+            .filter(|l| l.enabled && l.is_valid())
+            .filter_map(|l| CompiledPoly::from_geo(&l.geom, anchor))
+            .collect();
+        let s23: Vec<CompiledPoly> = cfg
+            .stage_23_lanes
+            .iter()
+            .filter(|l| l.enabled && l.is_valid())
+            .filter_map(|l| CompiledPoly::from_geo(&l.geom, anchor))
+            .collect();
+        let bypass: Vec<CompiledPoly> = cfg
+            .bypass_lanes
+            .iter()
+            .filter(|l| l.enabled && l.is_valid())
+            .filter_map(|l| CompiledPoly::from_geo(&l.geom, anchor))
+            .collect();
+        let feeders: Vec<CompiledPoly> = if cfg.uses_shared_blue_feeder() {
+            cfg.blue_feeder_lanes
+                .iter()
+                .filter(|l| l.enabled && l.is_valid())
+                .filter_map(|l| CompiledPoly::from_geo(&l.geom, anchor))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut out = Vec::new();
+        for a in &s12 {
+            for b in &bypass {
+                if let Some(br) = build_smooth_bridge(a, b) {
+                    out.push(
+                        br.pts
+                            .iter()
+                            .map(|p| [p[0] as f32, p[1].max(0.45) as f32, p[2] as f32])
+                            .collect(),
+                    );
+                }
+            }
+        }
+        if !feeders.is_empty() {
+            for f in &feeders {
+                let mut earliest_leave = f.total_len;
+                for b in &s23 {
+                    let to = compile_feeder_turnoff(f, b);
+                    earliest_leave = earliest_leave.min(to.leave_s);
+                    if let Some(br) = to.bridge_poly {
+                        out.push(
+                            br.pts
+                                .iter()
+                                .map(|p| [p[0] as f32, p[1].max(0.45) as f32, p[2] as f32])
+                                .collect(),
+                        );
+                    }
+                }
+                for a in &s12 {
+                    let ent = compile_feeder_entry(a, f, earliest_leave);
+                    if let Some(br) = ent.bridge_poly {
+                        out.push(
+                            br.pts
+                                .iter()
+                                .map(|p| [p[0] as f32, p[1].max(0.45) as f32, p[2] as f32])
+                                .collect(),
+                        );
+                    }
+                }
+            }
+        } else {
+            for a in &s12 {
+                for b in &s23 {
+                    if let Some(br) = build_smooth_bridge(a, b) {
+                        out.push(
+                            br.pts
+                                .iter()
+                                .map(|p| [p[0] as f32, p[1].max(0.45) as f32, p[2] as f32])
+                                .collect(),
+                        );
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     let s23: Vec<CompiledPoly> = cfg
         .stage_23_lanes
         .iter()
@@ -967,6 +1503,32 @@ pub fn preview_auto_zone34_bridges(
             }
         }
     }
+    if !cfg.bypass_lanes.is_empty() {
+        let s12: Vec<CompiledPoly> = cfg
+            .stage_12_lanes
+            .iter()
+            .filter(|l| l.enabled && l.is_valid())
+            .filter_map(|l| CompiledPoly::from_geo(&l.geom, anchor))
+            .collect();
+        let bypass: Vec<CompiledPoly> = cfg
+            .bypass_lanes
+            .iter()
+            .filter(|l| l.enabled && l.is_valid())
+            .filter_map(|l| CompiledPoly::from_geo(&l.geom, anchor))
+            .collect();
+        for a in &s12 {
+            for b in &bypass {
+                if let Some(br) = build_smooth_bridge(a, b) {
+                    out.push(
+                        br.pts
+                            .iter()
+                            .map(|p| [p[0] as f32, p[1].max(0.45) as f32, p[2] as f32])
+                            .collect(),
+                    );
+                }
+            }
+        }
+    }
     out
 }
 
@@ -980,6 +1542,7 @@ struct CompiledLane {
     name: String,
     poly: CompiledPoly,
     spawn_cooldown: f64,
+    pending_pool_idx: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -1000,8 +1563,30 @@ enum VehicleStage {
         from_12_idx: usize,
         to_23_idx: usize,
     },
+    Bridge12ToFeeder {
+        from_12_idx: usize,
+        to_feeder_idx: usize,
+    },
+    BlueFeeder {
+        lane_idx: usize,
+    },
+    BridgeFeederTo23 {
+        from_feeder_idx: usize,
+        to_23_idx: usize,
+    },
+    Bridge12ToBypass {
+        from_12_idx: usize,
+        to_bypass_idx: usize,
+    },
+    Bypass {
+        lane_idx: usize,
+    },
     Stage23 {
         lane_idx: usize,
+    },
+    Bridge23To67 {
+        from_23_idx: usize,
+        to_67_idx: usize,
     },
     Crossing34 {
         from_23_idx: usize,
@@ -1034,6 +1619,8 @@ struct StagingVehicle {
     s: f64,
     speed: f64,
     length_m: f64,
+    /// Target Blue Buffer lane index (`stage_23`) while traversing `Bridge12ToFeeder` / `BlueFeeder`.
+    target_blue_idx: usize,
     /// Fade-out progress `[0.0 ..= 1.0]` once committed to despawn at Point 7 (for smooth disappear).
     despawning_progress: f64,
     is_despawning: bool,
@@ -1116,10 +1703,20 @@ pub struct TrafficStagingSimEngine {
     stage_23: Vec<CompiledLane>,
     stage_456: Vec<CompiledPairedCorridor>,
     stage_67: Vec<CompiledLane>,
+    bypass_lanes: Vec<CompiledLane>,
+    blue_feeders: Vec<CompiledLane>,
     /// Precompiled bridges: `i * stage_23.len() + j`
     bridges_12_23: Vec<Option<CompiledPoly>>,
+    /// Precompiled bridges: `i * blue_feeders.len() + f` (FilterBypass Orange -> Shared Blue Feeder)
+    bridges_12_feeder: Vec<CompiledFeederEntry>,
+    /// Precompiled turn-offs: `f * stage_23.len() + j` (FilterBypass Shared Blue Feeder -> Blue Buffer)
+    feeder_turnoffs: Vec<CompiledFeederTurnoff>,
+    /// Precompiled bridges: `i * bypass_lanes.len() + j` (FilterBypass Orange -> Green)
+    bridges_12_bypass: Vec<Option<CompiledPoly>>,
     /// Precompiled automatic Zone 3–4 crossing bridges: `i * stage_456.len() + j`
     bridges_23_45: Vec<Option<CompiledPoly>>,
+    /// Precompiled Stage 2–3 -> Stage 6–7 T-junction merge bridges (FilterBypass Blue -> Pink)
+    bridges_23_67: Vec<CompiledMergeBridge>,
     /// Precompiled Stage 5–6 -> Stage 6–7 T-junction merge bridges: `k * stage_67.len() + m`
     bridges_56_67: Vec<CompiledMergeBridge>,
 
@@ -1129,7 +1726,12 @@ pub struct TrafficStagingSimEngine {
     /// Brief per-lane cooldown for upstream T-junction backfill onto empty upper sections of Stage 6–7.
     backfill_67_cooldown: Vec<f64>,
     exit_gate: ExitGatePhase,
+    green_exit_gate: ExitGatePhase,
+    green_free_flow: bool,
+    pink_free_flow: bool,
     total_exited: u64,
+    total_exited_green: u64,
+    total_exited_pink: u64,
     spawn_blocked_backpressure: bool,
     spawn_paused: bool,
     applied_events: Vec<(f64, StagingLiveAction)>,
@@ -1156,6 +1758,7 @@ impl TrafficStagingSimEngine {
                     name: l.name.clone(),
                     poly: CompiledPoly::from_geo(&l.geom, anchor)?,
                     spawn_cooldown: 0.1 * i as f64,
+                    pending_pool_idx: None,
                 })
             })
             .collect();
@@ -1171,6 +1774,7 @@ impl TrafficStagingSimEngine {
                     name: l.name.clone(),
                     poly: CompiledPoly::from_geo(&l.geom, anchor)?,
                     spawn_cooldown: 0.0,
+                    pending_pool_idx: None,
                 })
             })
             .collect();
@@ -1205,9 +1809,46 @@ impl TrafficStagingSimEngine {
                     name: l.name.clone(),
                     poly: CompiledPoly::from_geo(&l.geom, anchor)?,
                     spawn_cooldown: 0.0,
+                    pending_pool_idx: None,
                 })
             })
             .collect();
+
+        let bypass_lanes: Vec<CompiledLane> = clean
+            .bypass_lanes
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.enabled && l.is_valid())
+            .filter_map(|(i, l)| {
+                Some(CompiledLane {
+                    source_idx: i,
+                    name: l.name.clone(),
+                    poly: CompiledPoly::from_geo(&l.geom, anchor)?,
+                    spawn_cooldown: 0.0,
+                    pending_pool_idx: None,
+                })
+            })
+            .collect();
+
+        let blue_feeders: Vec<CompiledLane> = if clean.uses_shared_blue_feeder() {
+            clean
+                .blue_feeder_lanes
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.enabled && l.is_valid())
+                .filter_map(|(i, l)| {
+                    Some(CompiledLane {
+                        source_idx: i,
+                        name: l.name.clone(),
+                        poly: CompiledPoly::from_geo(&l.geom, anchor)?,
+                        spawn_cooldown: 0.0,
+                        pending_pool_idx: None,
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let mut bridges_12_23 = Vec::with_capacity(stage_12.len() * stage_23.len());
         for a in &stage_12 {
@@ -1216,10 +1857,53 @@ impl TrafficStagingSimEngine {
             }
         }
 
+        let mut feeder_turnoffs = Vec::with_capacity(blue_feeders.len() * stage_23.len());
+        let mut earliest_feeder_leave = Vec::with_capacity(blue_feeders.len());
+        for f in &blue_feeders {
+            let mut min_leave = f.poly.total_len;
+            for b in &stage_23 {
+                let to = compile_feeder_turnoff(&f.poly, &b.poly);
+                min_leave = min_leave.min(to.leave_s);
+                feeder_turnoffs.push(to);
+            }
+            earliest_feeder_leave.push(min_leave);
+        }
+
+        let mut bridges_12_feeder = Vec::with_capacity(stage_12.len() * blue_feeders.len());
+        for a in &stage_12 {
+            for (fi, f) in blue_feeders.iter().enumerate() {
+                bridges_12_feeder.push(compile_feeder_entry(
+                    &a.poly,
+                    &f.poly,
+                    earliest_feeder_leave[fi],
+                ));
+            }
+        }
+
+        let mut bridges_12_bypass = Vec::with_capacity(stage_12.len() * bypass_lanes.len());
+        for a in &stage_12 {
+            for b in &bypass_lanes {
+                bridges_12_bypass.push(build_smooth_bridge(&a.poly, &b.poly));
+            }
+        }
+
         let mut bridges_23_45 = Vec::with_capacity(stage_23.len() * stage_456.len());
         for a in &stage_23 {
             for b in &stage_456 {
                 bridges_23_45.push(build_smooth_bridge(&a.poly, &b.poly_45));
+            }
+        }
+
+        let mut bridges_23_67 = Vec::with_capacity(stage_23.len() * stage_67.len());
+        for a in &stage_23 {
+            for b in &stage_67 {
+                let (merge_s, proj_dist) = resolve_56_to_67_merge_s(&a.poly, &b.poly);
+                let bridge_poly = build_smooth_bridge_to_s(&a.poly, &b.poly, merge_s);
+                bridges_23_67.push(CompiledMergeBridge {
+                    merge_s,
+                    proj_dist,
+                    bridge_poly,
+                });
             }
         }
 
@@ -1236,7 +1920,11 @@ impl TrafficStagingSimEngine {
             }
         }
 
-        let n456 = stage_456.len();
+        let backfill_len = if clean.is_filter_bypass() {
+            stage_23.len()
+        } else {
+            stage_456.len()
+        };
         let mut engine = Self {
             rng: SplitMix64::new(clean.seed),
             cfg: clean,
@@ -1244,18 +1932,32 @@ impl TrafficStagingSimEngine {
             stage_23,
             stage_456,
             stage_67,
+            bypass_lanes,
+            blue_feeders,
             bridges_12_23,
+            bridges_12_feeder,
+            feeder_turnoffs,
+            bridges_12_bypass,
             bridges_23_45,
+            bridges_23_67,
             bridges_56_67,
             vehicles: Vec::new(),
             rr_23: RoundRobinGate::new(),
             rr_56: RoundRobinGate::new(),
-            backfill_67_cooldown: vec![0.0; n456],
+            backfill_67_cooldown: vec![0.0; backfill_len],
             exit_gate: ExitGatePhase::Holding {
                 front_arrived: false,
                 timer_sec: 0.0,
             },
+            green_exit_gate: ExitGatePhase::Holding {
+                front_arrived: false,
+                timer_sec: 0.0,
+            },
+            green_free_flow: false,
+            pink_free_flow: false,
             total_exited: 0,
+            total_exited_green: 0,
+            total_exited_pink: 0,
             spawn_blocked_backpressure: false,
             spawn_paused: false,
             applied_events: Vec::new(),
@@ -1271,6 +1973,12 @@ impl TrafficStagingSimEngine {
     }
 
     fn is_ready(&self) -> bool {
+        if self.cfg.is_filter_bypass() {
+            return !self.stage_12.is_empty()
+                && !self.cfg.vehicle_pool.is_empty()
+                && (!self.bypass_lanes.is_empty()
+                    || (!self.stage_23.is_empty() && !self.stage_67.is_empty()));
+        }
         !self.stage_12.is_empty()
             && !self.stage_23.is_empty()
             && !self.stage_456.is_empty()
@@ -1287,7 +1995,15 @@ impl TrafficStagingSimEngine {
             front_arrived: false,
             timer_sec: 0.0,
         };
+        self.green_exit_gate = ExitGatePhase::Holding {
+            front_arrived: false,
+            timer_sec: 0.0,
+        };
+        self.green_free_flow = false;
+        self.pink_free_flow = false;
         self.total_exited = 0;
+        self.total_exited_green = 0;
+        self.total_exited_pink = 0;
         self.spawn_blocked_backpressure = false;
         self.spawn_paused = false;
         self.applied_events.clear();
@@ -1298,6 +2014,7 @@ impl TrafficStagingSimEngine {
         self.render_alpha_sec = 0.0;
         for (i, l) in self.stage_12.iter_mut().enumerate() {
             l.spawn_cooldown = 0.1 * i as f64;
+            l.pending_pool_idx = None;
         }
         if self.cfg.prefill_initial && self.is_ready() {
             self.seed_prefill();
@@ -1324,27 +2041,66 @@ impl TrafficStagingSimEngine {
     /// so the congestion looks realistic immediately upon hitting Play.
     fn seed_prefill(&mut self) {
         let gap = self.cfg.min_safe_gap_m;
+        if self.cfg.is_filter_bypass() {
+            self.seed_prefill_filter_bypass(gap);
+            return;
+        }
 
-        // Fill helper for any straight stage lane from its front endpoint backwards
+        let has_bypass = !self.bypass_lanes.is_empty();
+        let all_indices: Vec<usize> = (0..self.cfg.vehicle_pool.len()).collect();
+        let green_indices: Vec<usize> = self
+            .cfg
+            .vehicle_pool
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| self.cfg.model_goes_to_bypass(&e.model_path))
+            .map(|(i, _)| i)
+            .collect();
+        let main_indices: Vec<usize> = if has_bypass {
+            let non_green: Vec<usize> = self
+                .cfg
+                .vehicle_pool
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| !self.cfg.model_goes_to_bypass(&e.model_path))
+                .map(|(i, _)| i)
+                .collect();
+            if non_green.is_empty() {
+                all_indices.clone()
+            } else {
+                non_green
+            }
+        } else {
+            all_indices.clone()
+        };
+
+        // Fill helper for any straight stage lane from its front endpoint backwards using allowed pool subset
         let fill_lane = |vehicles: &mut Vec<StagingVehicle>,
                          next_id: &mut u64,
                          rng: &mut SplitMix64,
                          pool: &[TrafficVehicleEntry],
+                         subset: &[usize],
                          stage: VehicleStage,
                          lane_len: f64,
                          cap: u32| {
+            if subset.is_empty() {
+                return;
+            }
             let max_n = if cap > 0 { cap as usize } else { 80 };
             let mut cursor_front = lane_len;
             for _ in 0..max_n {
-                // Pick vehicle deterministically
-                let pool_idx = if pool.len() <= 1 {
-                    0
+                // Pick vehicle deterministically from allowed subset
+                let pool_idx = if subset.len() == 1 {
+                    subset[0]
                 } else {
-                    let total_w: f64 = pool.iter().map(|v| (v.weight as f64).max(0.05)).sum();
+                    let total_w: f64 = subset
+                        .iter()
+                        .map(|&i| (pool[i].weight as f64).max(0.05))
+                        .sum();
                     let mut r = rng.next_f64() * total_w;
-                    let mut picked = pool.len() - 1;
-                    for (i, v) in pool.iter().enumerate() {
-                        r -= (v.weight as f64).max(0.05);
+                    let mut picked = *subset.last().unwrap();
+                    for &i in subset {
+                        r -= (pool[i].weight as f64).max(0.05);
                         if r <= 0.0 {
                             picked = i;
                             break;
@@ -1366,6 +2122,7 @@ impl TrafficStagingSimEngine {
                             s: (lane_len * 0.5).max(0.2),
                             speed: 0.0,
                             length_m,
+                            target_blue_idx: 0,
                             despawning_progress: 0.0,
                             is_despawning: false,
                         });
@@ -1381,12 +2138,40 @@ impl TrafficStagingSimEngine {
                     s,
                     speed: 0.0,
                     length_m,
+                    target_blue_idx: 0,
                     despawning_progress: 0.0,
                     is_despawning: false,
                 });
                 cursor_front = s - 0.5 * length_m - gap;
             }
         };
+
+        // 0. Optional Green Filter Bypass lanes (fill ONLY with filtered models)
+        if has_bypass && !green_indices.is_empty() {
+            for i in 0..self.bypass_lanes.len() {
+                let len = self.bypass_lanes[i].poly.total_len;
+                fill_lane(
+                    &mut self.vehicles,
+                    &mut self.next_vehicle_id,
+                    &mut self.rng,
+                    &self.cfg.vehicle_pool,
+                    &green_indices,
+                    VehicleStage::Bypass { lane_idx: i },
+                    len,
+                    self.cfg.max_vehicles_per_bypass_lane,
+                );
+            }
+            if self
+                .vehicles
+                .iter()
+                .any(|v| matches!(v.stage, VehicleStage::Bypass { .. }))
+            {
+                self.green_exit_gate = ExitGatePhase::Holding {
+                    front_arrived: true,
+                    timer_sec: 0.0,
+                };
+            }
+        }
 
         // 1. Stage 6–7
         for i in 0..self.stage_67.len() {
@@ -1396,6 +2181,7 @@ impl TrafficStagingSimEngine {
                 &mut self.next_vehicle_id,
                 &mut self.rng,
                 &self.cfg.vehicle_pool,
+                &main_indices,
                 VehicleStage::Stage67 { lane_idx: i },
                 len,
                 self.cfg.max_vehicles_per_67_lane,
@@ -1421,6 +2207,7 @@ impl TrafficStagingSimEngine {
                 &mut self.next_vehicle_id,
                 &mut self.rng,
                 &self.cfg.vehicle_pool,
+                &main_indices,
                 VehicleStage::Stage56 { corridor_idx: k },
                 len_56,
                 self.cfg.max_vehicles_per_56_lane,
@@ -1431,6 +2218,7 @@ impl TrafficStagingSimEngine {
                 &mut self.next_vehicle_id,
                 &mut self.rng,
                 &self.cfg.vehicle_pool,
+                &main_indices,
                 VehicleStage::Stage45 { corridor_idx: k },
                 len_45,
                 self.cfg.max_vehicles_per_45_lane,
@@ -1445,13 +2233,14 @@ impl TrafficStagingSimEngine {
                 &mut self.next_vehicle_id,
                 &mut self.rng,
                 &self.cfg.vehicle_pool,
+                &main_indices,
                 VehicleStage::Stage23 { lane_idx: i },
                 len,
                 self.cfg.max_vehicles_per_23_lane,
             );
         }
 
-        // 4. Stage 1–2
+        // 4. Stage 1–2 (mixed pool)
         for i in 0..self.stage_12.len() {
             let len = self.stage_12[i].poly.total_len;
             fill_lane(
@@ -1459,6 +2248,175 @@ impl TrafficStagingSimEngine {
                 &mut self.next_vehicle_id,
                 &mut self.rng,
                 &self.cfg.vehicle_pool,
+                &all_indices,
+                VehicleStage::Stage12 { lane_idx: i },
+                len,
+                self.cfg.max_vehicles_per_12_lane,
+            );
+        }
+    }
+
+    fn seed_prefill_filter_bypass(&mut self, gap: f64) {
+        let pool = &self.cfg.vehicle_pool;
+        let green_indices: Vec<usize> = pool
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| self.cfg.model_goes_to_bypass(&e.model_path))
+            .map(|(i, _)| i)
+            .collect();
+        let buffer_indices: Vec<usize> = pool
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !self.cfg.model_goes_to_bypass(&e.model_path))
+            .map(|(i, _)| i)
+            .collect();
+        let all_indices: Vec<usize> = (0..pool.len()).collect();
+
+        let fill_subset = |vehicles: &mut Vec<StagingVehicle>,
+                           next_id: &mut u64,
+                           rng: &mut SplitMix64,
+                           subset: &[usize],
+                           stage: VehicleStage,
+                           lane_len: f64,
+                           cap: u32| {
+            if subset.is_empty() {
+                return;
+            }
+            let max_n = if cap > 0 { cap as usize } else { 80 };
+            let mut cursor_front = lane_len;
+            let total_w: f64 = subset
+                .iter()
+                .map(|&i| (pool[i].weight as f64).max(0.05))
+                .sum();
+            for _ in 0..max_n {
+                let mut r = rng.next_f64() * total_w;
+                let mut picked = *subset.last().unwrap_or(&0);
+                for &idx in subset {
+                    r -= (pool[idx].weight as f64).max(0.05);
+                    if r <= 0.0 {
+                        picked = idx;
+                        break;
+                    }
+                }
+                let length_m = pool[picked].length_m.clamp(1.2, 24.0);
+                let s = cursor_front - 0.5 * length_m;
+                if s < 0.5 * length_m {
+                    if cursor_front == lane_len && lane_len >= 1.0 {
+                        let id = *next_id;
+                        *next_id += 1;
+                        vehicles.push(StagingVehicle {
+                            id,
+                            pool_idx: picked,
+                            stage,
+                            s: (lane_len * 0.5).max(0.2),
+                            speed: 0.0,
+                            length_m,
+                            target_blue_idx: 0,
+                            despawning_progress: 0.0,
+                            is_despawning: false,
+                        });
+                    }
+                    break;
+                }
+                let id = *next_id;
+                *next_id += 1;
+                vehicles.push(StagingVehicle {
+                    id,
+                    pool_idx: picked,
+                    stage,
+                    s,
+                    speed: 0.0,
+                    length_m,
+                    target_blue_idx: 0,
+                    despawning_progress: 0.0,
+                    is_despawning: false,
+                });
+                cursor_front = s - 0.5 * length_m - gap;
+            }
+        };
+
+        // 1. Green bypass lanes: fill ONLY with filtered bypass models!
+        let green_sub = if !green_indices.is_empty() {
+            green_indices.as_slice()
+        } else if self.stage_23.is_empty() {
+            all_indices.as_slice()
+        } else {
+            &[]
+        };
+        for i in 0..self.bypass_lanes.len() {
+            let len = self.bypass_lanes[i].poly.total_len;
+            fill_subset(
+                &mut self.vehicles,
+                &mut self.next_vehicle_id,
+                &mut self.rng,
+                green_sub,
+                VehicleStage::Bypass { lane_idx: i },
+                len,
+                self.cfg.max_vehicles_per_bypass_lane,
+            );
+        }
+        if self
+            .vehicles
+            .iter()
+            .any(|v| matches!(v.stage, VehicleStage::Bypass { .. }))
+        {
+            self.green_exit_gate = ExitGatePhase::Holding {
+                front_arrived: true,
+                timer_sec: 0.0,
+            };
+        }
+
+        // 2. Pink (Stage 6-7) & Blue Buffer (Stage 2-3): fill ONLY with non-bypass models!
+        let buf_sub = if !buffer_indices.is_empty() {
+            buffer_indices.as_slice()
+        } else if self.bypass_lanes.is_empty() {
+            all_indices.as_slice()
+        } else {
+            &[]
+        };
+        for i in 0..self.stage_67.len() {
+            let len = self.stage_67[i].poly.total_len;
+            fill_subset(
+                &mut self.vehicles,
+                &mut self.next_vehicle_id,
+                &mut self.rng,
+                buf_sub,
+                VehicleStage::Stage67 { lane_idx: i },
+                len,
+                self.cfg.max_vehicles_per_67_lane,
+            );
+        }
+        if self
+            .vehicles
+            .iter()
+            .any(|v| matches!(v.stage, VehicleStage::Stage67 { .. }))
+        {
+            self.exit_gate = ExitGatePhase::Holding {
+                front_arrived: true,
+                timer_sec: 0.0,
+            };
+        }
+        for i in 0..self.stage_23.len() {
+            let len = self.stage_23[i].poly.total_len;
+            fill_subset(
+                &mut self.vehicles,
+                &mut self.next_vehicle_id,
+                &mut self.rng,
+                buf_sub,
+                VehicleStage::Stage23 { lane_idx: i },
+                len,
+                self.cfg.max_vehicles_per_23_lane,
+            );
+        }
+
+        // 3. Orange Spawn (Stage 1-2): fill with mixed vehicles from full pool!
+        for i in 0..self.stage_12.len() {
+            let len = self.stage_12[i].poly.total_len;
+            fill_subset(
+                &mut self.vehicles,
+                &mut self.next_vehicle_id,
+                &mut self.rng,
+                &all_indices,
                 VehicleStage::Stage12 { lane_idx: i },
                 len,
                 self.cfg.max_vehicles_per_12_lane,
@@ -1530,6 +2488,34 @@ impl TrafficStagingSimEngine {
                 StagingLiveAction::SetSpawnPaused { paused } => {
                     self.spawn_paused = paused;
                 }
+                StagingLiveAction::SetGreenFreeFlow { active } => {
+                    self.green_free_flow = active;
+                    if active {
+                        self.green_exit_gate = ExitGatePhase::Draining {
+                            exited_in_batch: 0,
+                            dwell_timer_sec: 0.0,
+                        };
+                    } else {
+                        self.green_exit_gate = ExitGatePhase::Holding {
+                            front_arrived: false,
+                            timer_sec: 0.0,
+                        };
+                    }
+                }
+                StagingLiveAction::SetPinkFreeFlow { active } => {
+                    self.pink_free_flow = active;
+                    if active {
+                        self.exit_gate = ExitGatePhase::Draining {
+                            exited_in_batch: 0,
+                            dwell_timer_sec: 0.0,
+                        };
+                    } else {
+                        self.exit_gate = ExitGatePhase::Holding {
+                            front_arrived: false,
+                            timer_sec: 0.0,
+                        };
+                    }
+                }
             }
         }
     }
@@ -1544,7 +2530,39 @@ impl TrafficStagingSimEngine {
                 .bridges_12_23
                 .get(from_12_idx * self.stage_23.len() + to_23_idx)
                 .and_then(|o| o.as_ref()),
+            VehicleStage::Bridge12ToFeeder {
+                from_12_idx,
+                to_feeder_idx,
+            } => self
+                .bridges_12_feeder
+                .get(from_12_idx * self.blue_feeders.len() + to_feeder_idx)
+                .and_then(|e| e.bridge_poly.as_ref()),
+            VehicleStage::BlueFeeder { lane_idx } => {
+                self.blue_feeders.get(lane_idx).map(|l| &l.poly)
+            }
+            VehicleStage::BridgeFeederTo23 {
+                from_feeder_idx,
+                to_23_idx,
+            } => self
+                .feeder_turnoffs
+                .get(from_feeder_idx * self.stage_23.len() + to_23_idx)
+                .and_then(|to| to.bridge_poly.as_ref()),
+            VehicleStage::Bridge12ToBypass {
+                from_12_idx,
+                to_bypass_idx,
+            } => self
+                .bridges_12_bypass
+                .get(from_12_idx * self.bypass_lanes.len() + to_bypass_idx)
+                .and_then(|o| o.as_ref()),
+            VehicleStage::Bypass { lane_idx } => self.bypass_lanes.get(lane_idx).map(|l| &l.poly),
             VehicleStage::Stage23 { lane_idx } => self.stage_23.get(lane_idx).map(|l| &l.poly),
+            VehicleStage::Bridge23To67 {
+                from_23_idx,
+                to_67_idx,
+            } => self
+                .bridges_23_67
+                .get(from_23_idx * self.stage_67.len() + to_67_idx)
+                .and_then(|mb| mb.bridge_poly.as_ref()),
             VehicleStage::Crossing34 {
                 from_23_idx,
                 to_45_idx,
@@ -1604,7 +2622,23 @@ impl TrafficStagingSimEngine {
                     (
                         VehicleStage::Stage23 { lane_idx: t },
                         VehicleStage::Bridge12To23 { to_23_idx, .. },
+                    )
+                    | (
+                        VehicleStage::Stage23 { lane_idx: t },
+                        VehicleStage::BridgeFeederTo23 { to_23_idx, .. },
                     ) => t == to_23_idx,
+                    (
+                        VehicleStage::Stage23 { lane_idx: t },
+                        VehicleStage::Bridge12ToFeeder { .. } | VehicleStage::BlueFeeder { .. },
+                    ) => v.target_blue_idx == t,
+                    (
+                        VehicleStage::BlueFeeder { lane_idx: t },
+                        VehicleStage::Bridge12ToFeeder { to_feeder_idx, .. },
+                    ) => t == to_feeder_idx,
+                    (
+                        VehicleStage::Bypass { lane_idx: t },
+                        VehicleStage::Bridge12ToBypass { to_bypass_idx, .. },
+                    ) => t == to_bypass_idx,
                     (
                         VehicleStage::Stage45 { corridor_idx: t },
                         VehicleStage::Crossing34 { to_45_idx, .. },
@@ -1616,6 +2650,10 @@ impl TrafficStagingSimEngine {
                     (
                         VehicleStage::Stage67 { lane_idx: t },
                         VehicleStage::Bridge56To67 { to_67_idx, .. },
+                    )
+                    | (
+                        VehicleStage::Stage67 { lane_idx: t },
+                        VehicleStage::Bridge23To67 { to_67_idx, .. },
                     ) => t == to_67_idx,
                     _ => false,
                 };
@@ -1683,37 +2721,53 @@ impl TrafficStagingSimEngine {
     }
 
     fn step(&mut self, dt: f64) {
-        // 1. Update round-robin cooldowns & exit gate phase timer
+        // 1. Update round-robin cooldowns & exit gate phase timers
         self.rr_23.cooldown_sec = (self.rr_23.cooldown_sec - dt).max(0.0);
         self.rr_56.cooldown_sec = (self.rr_56.cooldown_sec - dt).max(0.0);
 
         self.update_exit_gate(dt);
-
-        // 2. Dispatch transitions downstream-to-upstream so freed space propagates cleanly!
-        //    (a) Stage 5–6 -> Stage 6–7 (Stateful Round-Robin A, B, C + upstream backfill on empty 6–7)
-        self.try_dispatch_56_to_67(dt);
-        self.try_backfill_upstream_67(dt);
-        //    (b) Stage 4–5 -> Stage 5–6 (1-to-1 paired)
-        self.try_dispatch_45_to_56();
-        //    (c) Stage 2–3 -> Zone 3–4 -> Stage 4–5 (Stateful Round-Robin D, E, F, G)
-        self.try_dispatch_23_to_45(dt);
-        //    (d) Stage 1–2 -> Stage 2–3 (at Point 2)
-        self.try_dispatch_12_to_23();
-        //    (e) Spawn new vehicles at Point 1 (Stage 1–2) with backpressure
+        if self.cfg.is_filter_bypass() {
+            self.update_green_exit_gate(dt);
+            // 2. FilterBypass pipeline: Orange -> (Green Filtered Bypass OR [Optional Shared Feeder ->] Blue Buffer -> Pink Collector)
+            self.try_dispatch_23_to_67(dt);
+            self.try_backfill_upstream_23_67(dt);
+            if !self.blue_feeders.is_empty() {
+                self.try_dispatch_blue_feeder_to_23();
+            }
+            self.try_dispatch_12_filter_bypass();
+        } else {
+            if !self.bypass_lanes.is_empty() {
+                self.update_green_exit_gate(dt);
+            }
+            // 2. Classic Cascading 6-stage pipeline (+ optional Green Filter Bypass from Stage 1-2)
+            self.try_dispatch_56_to_67(dt);
+            self.try_backfill_upstream_67(dt);
+            self.try_dispatch_45_to_56();
+            self.try_dispatch_23_to_45(dt);
+            self.try_dispatch_12_to_23();
+        }
+        //    Spawn new vehicles at Point 1 (Stage 1–2 / Orange) with backpressure
         self.try_spawn_stage_12(dt);
 
-        // 3. Advance kinematics (car-following, stop lines, bridges, and Point 7 exit/despawn)
+        // 3. Advance kinematics (car-following, stop lines, bridges, and exit/despawn)
         self.integrate_vehicles(dt);
     }
 
     fn update_exit_gate(&mut self, dt: f64) {
+        if self.pink_free_flow {
+            self.exit_gate = ExitGatePhase::Draining {
+                exited_in_batch: 0,
+                dwell_timer_sec: 0.0,
+            };
+            return;
+        }
         match self.exit_gate {
             ExitGatePhase::Holding {
                 mut front_arrived,
                 mut timer_sec,
             } => {
                 if !front_arrived {
-                    // Check if any Stage 6–7 front vehicle has arrived near Point 7
+                    // Check if any Stage 6–7 front vehicle has arrived near Point 7 / Pink end
                     for i in 0..self.stage_67.len() {
                         let lane_len = self.stage_67[i].poly.total_len;
                         for v in &self.vehicles {
@@ -1757,6 +2811,74 @@ impl TrafficStagingSimEngine {
                     };
                 } else {
                     self.exit_gate = ExitGatePhase::Draining {
+                        exited_in_batch,
+                        dwell_timer_sec,
+                    };
+                }
+            }
+        }
+    }
+
+    fn update_green_exit_gate(&mut self, dt: f64) {
+        if self.bypass_lanes.is_empty() {
+            return;
+        }
+        if self.green_free_flow {
+            self.green_exit_gate = ExitGatePhase::Draining {
+                exited_in_batch: 0,
+                dwell_timer_sec: 0.0,
+            };
+            return;
+        }
+        match self.green_exit_gate {
+            ExitGatePhase::Holding {
+                mut front_arrived,
+                mut timer_sec,
+            } => {
+                if !front_arrived {
+                    for i in 0..self.bypass_lanes.len() {
+                        let lane_len = self.bypass_lanes[i].poly.total_len;
+                        for v in &self.vehicles {
+                            if v.stage == (VehicleStage::Bypass { lane_idx: i })
+                                && !v.is_despawning
+                                && (v.s + 0.5 * v.length_m) >= (lane_len - 1.2).max(0.0)
+                                && v.speed <= 0.8
+                            {
+                                front_arrived = true;
+                                break;
+                            }
+                        }
+                        if front_arrived {
+                            break;
+                        }
+                    }
+                }
+                if front_arrived {
+                    timer_sec += dt;
+                    if timer_sec >= self.cfg.green_exit_pause_sec {
+                        self.green_exit_gate = ExitGatePhase::Draining {
+                            exited_in_batch: 0,
+                            dwell_timer_sec: 0.0,
+                        };
+                        return;
+                    }
+                }
+                self.green_exit_gate = ExitGatePhase::Holding {
+                    front_arrived,
+                    timer_sec,
+                };
+            }
+            ExitGatePhase::Draining {
+                exited_in_batch,
+                dwell_timer_sec,
+            } => {
+                if exited_in_batch >= self.cfg.green_exit_batch_count {
+                    self.green_exit_gate = ExitGatePhase::Holding {
+                        front_arrived: false,
+                        timer_sec: 0.0,
+                    };
+                } else {
+                    self.green_exit_gate = ExitGatePhase::Draining {
                         exited_in_batch,
                         dwell_timer_sec,
                     };
@@ -1838,6 +2960,24 @@ impl TrafficStagingSimEngine {
                 if other_ms >= merge_s {
                     inbound_ahead_len += v.length_m + gap;
                 }
+            } else if let VehicleStage::Bridge23To67 {
+                from_23_idx,
+                to_67_idx,
+            } = v.stage
+                && to_67_idx == lane_67_idx
+            {
+                inbound_count += 1;
+                let other_ms = self
+                    .bridges_23_67
+                    .get(from_23_idx * n67 + to_67_idx)
+                    .map(|mb| mb.merge_s)
+                    .unwrap_or(0.0);
+                if (other_ms - merge_s).abs() < incoming_len_m + v.length_m + gap {
+                    return None;
+                }
+                if other_ms >= merge_s {
+                    inbound_ahead_len += v.length_m + gap;
+                }
             }
         }
 
@@ -1859,27 +2999,49 @@ impl TrafficStagingSimEngine {
     /// traffic on Stage 6–7 when the active round-robin Stage 5–6 lane merges mid-polyline
     /// (`merge_s > 1.5`), so cars rolling down from A let B/C cleanly take their turn!
     fn active_67_merge_yield_line(&self) -> Option<(usize, f64)> {
-        let n56 = self.stage_456.len();
         let n67 = self.stage_67.len();
-        if n56 == 0 || n67 == 0 {
+        if n67 == 0 {
             return None;
         }
-        let cur = self.rr_56.current_lane % n56;
-        let (_, ready_len) = self.front_ready_vehicle_on(
-            VehicleStage::Stage56 { corridor_idx: cur },
-            self.stage_456[cur].poly_56.total_len,
-        )?;
+        let (ready_len, target_67, mb_merge_s) = if self.cfg.is_filter_bypass() {
+            let n23 = self.stage_23.len();
+            if n23 == 0 {
+                return None;
+            }
+            let cur = self.rr_23.current_lane % n23;
+            let (_, ready_len) = self.front_ready_vehicle_on(
+                VehicleStage::Stage23 { lane_idx: cur },
+                self.stage_23[cur].poly.total_len,
+            )?;
+            let (target_67, mb) = (0..n67)
+                .map(|m| (m, &self.bridges_23_67[cur * n67 + m]))
+                .min_by(|a, b| {
+                    a.1.proj_dist
+                        .partial_cmp(&b.1.proj_dist)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })?;
+            (ready_len, target_67, mb.merge_s)
+        } else {
+            let n56 = self.stage_456.len();
+            if n56 == 0 {
+                return None;
+            }
+            let cur = self.rr_56.current_lane % n56;
+            let (_, ready_len) = self.front_ready_vehicle_on(
+                VehicleStage::Stage56 { corridor_idx: cur },
+                self.stage_456[cur].poly_56.total_len,
+            )?;
+            let (target_67, mb) = (0..n67)
+                .map(|m| (m, &self.bridges_56_67[cur * n67 + m]))
+                .min_by(|a, b| {
+                    a.1.proj_dist
+                        .partial_cmp(&b.1.proj_dist)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })?;
+            (ready_len, target_67, mb.merge_s)
+        };
 
-        // Pick the nearest Stage 6–7 lane for `cur`
-        let (target_67, mb) = (0..n67)
-            .map(|m| (m, &self.bridges_56_67[cur * n67 + m]))
-            .min_by(|a, b| {
-                a.1.proj_dist
-                    .partial_cmp(&b.1.proj_dist)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })?;
-
-        if mb.merge_s <= 1.5 {
+        if mb_merge_s <= 1.5 {
             // Classic end-to-start merge at `s = 0`: no upstream traffic on 6–7 exists to yield!
             return None;
         }
@@ -1896,7 +3058,9 @@ impl TrafficStagingSimEngine {
                             VehicleStage::Stage67 { lane_idx } if lane_idx == target_67
                         ) || matches!(
                             v.stage,
-                            VehicleStage::Bridge56To67 { to_67_idx, .. } if to_67_idx == target_67
+                            VehicleStage::Bridge56To67 { to_67_idx, .. }
+                                | VehicleStage::Bridge23To67 { to_67_idx, .. }
+                                if to_67_idx == target_67
                         ))
                 })
                 .count();
@@ -1915,7 +3079,7 @@ impl TrafficStagingSimEngine {
         let mut min_down_speed = 0.0_f64;
         for v in &self.vehicles {
             if !v.is_despawning && v.stage == (VehicleStage::Stage67 { lane_idx: target_67 }) {
-                if v.s >= mb.merge_s - 0.35 * v.length_m {
+                if v.s >= mb_merge_s - 0.35 * v.length_m {
                     let r = v.s - 0.5 * v.length_m;
                     if r < min_down_rear {
                         min_down_rear = r;
@@ -1926,7 +3090,7 @@ impl TrafficStagingSimEngine {
         }
         if !gate_is_open
             && min_down_rear.is_finite()
-            && min_down_rear < mb.merge_s + 0.5 * ready_len + gap
+            && min_down_rear < mb_merge_s + 0.5 * ready_len + gap
             && min_down_speed < 0.35
         {
             downstream_packed_stopped = true;
@@ -1936,7 +3100,7 @@ impl TrafficStagingSimEngine {
             return None;
         }
 
-        let yield_stop_s = (mb.merge_s - 0.5 * ready_len - gap - 0.6).max(0.0);
+        let yield_stop_s = (mb_merge_s - 0.5 * ready_len - gap - 0.6).max(0.0);
         if yield_stop_s <= 0.5 {
             return None;
         }
@@ -2280,9 +3444,361 @@ impl TrafficStagingSimEngine {
         }
     }
 
-    fn try_dispatch_12_to_23(&mut self) {
+    fn try_dispatch_23_to_67(&mut self, dt: f64) {
+        let n23 = self.stage_23.len();
+        let n67 = self.stage_67.len();
+        if n23 == 0 || n67 == 0 || self.rr_23.cooldown_sec > 0.0 {
+            return;
+        }
+        self.rr_23.current_lane %= n23;
+
+        let cur = self.rr_23.current_lane;
+        let ready_on_cur = self.front_ready_vehicle_on(
+            VehicleStage::Stage23 { lane_idx: cur },
+            self.stage_23[cur].poly.total_len,
+        );
+        let probe_len = ready_on_cur
+            .map(|(_, l)| l)
+            .unwrap_or_else(|| self.cfg.vehicle_pool[0].length_m.clamp(1.2, 24.0));
+
+        let best_67 = (0..n67)
+            .filter_map(|m| {
+                let mb = &self.bridges_23_67[cur * n67 + m];
+                let space = self.available_merge_space_on_67(m, mb.merge_s, probe_len)?;
+                Some((m, mb.proj_dist, mb.merge_s, space))
+            })
+            .min_by(|a, b| {
+                a.1.partial_cmp(&b.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal))
+            });
+
+        let Some((target_67, _, merge_s, _)) = best_67 else {
+            return;
+        };
+
+        if let Some((veh_idx, _)) = ready_on_cur {
+            let bridge_exists = self.bridges_23_67[cur * n67 + target_67]
+                .bridge_poly
+                .is_some();
+            if bridge_exists {
+                self.vehicles[veh_idx].stage = VehicleStage::Bridge23To67 {
+                    from_23_idx: cur,
+                    to_67_idx: target_67,
+                };
+                self.vehicles[veh_idx].s = 0.0;
+            } else {
+                let len = self.vehicles[veh_idx].length_m;
+                let lane_67_len = self.stage_67[target_67].poly.total_len;
+                let entry_s = if merge_s > 0.5 {
+                    merge_s.clamp(0.5 * len, (lane_67_len - 0.5 * len).max(0.0))
+                } else {
+                    0.0
+                };
+                self.vehicles[veh_idx].stage = VehicleStage::Stage67 {
+                    lane_idx: target_67,
+                };
+                self.vehicles[veh_idx].s = entry_s;
+            }
+            self.rr_23.record_dispatch(
+                self.cfg.stage23_batch_size,
+                n23,
+                self.cfg.round_robin_switch_pause_sec,
+            );
+            return;
+        }
+
+        let cur_has_any = self.has_any_vehicle_on(VehicleStage::Stage23 { lane_idx: cur });
+        let another_ready = (1..n23).find(|&off| {
+            let cand = (cur + off) % n23;
+            self.front_ready_vehicle_on(
+                VehicleStage::Stage23 { lane_idx: cand },
+                self.stage_23[cand].poly.total_len,
+            )
+            .is_some()
+        });
+        if let Some(off) = another_ready {
+            if !cur_has_any {
+                self.rr_23.current_lane = (cur + off) % n23;
+                self.rr_23.dispatched_in_turn = 0;
+                self.rr_23.empty_wait_sec = 0.0;
+            } else {
+                self.rr_23.empty_wait_sec += dt;
+                if self.rr_23.empty_wait_sec >= 2.2 {
+                    self.rr_23.current_lane = (cur + off) % n23;
+                    self.rr_23.dispatched_in_turn = 0;
+                    self.rr_23.empty_wait_sec = 0.0;
+                }
+            }
+        } else {
+            self.rr_23.empty_wait_sec = 0.0;
+        }
+    }
+
+    fn try_backfill_upstream_23_67(&mut self, dt: f64) {
+        let n23 = self.stage_23.len();
+        let n67 = self.stage_67.len();
+        if n23 <= 1 || n67 == 0 {
+            return;
+        }
+        if self.backfill_67_cooldown.len() != n23 {
+            self.backfill_67_cooldown.resize(n23, 0.0);
+        }
+        for c in &mut self.backfill_67_cooldown {
+            *c = (*c - dt).max(0.0);
+        }
+
+        let cur = self.rr_23.current_lane % n23;
+        let Some((cur_target_67, cur_merge_s)) = (0..n67)
+            .map(|m| (m, &self.bridges_23_67[cur * n67 + m]))
+            .min_by(|a, b| {
+                a.1.proj_dist
+                    .partial_cmp(&b.1.proj_dist)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(m, mb)| (m, mb.merge_s))
+        else {
+            return;
+        };
+
+        if cur_merge_s <= 2.0 {
+            return;
+        }
+
+        let yield_line = self.active_67_merge_yield_line();
+        let gap = self.cfg.min_safe_gap_m;
+
+        let mut candidates: Vec<(usize, usize, f64)> = (0..n23)
+            .filter(|&u| u != cur && self.backfill_67_cooldown[u] <= 0.0)
+            .filter_map(|u| {
+                let (m, mb) = (0..n67)
+                    .map(|m| (m, &self.bridges_23_67[u * n67 + m]))
+                    .min_by(|a, b| {
+                        a.1.proj_dist
+                            .partial_cmp(&b.1.proj_dist)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })?;
+                if m == cur_target_67 && mb.merge_s + 2.0 < cur_merge_s {
+                    Some((u, m, mb.merge_s))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        candidates.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+
+        for (u, target_67, merge_s_u) in candidates {
+            let Some((veh_idx, veh_len)) = self.front_ready_vehicle_on(
+                VehicleStage::Stage23 { lane_idx: u },
+                self.stage_23[u].poly.total_len,
+            ) else {
+                continue;
+            };
+            if let Some((y_lane, yield_stop_s)) = yield_line
+                && y_lane == target_67
+                && (merge_s_u + 0.5 * veh_len + gap) > yield_stop_s
+            {
+                continue;
+            }
+            if self
+                .available_merge_space_on_67(target_67, merge_s_u, veh_len)
+                .is_none()
+            {
+                continue;
+            }
+            let bridge_exists = self.bridges_23_67[u * n67 + target_67]
+                .bridge_poly
+                .is_some();
+            if bridge_exists {
+                self.vehicles[veh_idx].stage = VehicleStage::Bridge23To67 {
+                    from_23_idx: u,
+                    to_67_idx: target_67,
+                };
+                self.vehicles[veh_idx].s = 0.0;
+            } else {
+                let lane_67_len = self.stage_67[target_67].poly.total_len;
+                let entry_s = if merge_s_u > 0.5 {
+                    merge_s_u.clamp(0.5 * veh_len, (lane_67_len - 0.5 * veh_len).max(0.0))
+                } else {
+                    0.0
+                };
+                self.vehicles[veh_idx].stage = VehicleStage::Stage67 {
+                    lane_idx: target_67,
+                };
+                self.vehicles[veh_idx].s = entry_s;
+            }
+            self.backfill_67_cooldown[u] = 0.28;
+        }
+    }
+
+    /// Checks 2D Y-split throat clearance at the end of Orange lane `from_12_idx` before dispatching
+    /// a vehicle onto either a Green bypass bridge or a Blue buffer bridge.
+    fn orange_split_mouth_clear(&self, from_12_idx: usize, incoming_len: f64) -> bool {
+        let gap = self.cfg.min_safe_gap_m;
+        let min_clear = 0.5 * incoming_len + gap * 0.85;
+        for v in &self.vehicles {
+            if v.is_despawning {
+                continue;
+            }
+            let same_mouth = matches!(
+                v.stage,
+                VehicleStage::Bridge12To23 { from_12_idx: ai, .. }
+                    | VehicleStage::Bridge12ToFeeder { from_12_idx: ai, .. }
+                    | VehicleStage::Bridge12ToBypass { from_12_idx: ai, .. }
+                    if ai == from_12_idx
+            );
+            if same_mouth && (v.s - 0.5 * v.length_m) < min_clear {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Checks whether a Blue buffer lane `blue_idx` can immediately accept a vehicle of `veh_len`
+    /// turning off from `BlueFeeder` (ignoring vehicles still on `BlueFeeder`, only checking
+    /// vehicles already on `Stage23(blue_idx)` and `BridgeFeederTo23(blue_idx)`!).
+    fn blue_lane_ready_for_turnoff(&self, blue_idx: usize, veh_len: f64, landing_s: f64) -> Option<f64> {
+        let lane = self.stage_23.get(blue_idx)?;
+        let lane_len = lane.poly.total_len;
+        let gap = self.cfg.min_safe_gap_m;
+        let cap = self.cfg.max_vehicles_per_23_lane;
+        let mut on_lane_count = 0usize;
+        let mut inbound_bridge_count = 0usize;
+        let mut inbound_bridge_len = 0.0_f64;
+        let mut min_rear = lane_len;
+
+        for v in &self.vehicles {
+            if v.is_despawning {
+                continue;
+            }
+            if v.stage == (VehicleStage::Stage23 { lane_idx: blue_idx }) {
+                on_lane_count += 1;
+                let rear = v.s - 0.5 * v.length_m;
+                if rear < min_rear {
+                    min_rear = rear;
+                }
+            } else if matches!(
+                v.stage,
+                VehicleStage::BridgeFeederTo23 { to_23_idx, .. }
+                    | VehicleStage::Bridge12To23 { to_23_idx, .. }
+                    if to_23_idx == blue_idx
+            ) {
+                inbound_bridge_count += 1;
+                inbound_bridge_len += v.length_m + gap;
+            }
+        }
+        if cap > 0 && (on_lane_count + inbound_bridge_count) >= cap as usize {
+            return None;
+        }
+        let free_m = (min_rear - landing_s) - inbound_bridge_len;
+        if free_m >= veh_len + gap {
+            Some(free_m)
+        } else if on_lane_count == 0 && inbound_bridge_count == 0 && lane_len >= 1.0 {
+            Some(lane_len.max(0.1))
+        } else {
+            None
+        }
+    }
+
+    /// Dispatches vehicles along the editable `BlueFeeder` polyline into their target Blue Buffer lane
+    /// at the turn-off point, dynamically re-routing to an open downstream Blue lane if their
+    /// assigned lane filled up so nearer alleys never block farther open alleys!
+    fn try_dispatch_blue_feeder_to_23(&mut self) {
+        let nf = self.blue_feeders.len();
+        let n23 = self.stage_23.len();
+        if nf == 0 || n23 == 0 {
+            return;
+        }
+        let gap = self.cfg.min_safe_gap_m;
+        let nv = self.vehicles.len();
+        for idx in 0..nv {
+            let VehicleStage::BlueFeeder { lane_idx: f } = self.vehicles[idx].stage else {
+                continue;
+            };
+            if self.vehicles[idx].is_despawning {
+                continue;
+            }
+            let cur_target = self.vehicles[idx].target_blue_idx.min(n23 - 1);
+            let cur_s = self.vehicles[idx].s;
+            let veh_len = self.vehicles[idx].length_m;
+            let feeder_len = self.blue_feeders[f].poly.total_len;
+            let to = &self.feeder_turnoffs[f * n23 + cur_target];
+            let eff_leave_s = to.leave_s.min((feeder_len - 0.5 * veh_len).max(0.0));
+            let landing_s = to.landing_s;
+            let has_bridge = to.bridge_poly.is_some();
+
+            // Only act once the vehicle is approaching or at its assigned turn-off point
+            if cur_s < eff_leave_s - 1.1 {
+                continue;
+            }
+
+            let target_open = self
+                .blue_lane_ready_for_turnoff(cur_target, veh_len, landing_s)
+                .is_some();
+            if target_open {
+                // Ensure no other vehicle is still sitting at the very beginning of this turn-off bridge
+                let bridge_mouth_clear = if has_bridge {
+                    !self.vehicles.iter().any(|other| {
+                        !other.is_despawning
+                            && other.stage
+                                == (VehicleStage::BridgeFeederTo23 {
+                                    from_feeder_idx: f,
+                                    to_23_idx: cur_target,
+                                })
+                            && (other.s - 0.5 * other.length_m) < 0.5 * veh_len + gap * 0.75
+                    })
+                } else {
+                    self.rearmost_rear_on(VehicleStage::Stage23 {
+                        lane_idx: cur_target,
+                    })
+                    .is_none_or(|rear| rear >= landing_s + 0.5 * veh_len + gap * 0.5)
+                };
+
+                if bridge_mouth_clear && cur_s >= eff_leave_s - 0.85 {
+                    if has_bridge {
+                        self.vehicles[idx].stage = VehicleStage::BridgeFeederTo23 {
+                            from_feeder_idx: f,
+                            to_23_idx: cur_target,
+                        };
+                        self.vehicles[idx].s = 0.0;
+                    } else {
+                        self.vehicles[idx].stage = VehicleStage::Stage23 {
+                            lane_idx: cur_target,
+                        };
+                        self.vehicles[idx].s = landing_s;
+                    }
+                    continue;
+                }
+            } else {
+                // Assigned Blue lane is full -> check if any downstream Blue lane along this Feeder has room!
+                let alt_blue = (0..n23)
+                    .filter(|&j| j != cur_target)
+                    .filter_map(|j| {
+                        let cand_to = &self.feeder_turnoffs[f * n23 + j];
+                        let cand_eff = cand_to
+                            .leave_s
+                            .min((feeder_len - 0.5 * veh_len).max(0.0));
+                        if cand_eff + 0.25 < cur_s {
+                            return None;
+                        }
+                        let free = self.blue_lane_ready_for_turnoff(j, veh_len, cand_to.landing_s)?;
+                        Some((j, free))
+                    })
+                    .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+                if let Some((new_target, _)) = alt_blue {
+                    self.vehicles[idx].target_blue_idx = new_target;
+                }
+            }
+        }
+    }
+
+    /// Routes vehicles at the end of Orange (`Stage12`) in `FilterBypass` mode:
+    /// - If model matches `cfg.bypass_model_paths` (and Green bypass lanes exist) -> Green `Bypass`.
+    /// - Otherwise -> Blue `Stage23` Buffer Zone (most free space).
+    fn try_dispatch_12_filter_bypass(&mut self) {
         let n12 = self.stage_12.len();
         let n23 = self.stage_23.len();
+        let nb = self.bypass_lanes.len();
         for i in 0..n12 {
             let len_12 = self.stage_12[i].poly.total_len;
             let Some((veh_idx, veh_len)) =
@@ -2290,6 +3806,233 @@ impl TrafficStagingSimEngine {
             else {
                 continue;
             };
+            if !self.orange_split_mouth_clear(i, veh_len) {
+                continue;
+            }
+            let pool_idx = self.vehicles[veh_idx].pool_idx;
+            let model_path = self
+                .cfg
+                .vehicle_pool
+                .get(pool_idx)
+                .map(|e| e.model_path.as_str())
+                .unwrap_or("");
+            let want_green = if nb == 0 {
+                false
+            } else if n23 == 0 {
+                true
+            } else {
+                self.cfg.model_goes_to_bypass(model_path)
+            };
+
+            if want_green {
+                let best_green = (0..nb)
+                    .filter_map(|j| {
+                        let space = self.available_space_in_lane(
+                            VehicleStage::Bypass { lane_idx: j },
+                            self.bypass_lanes[j].poly.total_len,
+                            self.cfg.max_vehicles_per_bypass_lane,
+                            veh_len,
+                        )?;
+                        Some((j, space))
+                    })
+                    .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+                let Some((target_b, _)) = best_green else {
+                    continue;
+                };
+                if self.bridges_12_bypass[i * nb + target_b].is_some() {
+                    self.vehicles[veh_idx].stage = VehicleStage::Bridge12ToBypass {
+                        from_12_idx: i,
+                        to_bypass_idx: target_b,
+                    };
+                    self.vehicles[veh_idx].s = 0.0;
+                } else {
+                    let entry_clear = self
+                        .rearmost_rear_on(VehicleStage::Bypass { lane_idx: target_b })
+                        .is_none_or(|rear| rear >= 0.5 * veh_len + self.cfg.min_safe_gap_m * 0.5);
+                    if entry_clear {
+                        self.vehicles[veh_idx].stage = VehicleStage::Bypass { lane_idx: target_b };
+                        self.vehicles[veh_idx].s = 0.0;
+                    }
+                }
+            } else if !self.blue_feeders.is_empty() && n23 > 0 {
+                // Shared editable Blue Feeder street: pick closest feeder with free entry space
+                let nf = self.blue_feeders.len();
+                let Some((target_f, entry_s, has_bridge)) = (0..nf)
+                    .filter_map(|fi| {
+                        let ent = &self.bridges_12_feeder[i * nf + fi];
+                        let f_len = self.blue_feeders[fi].poly.total_len;
+                        // Check Feeder itself has space near entry so cars queue neatly without overlapping
+                        let free_on_feeder = self.available_space_in_lane(
+                            VehicleStage::BlueFeeder { lane_idx: fi },
+                            f_len,
+                            0,
+                            veh_len,
+                        )?;
+                        let entry_clear = self
+                            .rearmost_rear_on(VehicleStage::BlueFeeder { lane_idx: fi })
+                            .is_none_or(|rear| {
+                                rear >= ent.entry_s + 0.5 * veh_len + self.cfg.min_safe_gap_m * 0.65
+                            });
+                        if !entry_clear && ent.bridge_poly.is_none() {
+                            return None;
+                        }
+                        let bridge_clear = !self.vehicles.iter().any(|other| {
+                            !other.is_despawning
+                                && other.stage
+                                    == (VehicleStage::Bridge12ToFeeder {
+                                        from_12_idx: i,
+                                        to_feeder_idx: fi,
+                                    })
+                                && (other.s - 0.5 * other.length_m)
+                                    < 0.5 * veh_len + self.cfg.min_safe_gap_m * 0.65
+                        });
+                        if !bridge_clear {
+                            return None;
+                        }
+                        Some((fi, ent.entry_s, ent.bridge_poly.is_some(), ent.proj_dist, free_on_feeder))
+                    })
+                    .min_by(|a, b| {
+                        a.3.partial_cmp(&b.3)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| b.4.partial_cmp(&a.4).unwrap_or(std::cmp::Ordering::Equal))
+                    })
+                    .map(|(fi, es, hb, _, _)| (fi, es, hb))
+                else {
+                    continue;
+                };
+
+                // Pick least-loaded Blue lane (balanced fill), or farthest Blue lane if all Blue lanes are full
+                // so waiting cars pack cleanly along the Feeder road from far end back toward Orange!
+                let target_23 = (0..n23)
+                    .filter_map(|j| {
+                        let space = self.available_space_in_lane(
+                            VehicleStage::Stage23 { lane_idx: j },
+                            self.stage_23[j].poly.total_len,
+                            self.cfg.max_vehicles_per_23_lane,
+                            veh_len,
+                        )?;
+                        Some((j, space))
+                    })
+                    .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+                    .map(|(j, _)| j)
+                    .unwrap_or_else(|| {
+                        (0..n23)
+                            .max_by(|&a, &b| {
+                                self.feeder_turnoffs[target_f * n23 + a]
+                                    .leave_s
+                                    .partial_cmp(&self.feeder_turnoffs[target_f * n23 + b].leave_s)
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            })
+                            .unwrap_or(0)
+                    });
+
+                self.vehicles[veh_idx].target_blue_idx = target_23;
+                if has_bridge {
+                    self.vehicles[veh_idx].stage = VehicleStage::Bridge12ToFeeder {
+                        from_12_idx: i,
+                        to_feeder_idx: target_f,
+                    };
+                    self.vehicles[veh_idx].s = 0.0;
+                } else {
+                    self.vehicles[veh_idx].stage = VehicleStage::BlueFeeder { lane_idx: target_f };
+                    self.vehicles[veh_idx].s = entry_s;
+                }
+            } else {
+                let best_23 = (0..n23)
+                    .filter_map(|j| {
+                        let space = self.available_space_in_lane(
+                            VehicleStage::Stage23 { lane_idx: j },
+                            self.stage_23[j].poly.total_len,
+                            self.cfg.max_vehicles_per_23_lane,
+                            veh_len,
+                        )?;
+                        Some((j, space))
+                    })
+                    .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+                let Some((target_23, _)) = best_23 else {
+                    continue;
+                };
+                if self.bridges_12_23[i * n23 + target_23].is_some() {
+                    self.vehicles[veh_idx].stage = VehicleStage::Bridge12To23 {
+                        from_12_idx: i,
+                        to_23_idx: target_23,
+                    };
+                    self.vehicles[veh_idx].s = 0.0;
+                } else {
+                    let entry_clear = self
+                        .rearmost_rear_on(VehicleStage::Stage23 {
+                            lane_idx: target_23,
+                        })
+                        .is_none_or(|rear| rear >= 0.5 * veh_len + self.cfg.min_safe_gap_m * 0.5);
+                    if entry_clear {
+                        self.vehicles[veh_idx].stage = VehicleStage::Stage23 {
+                            lane_idx: target_23,
+                        };
+                        self.vehicles[veh_idx].s = 0.0;
+                    }
+                }
+            }
+        }
+    }
+
+    fn try_dispatch_12_to_23(&mut self) {
+        let n12 = self.stage_12.len();
+        let n23 = self.stage_23.len();
+        let nb = self.bypass_lanes.len();
+        for i in 0..n12 {
+            let len_12 = self.stage_12[i].poly.total_len;
+            let Some((veh_idx, veh_len)) =
+                self.front_ready_vehicle_on(VehicleStage::Stage12 { lane_idx: i }, len_12)
+            else {
+                continue;
+            };
+            if nb > 0 {
+                if !self.orange_split_mouth_clear(i, veh_len) {
+                    continue;
+                }
+                let pool_idx = self.vehicles[veh_idx].pool_idx;
+                let model_path = self
+                    .cfg
+                    .vehicle_pool
+                    .get(pool_idx)
+                    .map(|e| e.model_path.as_str())
+                    .unwrap_or("");
+                if self.cfg.model_goes_to_bypass(model_path) {
+                    let best_green = (0..nb)
+                        .filter_map(|j| {
+                            let space = self.available_space_in_lane(
+                                VehicleStage::Bypass { lane_idx: j },
+                                self.bypass_lanes[j].poly.total_len,
+                                self.cfg.max_vehicles_per_bypass_lane,
+                                veh_len,
+                            )?;
+                            Some((j, space))
+                        })
+                        .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+                    let Some((target_b, _)) = best_green else {
+                        continue;
+                    };
+                    if self.bridges_12_bypass[i * nb + target_b].is_some() {
+                        self.vehicles[veh_idx].stage = VehicleStage::Bridge12ToBypass {
+                            from_12_idx: i,
+                            to_bypass_idx: target_b,
+                        };
+                        self.vehicles[veh_idx].s = 0.0;
+                    } else {
+                        let entry_clear = self
+                            .rearmost_rear_on(VehicleStage::Bypass { lane_idx: target_b })
+                            .is_none_or(|rear| {
+                                rear >= 0.5 * veh_len + self.cfg.min_safe_gap_m * 0.5
+                            });
+                        if entry_clear {
+                            self.vehicles[veh_idx].stage =
+                                VehicleStage::Bypass { lane_idx: target_b };
+                            self.vehicles[veh_idx].s = 0.0;
+                        }
+                    }
+                    continue;
+                }
+            }
             // Choose Stage 2–3 lane with the most available space (balances D, E, F, G naturally!)
             let best_23 = (0..n23)
                 .filter_map(|j| {
@@ -2339,29 +4082,18 @@ impl TrafficStagingSimEngine {
         for i in 0..n12 {
             self.stage_12[i].spawn_cooldown = (self.stage_12[i].spawn_cooldown - dt).max(0.0);
             let lane_len = self.stage_12[i].poly.total_len;
-            let probe_len = self.cfg.vehicle_pool[0].length_m.clamp(1.2, 24.0);
-            let has_space = self
-                .available_space_in_lane(
-                    VehicleStage::Stage12 { lane_idx: i },
-                    lane_len,
-                    self.cfg.max_vehicles_per_12_lane,
-                    probe_len,
-                )
-                .is_some();
 
-            if !has_space {
-                any_blocked = true;
-                continue;
-            }
-            all_blocked = false;
-
-            if self.stage_12[i].spawn_cooldown > 0.0 {
-                continue;
-            }
-
-            let pool_idx = self.pick_pool_index();
+            // Lock in the next vehicle model once so long vehicles (Bus/Truck) are never starved
+            // by shorter cars/motorbikes when Stage 1-2 has backpressure!
+            let pool_idx = match self.stage_12[i].pending_pool_idx {
+                Some(p) if p < self.cfg.vehicle_pool.len() => p,
+                _ => {
+                    let p = self.pick_pool_index();
+                    self.stage_12[i].pending_pool_idx = Some(p);
+                    p
+                }
+            };
             let length_m = self.cfg.vehicle_pool[pool_idx].length_m.clamp(1.2, 24.0);
-            // Verify exact picked vehicle fits at Point 1 without touching rearmost vehicle
             let exact_clear = self
                 .available_space_in_lane(
                     VehicleStage::Stage12 { lane_idx: i },
@@ -2370,8 +4102,14 @@ impl TrafficStagingSimEngine {
                     length_m,
                 )
                 .is_some();
+
             if !exact_clear {
                 any_blocked = true;
+                continue;
+            }
+            all_blocked = false;
+
+            if self.stage_12[i].spawn_cooldown > 0.0 {
                 continue;
             }
 
@@ -2386,9 +4124,11 @@ impl TrafficStagingSimEngine {
                 s: init_s,
                 speed: init_speed,
                 length_m,
+                target_blue_idx: 0,
                 despawning_progress: 0.0,
                 is_despawning: false,
             });
+            self.stage_12[i].pending_pool_idx = None;
             self.stage_12[i].spawn_cooldown = self.cfg.spawn_interval_sec;
         }
         self.spawn_blocked_backpressure = any_blocked && all_blocked;
@@ -2399,6 +4139,7 @@ impl TrafficStagingSimEngine {
         let max_accel = 4.2_f64;
         let max_decel = 9.5_f64;
         let gate_is_open = matches!(self.exit_gate, ExitGatePhase::Draining { .. });
+        let green_gate_is_open = matches!(self.green_exit_gate, ExitGatePhase::Draining { .. });
         let yield_67_line = self.active_67_merge_yield_line();
         let n67 = self.stage_67.len();
 
@@ -2420,6 +4161,10 @@ impl TrafficStagingSimEngine {
             let is_bridge = matches!(
                 v.stage,
                 VehicleStage::Bridge12To23 { .. }
+                    | VehicleStage::Bridge12ToFeeder { .. }
+                    | VehicleStage::BridgeFeederTo23 { .. }
+                    | VehicleStage::Bridge12ToBypass { .. }
+                    | VehicleStage::Bridge23To67 { .. }
                     | VehicleStage::Crossing34 { .. }
                     | VehicleStage::Bridge45To56 { .. }
                     | VehicleStage::Bridge56To67 { .. }
@@ -2451,7 +4196,7 @@ impl TrafficStagingSimEngine {
                 }
             }
 
-            // (1b) If on Stage 6–7, ALSO treat any vehicle currently mid-bridge (`Bridge56To67`)
+            // (1b) If on Stage 6–7, ALSO treat any vehicle currently mid-bridge (`Bridge56To67` / `Bridge23To67`)
             // merging ahead of us on the SAME Stage 6–7 lane as an active leader so we yield smoothly!
             if let VehicleStage::Stage67 { lane_idx } = v.stage {
                 for j in 0..n {
@@ -2459,25 +4204,38 @@ impl TrafficStagingSimEngine {
                         continue;
                     }
                     let other = &self.vehicles[j];
-                    if !other.is_despawning
-                        && let VehicleStage::Bridge56To67 {
+                    if other.is_despawning {
+                        continue;
+                    }
+                    let other_ms_opt = match other.stage {
+                        VehicleStage::Bridge56To67 {
                             from_56_idx,
                             to_67_idx,
-                        } = other.stage
-                        && to_67_idx == lane_idx
+                        } if to_67_idx == lane_idx => Some(
+                            self.bridges_56_67
+                                .get(from_56_idx * n67 + to_67_idx)
+                                .map(|mb| mb.merge_s)
+                                .unwrap_or(0.0),
+                        ),
+                        VehicleStage::Bridge23To67 {
+                            from_23_idx,
+                            to_67_idx,
+                        } if to_67_idx == lane_idx => Some(
+                            self.bridges_23_67
+                                .get(from_23_idx * n67 + to_67_idx)
+                                .map(|mb| mb.merge_s)
+                                .unwrap_or(0.0),
+                        ),
+                        _ => None,
+                    };
+                    if let Some(other_ms) = other_ms_opt
+                        && other_ms > v.s
                     {
-                        let other_ms = self
-                            .bridges_56_67
-                            .get(from_56_idx * n67 + to_67_idx)
-                            .map(|mb| mb.merge_s)
-                            .unwrap_or(0.0);
-                        if other_ms > v.s {
-                            let bumper_gap =
-                                (other_ms - 0.5 * other.length_m) - (v.s + 0.5 * v.length_m);
-                            if bumper_gap < min_headway {
-                                min_headway = bumper_gap;
-                                leader_speed = 0.0;
-                            }
+                        let bumper_gap =
+                            (other_ms - 0.5 * other.length_m) - (v.s + 0.5 * v.length_m);
+                        if bumper_gap < min_headway {
+                            min_headway = bumper_gap;
+                            leader_speed = 0.0;
                         }
                     }
                 }
@@ -2488,6 +4246,50 @@ impl TrafficStagingSimEngine {
                 let (dest_stage, dest_entry_s) = match v.stage {
                     VehicleStage::Bridge12To23 { to_23_idx, .. } => {
                         (Some(VehicleStage::Stage23 { lane_idx: to_23_idx }), 0.0)
+                    }
+                    VehicleStage::Bridge12ToFeeder {
+                        from_12_idx,
+                        to_feeder_idx,
+                    } => {
+                        let es = self
+                            .bridges_12_feeder
+                            .get(from_12_idx * self.blue_feeders.len() + to_feeder_idx)
+                            .map(|e| e.entry_s)
+                            .unwrap_or(0.0);
+                        (
+                            Some(VehicleStage::BlueFeeder {
+                                lane_idx: to_feeder_idx,
+                            }),
+                            es,
+                        )
+                    }
+                    VehicleStage::BridgeFeederTo23 {
+                        from_feeder_idx,
+                        to_23_idx,
+                    } => {
+                        let ls = self
+                            .feeder_turnoffs
+                            .get(from_feeder_idx * self.stage_23.len() + to_23_idx)
+                            .map(|to| to.landing_s)
+                            .unwrap_or(0.0);
+                        (Some(VehicleStage::Stage23 { lane_idx: to_23_idx }), ls)
+                    }
+                    VehicleStage::Bridge12ToBypass { to_bypass_idx, .. } => (
+                        Some(VehicleStage::Bypass {
+                            lane_idx: to_bypass_idx,
+                        }),
+                        0.0,
+                    ),
+                    VehicleStage::Bridge23To67 {
+                        from_23_idx,
+                        to_67_idx,
+                    } => {
+                        let ms = self
+                            .bridges_23_67
+                            .get(from_23_idx * n67 + to_67_idx)
+                            .map(|mb| mb.merge_s)
+                            .unwrap_or(0.0);
+                        (Some(VehicleStage::Stage67 { lane_idx: to_67_idx }), ms)
                     }
                     VehicleStage::Crossing34 { to_45_idx, .. } => (
                         Some(VehicleStage::Stage45 {
@@ -2560,13 +4362,46 @@ impl TrafficStagingSimEngine {
                 }
             }
 
-            // (3) End-of-lane stop line constraint (for straight queue stages, or Point 7 when closed/dwelling)
+            // (3) End-of-lane / turn-off stop line constraint
+            if let VehicleStage::BlueFeeder { lane_idx: f } = v.stage {
+                let n23 = self.stage_23.len();
+                if n23 > 0 {
+                    let tb = v.target_blue_idx.min(n23 - 1);
+                    let to = &self.feeder_turnoffs[f * n23 + tb];
+                    let eff_leave_s = to.leave_s.min((lane_len - 0.5 * v.length_m).max(0.0));
+                    let target_open = self
+                        .blue_lane_ready_for_turnoff(tb, v.length_m, to.landing_s)
+                        .is_some();
+                    let dist_to_turn = (eff_leave_s - v.s).max(0.0);
+                    if !target_open {
+                        // Target Blue lane is full -> brake smoothly to a stop at turn-off point
+                        if dist_to_turn <= 0.08 {
+                            desired = 0.0;
+                        } else {
+                            let stop_v = (2.0 * 4.2 * dist_to_turn).sqrt();
+                            desired = desired.min(stop_v);
+                        }
+                    } else if dist_to_turn < 10.0 {
+                        // Smoothly match cornering speed as we approach the open turn-off
+                        desired = desired.min(self.cfg.crossing_speed_mps);
+                    }
+                }
+            }
+
             let must_stop_at_end = match v.stage {
                 VehicleStage::Stage12 { .. }
+                | VehicleStage::BlueFeeder { .. }
                 | VehicleStage::Stage23 { .. }
                 | VehicleStage::Stage45 { .. }
                 | VehicleStage::Stage56 { .. } => true,
-                VehicleStage::Stage67 { .. } => !gate_is_open || self.cfg.exit_vehicle_dwell_sec > 0.05,
+                VehicleStage::Stage67 { .. } => {
+                    !self.pink_free_flow
+                        && (!gate_is_open || self.cfg.exit_vehicle_dwell_sec > 0.05)
+                }
+                VehicleStage::Bypass { .. } => {
+                    !self.green_free_flow
+                        && (!green_gate_is_open || self.cfg.green_exit_vehicle_dwell_sec > 0.05)
+                }
                 _ => false,
             };
 
@@ -2585,7 +4420,8 @@ impl TrafficStagingSimEngine {
 
         // Apply acceleration/deceleration and advance `s`
         let mut to_remove: Vec<usize> = Vec::new();
-        let mut exited_now: u32 = 0;
+        let mut exited_pink_now: u32 = 0;
+        let mut exited_green_now: u32 = 0;
 
         for i in 0..n {
             let target_v = target_speeds[i];
@@ -2611,7 +4447,7 @@ impl TrafficStagingSimEngine {
 
             v.s += v.speed * dt;
 
-            // Handle end-of-bridge arrival & Point 7 exit
+            // Handle end-of-bridge arrival & Point 7 / Green exit
             match v.stage {
                 VehicleStage::Bridge12To23 { to_23_idx, .. } => {
                     if v.s >= lane_len {
@@ -2619,6 +4455,96 @@ impl TrafficStagingSimEngine {
                             lane_idx: to_23_idx,
                         };
                         v.s = (v.s - lane_len).max(0.0);
+                    }
+                }
+                VehicleStage::Bridge12ToFeeder {
+                    from_12_idx,
+                    to_feeder_idx,
+                } => {
+                    if v.s >= lane_len {
+                        let overshoot = (v.s - lane_len).max(0.0);
+                        let es = self
+                            .bridges_12_feeder
+                            .get(from_12_idx * self.blue_feeders.len() + to_feeder_idx)
+                            .map(|e| e.entry_s)
+                            .unwrap_or(0.0);
+                        let f_len = self
+                            .blue_feeders
+                            .get(to_feeder_idx)
+                            .map(|l| l.poly.total_len)
+                            .unwrap_or(1.0);
+                        v.stage = VehicleStage::BlueFeeder {
+                            lane_idx: to_feeder_idx,
+                        };
+                        v.s = (es + overshoot).clamp(0.0, (f_len - 0.5 * v.length_m).max(0.0));
+                    }
+                }
+                VehicleStage::BlueFeeder { lane_idx: f } => {
+                    let n23 = self.stage_23.len();
+                    let max_lane_s = (lane_len - 0.5 * v.length_m).max(0.0);
+                    let cap_s = if n23 > 0 {
+                        let tb = v.target_blue_idx.min(n23 - 1);
+                        self.feeder_turnoffs[f * n23 + tb].leave_s.min(max_lane_s)
+                    } else {
+                        max_lane_s
+                    };
+                    if v.s > cap_s {
+                        v.s = cap_s;
+                        v.speed = 0.0;
+                    }
+                }
+                VehicleStage::BridgeFeederTo23 {
+                    from_feeder_idx,
+                    to_23_idx,
+                } => {
+                    if v.s >= lane_len {
+                        let overshoot = (v.s - lane_len).max(0.0);
+                        let ls = self
+                            .feeder_turnoffs
+                            .get(from_feeder_idx * self.stage_23.len() + to_23_idx)
+                            .map(|to| to.landing_s)
+                            .unwrap_or(0.0);
+                        let b_len = self
+                            .stage_23
+                            .get(to_23_idx)
+                            .map(|l| l.poly.total_len)
+                            .unwrap_or(1.0);
+                        v.stage = VehicleStage::Stage23 {
+                            lane_idx: to_23_idx,
+                        };
+                        v.s = (ls + overshoot).clamp(0.0, (b_len - 0.5 * v.length_m).max(0.0));
+                    }
+                }
+                VehicleStage::Bridge12ToBypass { to_bypass_idx, .. } => {
+                    if v.s >= lane_len {
+                        v.stage = VehicleStage::Bypass {
+                            lane_idx: to_bypass_idx,
+                        };
+                        v.s = (v.s - lane_len).max(0.0);
+                    }
+                }
+                VehicleStage::Bridge23To67 {
+                    from_23_idx,
+                    to_67_idx,
+                } => {
+                    if v.s >= lane_len {
+                        let overshoot = (v.s - lane_len).max(0.0);
+                        let merge_s = self
+                            .bridges_23_67
+                            .get(from_23_idx * n67 + to_67_idx)
+                            .map(|mb| mb.merge_s)
+                            .unwrap_or(0.0);
+                        let lane_67_len = self
+                            .stage_67
+                            .get(to_67_idx)
+                            .map(|l| l.poly.total_len)
+                            .unwrap_or(1.0);
+                        let entry_base = if merge_s > 0.5 { merge_s } else { 0.0 };
+                        v.stage = VehicleStage::Stage67 {
+                            lane_idx: to_67_idx,
+                        };
+                        v.s = (entry_base + overshoot)
+                            .clamp(0.0, (lane_67_len - 0.5 * v.length_m).max(0.0));
                     }
                 }
                 VehicleStage::Crossing34 { to_45_idx, .. } => {
@@ -2659,16 +4585,69 @@ impl TrafficStagingSimEngine {
                             .clamp(0.0, (lane_67_len - 0.5 * v.length_m).max(0.0));
                     }
                 }
+                VehicleStage::Bypass { .. } => {
+                    let front_bumper = v.s + 0.5 * v.length_m;
+                    if self.green_free_flow {
+                        if front_bumper >= lane_len {
+                            v.is_despawning = true;
+                            v.despawning_progress = 0.0;
+                            exited_green_now += 1;
+                        }
+                    } else if let ExitGatePhase::Draining {
+                        exited_in_batch,
+                        dwell_timer_sec,
+                    } = &mut self.green_exit_gate
+                    {
+                        if *exited_in_batch + exited_green_now < self.cfg.green_exit_batch_count {
+                            if self.cfg.green_exit_vehicle_dwell_sec > 0.05 {
+                                let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
+                                if v.s >= max_s {
+                                    v.s = max_s;
+                                    v.speed = 0.0;
+                                    *dwell_timer_sec += dt;
+                                    if *dwell_timer_sec >= self.cfg.green_exit_vehicle_dwell_sec {
+                                        *dwell_timer_sec = 0.0;
+                                        v.is_despawning = true;
+                                        v.despawning_progress = 0.0;
+                                        exited_green_now += 1;
+                                    }
+                                }
+                            } else if front_bumper >= lane_len {
+                                v.is_despawning = true;
+                                v.despawning_progress = 0.0;
+                                exited_green_now += 1;
+                            }
+                        } else {
+                            let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
+                            if v.s > max_s {
+                                v.s = max_s;
+                                v.speed = 0.0;
+                            }
+                        }
+                    } else {
+                        let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
+                        if v.s > max_s {
+                            v.s = max_s;
+                            v.speed = 0.0;
+                        }
+                    }
+                }
                 VehicleStage::Stage67 { .. } => {
                     let front_bumper = v.s + 0.5 * v.length_m;
-                    if let ExitGatePhase::Draining {
+                    if self.pink_free_flow {
+                        if front_bumper >= lane_len {
+                            v.is_despawning = true;
+                            v.despawning_progress = 0.0;
+                            exited_pink_now += 1;
+                        }
+                    } else if let ExitGatePhase::Draining {
                         exited_in_batch,
                         dwell_timer_sec,
                     } = &mut self.exit_gate
                     {
-                        if *exited_in_batch + exited_now < self.cfg.exit_batch_count {
+                        if *exited_in_batch + exited_pink_now < self.cfg.exit_batch_count {
                             if self.cfg.exit_vehicle_dwell_sec > 0.05 {
-                                // Optional per-vehicle dwell stop at Point 7
+                                // Optional per-vehicle dwell stop at Point 7 / Pink end
                                 let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
                                 if v.s >= max_s {
                                     v.s = max_s;
@@ -2678,14 +4657,14 @@ impl TrafficStagingSimEngine {
                                         *dwell_timer_sec = 0.0;
                                         v.is_despawning = true;
                                         v.despawning_progress = 0.0;
-                                        exited_now += 1;
+                                        exited_pink_now += 1;
                                     }
                                 }
                             } else if front_bumper >= lane_len {
-                                // Smooth continuous exit & despawn at Point 7!
+                                // Smooth continuous exit & despawn at Point 7 / Pink end!
                                 v.is_despawning = true;
                                 v.despawning_progress = 0.0;
-                                exited_now += 1;
+                                exited_pink_now += 1;
                             }
                         } else {
                             // Batch quota already hit this tick -> stop cleanly at Point 7
@@ -2715,15 +4694,36 @@ impl TrafficStagingSimEngine {
             }
         }
 
-        if exited_now > 0 {
-            self.total_exited = self.total_exited.saturating_add(exited_now as u64);
-            if let ExitGatePhase::Draining {
-                exited_in_batch, ..
-            } = &mut self.exit_gate
+        if exited_pink_now > 0 {
+            self.total_exited_pink = self.total_exited_pink.saturating_add(exited_pink_now as u64);
+            self.total_exited = self.total_exited.saturating_add(exited_pink_now as u64);
+            if !self.pink_free_flow
+                && let ExitGatePhase::Draining {
+                    exited_in_batch, ..
+                } = &mut self.exit_gate
             {
-                *exited_in_batch = exited_in_batch.saturating_add(exited_now);
+                *exited_in_batch = exited_in_batch.saturating_add(exited_pink_now);
                 if *exited_in_batch >= self.cfg.exit_batch_count {
                     self.exit_gate = ExitGatePhase::Holding {
+                        front_arrived: false,
+                        timer_sec: 0.0,
+                    };
+                }
+            }
+        }
+        if exited_green_now > 0 {
+            self.total_exited_green = self
+                .total_exited_green
+                .saturating_add(exited_green_now as u64);
+            self.total_exited = self.total_exited.saturating_add(exited_green_now as u64);
+            if !self.green_free_flow
+                && let ExitGatePhase::Draining {
+                    exited_in_batch, ..
+                } = &mut self.green_exit_gate
+            {
+                *exited_in_batch = exited_in_batch.saturating_add(exited_green_now);
+                if *exited_in_batch >= self.cfg.green_exit_batch_count {
+                    self.green_exit_gate = ExitGatePhase::Holding {
                         front_arrived: false,
                         timer_sec: 0.0,
                     };
@@ -2746,6 +4746,12 @@ impl TrafficStagingSimEngine {
             let mut s = Vec::new();
             for i in 0..self.stage_12.len() {
                 s.push(VehicleStage::Stage12 { lane_idx: i });
+            }
+            for i in 0..self.blue_feeders.len() {
+                s.push(VehicleStage::BlueFeeder { lane_idx: i });
+            }
+            for i in 0..self.bypass_lanes.len() {
+                s.push(VehicleStage::Bypass { lane_idx: i });
             }
             for i in 0..self.stage_23.len() {
                 s.push(VehicleStage::Stage23 { lane_idx: i });
@@ -2796,6 +4802,7 @@ impl TrafficStagingSimEngine {
 
     pub fn live_status(&self) -> TrafficStagingLiveStatus {
         let mut count_12 = 0;
+        let mut count_bypass = 0;
         let mut count_23 = 0;
         let mut count_34_crossing = 0;
         let mut count_45 = 0;
@@ -2804,8 +4811,16 @@ impl TrafficStagingSimEngine {
 
         for v in &self.vehicles {
             match v.stage {
-                VehicleStage::Stage12 { .. } | VehicleStage::Bridge12To23 { .. } => count_12 += 1,
-                VehicleStage::Stage23 { .. } => count_23 += 1,
+                VehicleStage::Stage12 { .. }
+                | VehicleStage::Bridge12To23 { .. }
+                | VehicleStage::Bridge12ToFeeder { .. } => count_12 += 1,
+                VehicleStage::Bypass { .. } | VehicleStage::Bridge12ToBypass { .. } => {
+                    count_bypass += 1
+                }
+                VehicleStage::BlueFeeder { .. }
+                | VehicleStage::BridgeFeederTo23 { .. }
+                | VehicleStage::Stage23 { .. }
+                | VehicleStage::Bridge23To67 { .. } => count_23 += 1,
                 VehicleStage::Crossing34 { .. } => count_34_crossing += 1,
                 VehicleStage::Stage45 { .. } | VehicleStage::Bridge45To56 { .. } => count_45 += 1,
                 VehicleStage::Stage56 { .. } | VehicleStage::Bridge56To67 { .. } => count_56 += 1,
@@ -2828,6 +4843,12 @@ impl TrafficStagingSimEngine {
                     exited_in_batch, ..
                 } => (true, false, 0.0, exited_in_batch),
             };
+        let (green_is_draining, green_pause_remaining_sec) = match self.green_exit_gate {
+            ExitGatePhase::Holding { timer_sec, .. } => {
+                (false, (self.cfg.green_exit_pause_sec - timer_sec).max(0.0))
+            }
+            ExitGatePhase::Draining { .. } => (true, 0.0),
+        };
 
         let rr_23_lane_name = self
             .stage_23
@@ -2841,14 +4862,23 @@ impl TrafficStagingSimEngine {
             .unwrap_or_else(|| "-".to_string());
 
         TrafficStagingLiveStatus {
+            is_filter_bypass: self.cfg.is_filter_bypass(),
+            has_bypass: !self.bypass_lanes.is_empty(),
             exit_is_draining,
             exit_waiting_first_vehicle,
             exit_pause_remaining_sec,
             exit_batch_done,
             exit_batch_target: self.cfg.exit_batch_count,
+            green_is_draining,
+            green_pause_remaining_sec,
+            green_free_flow: self.green_free_flow,
+            pink_free_flow: self.pink_free_flow,
             total_exited: self.total_exited,
+            total_exited_green: self.total_exited_green,
+            total_exited_pink: self.total_exited_pink,
             total_vehicles: self.vehicles.len(),
             count_12,
+            count_bypass,
             count_23,
             count_34_crossing,
             count_45,
@@ -2891,8 +4921,34 @@ impl TrafficStagingSimEngine {
                 | VehicleStage::Bridge12To23 {
                     from_12_idx: lane_idx,
                     ..
+                }
+                | VehicleStage::Bridge12ToFeeder {
+                    from_12_idx: lane_idx,
+                    ..
+                }
+                | VehicleStage::Bridge12ToBypass {
+                    from_12_idx: lane_idx,
+                    ..
                 } => self.stage_12.get(lane_idx).map(|l| l.source_idx).unwrap_or(0),
+                VehicleStage::BlueFeeder { lane_idx }
+                | VehicleStage::BridgeFeederTo23 {
+                    from_feeder_idx: lane_idx,
+                    ..
+                } => self
+                    .blue_feeders
+                    .get(lane_idx)
+                    .map(|l| l.source_idx)
+                    .unwrap_or(0),
+                VehicleStage::Bypass { lane_idx } => self
+                    .bypass_lanes
+                    .get(lane_idx)
+                    .map(|l| l.source_idx)
+                    .unwrap_or(0),
                 VehicleStage::Stage23 { lane_idx }
+                | VehicleStage::Bridge23To67 {
+                    from_23_idx: lane_idx,
+                    ..
+                }
                 | VehicleStage::Crossing34 {
                     from_23_idx: lane_idx,
                     ..

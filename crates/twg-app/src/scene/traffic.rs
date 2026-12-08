@@ -27,6 +27,7 @@ use twg_shared::{
     },
     traffic_port::{
         TrafficPortRuntime, is_traffic_port_anim, parse_traffic_port_config,
+        resolve_idle_port_vessel_pose,
     },
 };
 use uuid::Uuid;
@@ -1121,15 +1122,36 @@ pub fn traffic_visual_system(
     };
     let idle_vessel_preview: Option<(Uuid, TrafficVehiclePose)> =
         if !playback.play_test_mode && !is_editor_preview {
-            state.boarding_vessel_preview.and_then(|(aid, v_idx)| {
-                let anim = state
-                    .anims
-                    .iter()
-                    .find(|a| a.id == aid && is_traffic_boarding_anim(a))?;
-                let cfg = parse_traffic_boarding_config(anim);
-                let pose = resolve_idle_boarding_vessel_pose(&cfg, state.geo_anchor, v_idx)?;
-                Some((aid, pose))
-            })
+            state
+                .boarding_vessel_preview
+                .and_then(|(aid, v_idx)| {
+                    let anim = state
+                        .anims
+                        .iter()
+                        .find(|a| a.id == aid && is_traffic_boarding_anim(a))?;
+                    let cfg = parse_traffic_boarding_config(anim);
+                    let pose = resolve_idle_boarding_vessel_pose(&cfg, state.geo_anchor, v_idx)?;
+                    Some((aid, pose))
+                })
+                .or_else(|| {
+                    state
+                        .port_vessel_preview
+                        .and_then(|(aid, b_idx, v_idx, is_default)| {
+                            let anim = state
+                                .anims
+                                .iter()
+                                .find(|a| a.id == aid && is_traffic_port_anim(a))?;
+                            let cfg = parse_traffic_port_config(anim);
+                            let pose = resolve_idle_port_vessel_pose(
+                                &cfg,
+                                state.geo_anchor,
+                                b_idx,
+                                v_idx,
+                                is_default,
+                            )?;
+                            Some((aid, pose))
+                        })
+                })
         } else {
             None
         };

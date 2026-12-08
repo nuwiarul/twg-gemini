@@ -183,12 +183,32 @@ pub fn editable_anim_geom(anim: &Anim, traffic_lane_idx: Option<usize>) -> Vec<[
                 .get(i)
                 .map(|l| l.geom.clone())
                 .unwrap_or_default(),
+            StagingLaneRef::Bypass(i) => cfg
+                .bypass_lanes
+                .get(i)
+                .map(|l| l.geom.clone())
+                .unwrap_or_default(),
+            StagingLaneRef::BlueFeeder(i) => cfg
+                .blue_feeder_lanes
+                .get(i)
+                .map(|l| l.geom.clone())
+                .unwrap_or_default(),
         }
     } else if is_traffic_gate_anim(anim) {
         let cfg = parse_traffic_gate_config(anim);
         match GateLaneRef::decode(traffic_lane_idx.unwrap_or(0)) {
             GateLaneRef::Approach(i) => cfg
                 .approach_lanes
+                .get(i)
+                .map(|l| l.geom.clone())
+                .unwrap_or_default(),
+            GateLaneRef::Buffer(i) => cfg
+                .buffer_lanes
+                .get(i)
+                .map(|l| l.geom.clone())
+                .unwrap_or_default(),
+            GateLaneRef::Connector(i) => cfg
+                .connector_lanes
                 .get(i)
                 .map(|l| l.geom.clone())
                 .unwrap_or_default(),
@@ -238,6 +258,7 @@ pub fn editable_anim_geom(anim: &Anim, traffic_lane_idx: Option<usize>) -> Vec<[
             PortLaneRef::Stage56(i) => cfg.stage_456_lanes.get(i).map(|c| c.stage_56_geom.clone()).unwrap_or_default(),
             PortLaneRef::Stage67(i) => cfg.stage_67_lanes.get(i).map(|l| l.geom.clone()).unwrap_or_default(),
             PortLaneRef::GateBooth(i) => cfg.booth_lanes.get(i).map(|b| b.geom.clone()).unwrap_or_default(),
+            PortLaneRef::UnloadConnector(i) => cfg.unload_connector_lanes.get(i).map(|l| l.geom.clone()).unwrap_or_default(),
             PortLaneRef::UnloadExit(i) => cfg.unload_exit_lanes.get(i).map(|l| l.geom.clone()).unwrap_or_default(),
             PortLaneRef::BerthConnector(b) => cfg.berths.get(b).map(|x| x.connector_geom.clone()).unwrap_or_default(),
             PortLaneRef::BerthWaiting(b, l) => cfg.berths.get(b).and_then(|x| x.waiting_lanes.get(l)).map(|x| x.geom.clone()).unwrap_or_default(),
@@ -324,6 +345,18 @@ pub fn write_editable_anim_geom(
                     updated = true;
                 }
             }
+            StagingLaneRef::Bypass(i) => {
+                if let Some(l) = cfg.bypass_lanes.get_mut(i) {
+                    l.geom = geom;
+                    updated = true;
+                }
+            }
+            StagingLaneRef::BlueFeeder(i) => {
+                if let Some(l) = cfg.blue_feeder_lanes.get_mut(i) {
+                    l.geom = geom;
+                    updated = true;
+                }
+            }
         }
         if updated {
             write_traffic_staging_config(anim, &cfg);
@@ -334,6 +367,18 @@ pub fn write_editable_anim_geom(
         match GateLaneRef::decode(traffic_lane_idx.unwrap_or(0)) {
             GateLaneRef::Approach(i) => {
                 if let Some(l) = cfg.approach_lanes.get_mut(i) {
+                    l.geom = geom;
+                    updated = true;
+                }
+            }
+            GateLaneRef::Buffer(i) => {
+                if let Some(l) = cfg.buffer_lanes.get_mut(i) {
+                    l.geom = geom;
+                    updated = true;
+                }
+            }
+            GateLaneRef::Connector(i) => {
+                if let Some(l) = cfg.connector_lanes.get_mut(i) {
                     l.geom = geom;
                     updated = true;
                 }
@@ -404,6 +449,7 @@ pub fn write_editable_anim_geom(
             PortLaneRef::Stage56(i) => if let Some(c) = cfg.stage_456_lanes.get_mut(i) { c.stage_56_geom = geom; updated = true; },
             PortLaneRef::Stage67(i) => if let Some(l) = cfg.stage_67_lanes.get_mut(i) { l.geom = geom; updated = true; },
             PortLaneRef::GateBooth(i) => if let Some(b) = cfg.booth_lanes.get_mut(i) { b.geom = geom; updated = true; },
+            PortLaneRef::UnloadConnector(i) => if let Some(l) = cfg.unload_connector_lanes.get_mut(i) { l.geom = geom; updated = true; },
             PortLaneRef::UnloadExit(i) => if let Some(l) = cfg.unload_exit_lanes.get_mut(i) { l.geom = geom; updated = true; },
             PortLaneRef::BerthConnector(b) => if let Some(x) = cfg.berths.get_mut(b) { x.connector_geom = geom; updated = true; },
             PortLaneRef::BerthWaiting(b, l) => if let Some(x) = cfg.berths.get_mut(b).and_then(|x| x.waiting_lanes.get_mut(l)) { x.geom = geom; updated = true; },
@@ -551,6 +597,14 @@ pub fn hit_test_traffic_lane_index(
         for (i, l) in cfg.stage_67_lanes.iter().enumerate() {
             check_geom(StagingLaneRef::Stage67(i).encode(), &l.geom);
         }
+        for (i, l) in cfg.bypass_lanes.iter().enumerate() {
+            check_geom(StagingLaneRef::Bypass(i).encode(), &l.geom);
+        }
+        if cfg.uses_shared_blue_feeder() {
+            for (i, l) in cfg.blue_feeder_lanes.iter().enumerate() {
+                check_geom(StagingLaneRef::BlueFeeder(i).encode(), &l.geom);
+            }
+        }
         return best.map(|(idx, _)| idx);
     }
     if is_traffic_gate_anim(anim) {
@@ -578,6 +632,12 @@ pub fn hit_test_traffic_lane_index(
         };
         for (i, l) in cfg.approach_lanes.iter().enumerate() {
             check_geom(GateLaneRef::Approach(i).encode(), &l.geom);
+        }
+        for (i, l) in cfg.buffer_lanes.iter().enumerate() {
+            check_geom(GateLaneRef::Buffer(i).encode(), &l.geom);
+        }
+        for (i, l) in cfg.connector_lanes.iter().enumerate() {
+            check_geom(GateLaneRef::Connector(i).encode(), &l.geom);
         }
         for (i, b) in cfg.booth_lanes.iter().enumerate() {
             check_geom(GateLaneRef::Booth(i).encode(), &b.geom);
@@ -684,6 +744,9 @@ pub fn hit_test_traffic_lane_index(
             }
             check_geom(PortLaneRef::BerthVesselArrival(b_idx).encode(), &berth.vessel_arrival_geom);
             check_geom(PortLaneRef::BerthVesselDeparture(b_idx).encode(), &berth.vessel_departure_geom);
+        }
+        for (i, l) in cfg.unload_connector_lanes.iter().enumerate() {
+            check_geom(PortLaneRef::UnloadConnector(i).encode(), &l.geom);
         }
         for (i, l) in cfg.unload_exit_lanes.iter().enumerate() {
             check_geom(PortLaneRef::UnloadExit(i).encode(), &l.geom);

@@ -544,3 +544,352 @@ fn long_unload_lane_starts_boarding_once_last_vehicle_clears_entry_length() {
         "Unloaded vehicles must still continue all the way to the end of the 220m unload lane"
     );
 }
+
+#[test]
+fn vessel_special_waiting_lane_filters_motorbikes_and_boards_them_last() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let mut cfg = sample_vessel_config(anchor);
+    // 3 waiting lanes strictly after Spawn (-110..-58): lane 0 (z=-6, regular), lane 1 (z=0, SPECIAL motor!), lane 2 (z=6, regular)
+    let mut w0 = BoardingLane::new(
+        "Antrean Biasa 1",
+        vec![pt(anchor, -42.0, -6.0), pt(anchor, -8.0, -6.0)],
+    );
+    w0.is_special = false;
+    let mut w1 = BoardingLane::new(
+        "Antrean Khusus Motor",
+        vec![pt(anchor, -42.0, 0.0), pt(anchor, -8.0, 0.0)],
+    );
+    w1.is_special = true;
+    let mut w2 = BoardingLane::new(
+        "Antrean Biasa 2",
+        vec![pt(anchor, -42.0, 6.0), pt(anchor, -8.0, 6.0)],
+    );
+    w2.is_special = false;
+    cfg.waiting_lanes = vec![w0, w1, w2];
+    cfg.special_model_paths = vec!["models/kendaraans/motor.glb".into()];
+    cfg.vehicle_pool = vec![
+        TrafficVehicleEntry {
+            model_path: "models/kendaraans/avanza.glb".into(),
+            name: "Avanza".into(),
+            scale: 1.0,
+            length_m: 4.5,
+            weight: 3.0,
+            rot_y_offset_deg: 0.0,
+        },
+        TrafficVehicleEntry {
+            model_path: "models/kendaraans/motor.glb".into(),
+            name: "Motor".into(),
+            scale: 1.0,
+            length_m: 2.0,
+            weight: 2.0,
+            rot_y_offset_deg: 0.0,
+        },
+    ];
+    // Exact user example: Ship capacity = 30, special_capacity = 7 -> 23 regular FIRST, 7 motor LAST!
+    cfg.vessel_pool[0].capacity = 30;
+    cfg.vessel_pool[0].special_capacity = 7;
+    cfg.vessel_pool[0].activity_mode = VesselActivityMode::LoadOnly;
+    cfg.boarding_speed_mps = 10.0;
+    cfg.approach_speed_mps = 11.0;
+    cfg.spawn_interval_sec = 0.45;
+    cfg.prefill_waiting_queue = true;
+
+    let mut op = TrafficBoardingSimEngine::new(&cfg, anchor);
+    let mut big = TrafficBoardingSimEngine::new(&cfg, anchor);
+
+    let mut saw_regular_phase = false;
+    let mut saw_special_tail_phase = false;
+    let mut saw_ship1_full_split = false;
+
+    for step in 1..=900 {
+        let t = step as f64 * 0.1;
+        op.advance_to(t, &[]);
+        let st = op.live_status();
+
+        // Check strict waiting-lane model filtering along the straight Blue waiting zone (x in -40..-10)
+        for p in op.active_poses() {
+            if p.vehicle_id >= twg_shared::traffic_boarding::BOARDING_VESSEL_ID_BASE {
+                continue;
+            }
+            if p.x > -40.0 && p.x < -10.0 {
+                if p.z.abs() < 1.8 {
+                    assert!(
+                        p.model_path.contains("motor"),
+                        "At t={t:.1}s, non-special '{}' entered special Motor lane (z=0)!",
+                        p.model_path
+                    );
+                } else if (p.z + 6.0).abs() < 1.8 || (p.z - 6.0).abs() < 1.8 {
+                    assert!(
+                        p.model_path.contains("avanza"),
+                        "At t={t:.1}s, special '{}' entered regular lane!",
+                        p.model_path
+                    );
+                }
+            }
+        }
+
+        if st.vessels_departed == 0 {
+            assert!(st.has_special_quota);
+            assert_eq!(st.current_regular_quota, 23);
+            assert_eq!(st.current_special_quota, 7);
+
+            // While STILL in active regular boarding phase (before all 23 regular are reserved),
+            // ZERO motorbikes may board!
+            if st.boarding_open && !st.boarding_special_phase && st.current_regular_boarded > 0 {
+                saw_regular_phase = true;
+                assert_eq!(
+                    st.current_special_boarded, 0,
+                    "At t={t:.1}s, motorbikes MUST NOT board before all 23 regular vehicles are queued/boarded!"
+                );
+            }
+            if st.boarding_special_phase {
+                saw_special_tail_phase = true;
+            }
+            if st.current_regular_boarded == 23 && st.current_special_boarded == 7 {
+                saw_ship1_full_split = true;
+            }
+        }
+        if st.vessels_departed >= 1 {
+            break;
+        }
+    }
+
+    assert!(saw_regular_phase, "Expected regular boarding phase (23 units) first");
+    assert!(
+        saw_special_tail_phase,
+        "Expected special tail-end phase (7 motorbikes) after regular quota filled | final status: {:?}",
+        op.live_status()
+    );
+    assert!(
+        saw_ship1_full_split,
+        "Expected Ship 1 to board exact split 23 regular + 7 special = 30 total!"
+    );
+
+    // Deterministic Operator vs Layar Besar bit-identity
+    let sync_t = 35.0;
+    op.advance_to(sync_t, &[]);
+    big.advance_to(sync_t, &[]);
+    let p1 = op.active_poses();
+    let p2 = big.active_poses();
+    assert_eq!(p1.len(), p2.len());
+    for (a, b) in p1.iter().zip(p2.iter()) {
+        assert_eq!(a.vehicle_id, b.vehicle_id);
+        assert_eq!(a.x.to_bits(), b.x.to_bits());
+        assert_eq!(a.z.to_bits(), b.z.to_bits());
+    }
+}
+
+#[test]
+fn building_special_waiting_lane_loads_regular_first_then_special_quota_last() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let mut cfg = sample_vessel_config(anchor);
+    cfg.target_mode = BoardingTargetMode::Building;
+    cfg.building_capacity = 10;
+    cfg.building_special_quota = 3; // 7 regular FIRST, 3 motor LAST
+    cfg.building_initial_occupancy = 0;
+    cfg.building_full_pause_min_sec = 2.0;
+    cfg.building_full_pause_max_sec = 2.0;
+    cfg.building_release_min = 4;
+    cfg.building_release_max = 4;
+
+    let mut w0 = BoardingLane::new(
+        "Biasa 1",
+        vec![pt(anchor, -60.0, -4.0), pt(anchor, -8.0, -4.0)],
+    );
+    w0.is_special = false;
+    let mut w1 = BoardingLane::new(
+        "Khusus Motor",
+        vec![pt(anchor, -60.0, 4.0), pt(anchor, -8.0, 4.0)],
+    );
+    w1.is_special = true;
+    cfg.waiting_lanes = vec![w0, w1];
+    cfg.special_model_paths = vec!["models/kendaraans/motor.glb".into()];
+    cfg.vehicle_pool = vec![
+        TrafficVehicleEntry {
+            model_path: "models/kendaraans/avanza.glb".into(),
+            name: "Avanza".into(),
+            scale: 1.0,
+            length_m: 4.5,
+            weight: 2.0,
+            rot_y_offset_deg: 0.0,
+        },
+        TrafficVehicleEntry {
+            model_path: "models/kendaraans/motor.glb".into(),
+            name: "Motor".into(),
+            scale: 1.0,
+            length_m: 2.0,
+            weight: 2.0,
+            rot_y_offset_deg: 0.0,
+        },
+    ];
+    cfg.boarding_speed_mps = 10.0;
+    cfg.approach_speed_mps = 11.0;
+
+    let mut eng = TrafficBoardingSimEngine::new(&cfg, anchor);
+    let mut reached_full = false;
+    for step in 1..=500 {
+        let t = step as f64 * 0.1;
+        eng.advance_to(t, &[]);
+        let st = eng.live_status();
+        if !st.boarding_special_phase && st.current_regular_boarded < 7 && st.current_occupancy < 10 {
+            assert_eq!(
+                st.current_special_boarded, 0,
+                "Building special vehicles must wait until all 7 regular slots are filled!"
+            );
+        }
+        if st.current_regular_boarded == 7 && st.current_special_boarded == 3 {
+            reached_full = true;
+            break;
+        }
+    }
+    assert!(
+        reached_full,
+        "Expected Building mode to fill exact 7 regular + 3 special = 10 total"
+    );
+}
+
+#[test]
+fn ninety_degree_orange_turn_with_long_buses_never_deadlocks_and_unloads_regular_before_special() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    // Exact geometry from the user's screenshot:
+    // Pink Spawn runs straight North (`(10, 40) -> (10, 2)`), then sharp 90° LEFT turn into
+    // 3 Blue regular lanes + 1 bottom Yellow Special Motor lane!
+    let mut w0 = BoardingLane::new(
+        "Antrean 1",
+        vec![pt(anchor, -4.0, -18.0), pt(anchor, -58.0, -18.0)],
+    );
+    w0.is_special = false;
+    let mut w1 = BoardingLane::new(
+        "Antrean 2",
+        vec![pt(anchor, -4.0, -12.0), pt(anchor, -58.0, -12.0)],
+    );
+    w1.is_special = false;
+    let mut w2 = BoardingLane::new(
+        "Antrean 3",
+        vec![pt(anchor, -4.0, -6.0), pt(anchor, -58.0, -6.0)],
+    );
+    w2.is_special = false;
+    let mut w3 = BoardingLane::new(
+        "Antrean Motor",
+        vec![pt(anchor, -4.0, 0.0), pt(anchor, -58.0, 0.0)],
+    );
+    w3.is_special = true;
+
+    let mut ship_a = BoardingVesselEntry::new("models/kapals/ferry_a.glb", "KMP Kapal A", 30);
+    ship_a.special_capacity = 6; // 24 regular FIRST -> 6 motor LAST
+    ship_a.activity_mode = VesselActivityMode::UnloadThenLoad;
+    ship_a.unload_count = 10; // auto special_unload = 6 -> 4 regular FIRST -> 6 motor LAST!
+    ship_a.special_unload_count = None;
+
+    let cfg = TrafficBoardingConfig {
+        target_mode: BoardingTargetMode::Vessel,
+        spawn_lanes: vec![BoardingLane::new(
+            "Spawn 1",
+            vec![pt(anchor, 10.0, 45.0), pt(anchor, 10.0, 2.0)],
+        )],
+        waiting_lanes: vec![w0, w1, w2, w3],
+        entry_lanes: vec![BoardingLane::new(
+            "Masuk 1",
+            vec![pt(anchor, -70.0, -9.0), pt(anchor, -92.0, -9.0)],
+        )],
+        unload_lanes: vec![BoardingLane::new(
+            "Bongkar 1",
+            vec![pt(anchor, -92.0, 12.0), pt(anchor, 20.0, 12.0)],
+        )],
+        vessel_arrival_geom: vec![pt(anchor, -100.0, -80.0), pt(anchor, -100.0, -9.0)],
+        vessel_departure_geom: vec![pt(anchor, -100.0, -9.0), pt(anchor, -100.0, 80.0)],
+        vehicle_pool: vec![
+            TrafficVehicleEntry {
+                model_path: "models/kendaraans/bus.glb".into(),
+                name: "Bus Hijau".into(),
+                scale: 1.0,
+                length_m: 10.0,
+                weight: 2.0,
+                rot_y_offset_deg: 0.0,
+            },
+            TrafficVehicleEntry {
+                model_path: "models/kendaraans/avanza.glb".into(),
+                name: "Avanza".into(),
+                scale: 1.0,
+                length_m: 4.5,
+                weight: 2.0,
+                rot_y_offset_deg: 0.0,
+            },
+            TrafficVehicleEntry {
+                model_path: "models/kendaraans/motor.glb".into(),
+                name: "Motor".into(),
+                scale: 1.0,
+                length_m: 2.0,
+                weight: 2.0,
+                rot_y_offset_deg: 0.0,
+            },
+        ],
+        special_model_paths: vec!["models/kendaraans/motor.glb".into()],
+        vessel_pool: vec![ship_a],
+        vessel_order: VesselOrderMode::RoundRobin,
+        vessel_speed_mps: 10.0,
+        vessel_ramp_delay_sec: 1.0,
+        vessel_next_arrival_delay_sec: 0.5,
+        unload_interval_sec: 0.6,
+        vessel_start_docked: true,
+        round_robin_batch: 2,
+        spawn_interval_sec: 0.45,
+        approach_speed_mps: 11.0,
+        boarding_speed_mps: 10.0,
+        prefill_waiting_queue: true,
+        ..Default::default()
+    };
+
+    let mut eng = TrafficBoardingSimEngine::new(&cfg, anchor);
+    let mut unload_order: Vec<(u64, bool)> = Vec::new();
+    let mut saw_ship1_board_24_and_6 = false;
+    let mut ship1_departed = false;
+
+    for step in 1..=1400 {
+        let t = step as f64 * 0.1;
+        eng.advance_to(t, &[]);
+        let st = eng.live_status();
+
+        // Track exact order vehicles appear on the Purple Unload lane (z ~ 12.0)!
+        for p in eng.active_poses() {
+            if p.vehicle_id >= BOARDING_VESSEL_ID_BASE {
+                continue;
+            }
+            if (p.z - 12.0).abs() < 2.0 && !unload_order.iter().any(|(id, _)| *id == p.vehicle_id) {
+                unload_order.push((p.vehicle_id, p.model_path.contains("motor")));
+            }
+        }
+
+        if st.vessels_departed == 0
+            && st.current_regular_boarded == 24
+            && st.current_special_boarded == 6
+        {
+            saw_ship1_board_24_and_6 = true;
+        }
+        if st.vessels_departed >= 1 {
+            ship1_departed = true;
+            break;
+        }
+    }
+
+    // 1. Verify Unload order: first 4 MUST be regular (false), last 6 MUST be special motor (true)!
+    assert!(
+        unload_order.len() >= 10,
+        "Expected all 10 unloaded vehicles to spawn on Purple lane, got {}",
+        unload_order.len()
+    );
+    let first_10: Vec<bool> = unload_order.iter().take(10).map(|(_, sp)| *sp).collect();
+    assert_eq!(
+        first_10,
+        vec![false, false, false, false, true, true, true, true, true, true],
+        "Unload MUST release 4 regular vehicles first, then 6 special motorbikes at the end!"
+    );
+
+    // 2. Verify NO 90-degree Orange deadlock: Ship 1 MUST board all 24 regular + 6 motor = 30 and depart!
+    assert!(
+        saw_ship1_board_24_and_6,
+        "Expected Ship 1 to finish full 24 regular + 6 special = 30 without stalling on 90-degree Orange curves! Final status: {:?}",
+        eng.live_status()
+    );
+    assert!(ship1_departed, "Expected Ship 1 to depart after 30/30 loaded");
+}

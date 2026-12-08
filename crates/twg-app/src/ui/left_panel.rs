@@ -28,8 +28,8 @@ use twg_shared::{
         is_traffic_gridlock_anim, is_traffic_manual_anim, is_traffic_queue_anim,
         parse_traffic_queue_config,
     },
-    traffic_staging::{is_traffic_staging_anim, parse_traffic_staging_config},
-    traffic_gate::{is_traffic_gate_anim, parse_traffic_gate_config},
+    traffic_staging::{StagingLayoutMode, is_traffic_staging_anim, parse_traffic_staging_config},
+    traffic_gate::{GatePresetKind, is_traffic_gate_anim, parse_traffic_gate_config},
     traffic_boarding::{
         BoardingTargetMode, is_traffic_boarding_anim, parse_traffic_boarding_config,
     },
@@ -5808,6 +5808,7 @@ fn draw_route_create_card(ui: &mut egui::Ui, state: &mut AppState, editable: boo
                         + 1;
                     state.tool_mode = ToolMode::DrawTrafficStagingLane;
                     state.drawing_staging_target = None;
+                    state.new_traffic_staging_mode = StagingLayoutMode::Cascading;
                     state.draft_points_lnglat.clear();
                     state.route_target_marker_id = None;
                     state.picking_marker_for_anim_id = None;
@@ -5818,8 +5819,45 @@ fn draw_route_create_card(ui: &mut egui::Ui, state: &mut AppState, editable: boo
                     );
                 }
                 ui.add_space(4.0);
+                let filter_staging_btn = egui::Button::new(
+                    egui::RichText::new("+ Antrean Filter Buffer (Skenario Kuning)")
+                        .size(11.0)
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                )
+                .fill(egui::Color32::from_rgb(16, 185, 129))
+                .min_size(egui::vec2(ui.available_width(), 25.0));
+                if ui
+                    .add_enabled(editable, filter_staging_btn)
+                    .on_hover_text(
+                        "Simulasi kemacetan berfilter: Oranye (Spawn) -> Hijau (Bypass khusus kendaraan terfilter + tahan ujung) & Biru (Buffer Zone paralel) -> Pink (kolektor akhir + tahan ujung)",
+                    )
+                    .clicked()
+                {
+                    let s_idx = state
+                        .anims
+                        .iter()
+                        .filter(|a| {
+                            is_traffic_staging_anim(a)
+                                && parse_traffic_staging_config(a).is_filter_bypass()
+                        })
+                        .count()
+                        + 1;
+                    state.tool_mode = ToolMode::DrawTrafficStagingLane;
+                    state.drawing_staging_target = None;
+                    state.new_traffic_staging_mode = StagingLayoutMode::FilterBypass;
+                    state.draft_points_lnglat.clear();
+                    state.route_target_marker_id = None;
+                    state.picking_marker_for_anim_id = None;
+                    state.new_traffic_staging_name = format!("Antrean Filter {s_idx}");
+                    state.status_banner = Some(
+                        "Antrean Filter Buffer: Gambar Garis Oranye (Jalur Spawn, min 2 titik), tekan Enter / Finish. Lalu tambah Garis Hijau, Biru, dan Pink di Inspector."
+                            .into(),
+                    );
+                }
+                ui.add_space(4.0);
                 let gate_btn = egui::Button::new(
-                    egui::RichText::new("+ Gate Tiket (Tol / Pelabuhan)")
+                    egui::RichText::new("+ Gate Tiket Tol")
                         .size(11.0)
                         .strong()
                         .color(egui::Color32::WHITE),
@@ -5829,7 +5867,7 @@ fn draw_route_create_card(ui: &mut egui::Ui, state: &mut AppState, editable: boo
                 if ui
                     .add_enabled(editable, gate_btn)
                     .on_hover_text(
-                        "Simulasi antrean gerbang tol / gate tiket pelabuhan dengan Palang Pintu 3D naik-turun otomatis, duplikat gardu sejajar, dan switch live Lancar <-> Macet",
+                        "Simulasi antrean gerbang tol dengan Palang Pintu 3D naik-turun otomatis, duplikat gardu sejajar, dan switch live Lancar <-> Macet",
                     )
                     .clicked()
                 {
@@ -5841,12 +5879,47 @@ fn draw_route_create_card(ui: &mut egui::Ui, state: &mut AppState, editable: boo
                         + 1;
                     state.tool_mode = ToolMode::DrawTrafficGateLane;
                     state.drawing_gate_target = None;
+                    state.new_traffic_gate_preset = GatePresetKind::TollGate;
                     state.draft_points_lnglat.clear();
                     state.route_target_marker_id = None;
                     state.picking_marker_for_anim_id = None;
-                    state.new_traffic_gate_name = format!("Gate Tiket {g_idx}");
+                    state.new_traffic_gate_name = format!("Gate Tol {g_idx}");
                     state.status_banner = Some(
-                        "Gate Tiket: Gambar Jalur Gardu 1 melewati titik palang (min 2 titik), tekan Enter — nanti bisa '+ Duplikat Gardu Sejajar' 1 klik di Inspector!"
+                        "Gate Tol: Gambar Jalur Gardu 1 melewati titik palang (min 2 titik), tekan Enter — nanti bisa '+ Duplikat Gardu Sejajar' 1 klik di Inspector!"
+                            .into(),
+                    );
+                }
+                ui.add_space(4.0);
+                let port_gate_btn = egui::Button::new(
+                    egui::RichText::new("+ Gate Tiket Pelabuhan")
+                        .size(11.0)
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                )
+                .fill(egui::Color32::from_rgb(190, 24, 93))
+                .min_size(egui::vec2(ui.available_width(), 25.0));
+                if ui
+                    .add_enabled(editable, port_gate_btn)
+                    .on_hover_text(
+                        "Simulasi Gate Tiket Pelabuhan khusus dengan 4 warna jalur: Oranye (Spawn), Biru (Buffer Zone), Pink (Penghubung: live switch Kosong / Penuh), dan Merah (Gate Tiket + Palang 3D)",
+                    )
+                    .clicked()
+                {
+                    let g_idx = state
+                        .anims
+                        .iter()
+                        .filter(|a| is_traffic_gate_anim(a))
+                        .count()
+                        + 1;
+                    state.tool_mode = ToolMode::DrawTrafficGateLane;
+                    state.drawing_gate_target = None;
+                    state.new_traffic_gate_preset = GatePresetKind::PortTicketGate;
+                    state.draft_points_lnglat.clear();
+                    state.route_target_marker_id = None;
+                    state.picking_marker_for_anim_id = None;
+                    state.new_traffic_gate_name = format!("Gate Tiket Pelabuhan {g_idx}");
+                    state.status_banner = Some(
+                        "Gate Tiket Pelabuhan: Gambar Garis Merah (Gate Tiket 1) dulu, tekan Enter — lalu tambah Buffer Zone (Biru), Penghubung (Pink), dan Spawn (Oranye) di Inspector!"
                             .into(),
                     );
                 }
@@ -6061,10 +6134,18 @@ fn draw_ordered_animation_list(
                         ("ALIH ARUS", egui::Color32::from_rgb(2, 132, 199))
                     }
                     AnimCategory::Route if is_traffic_staging_anim(a) => {
-                        ("ANTREAN BERANTAI", egui::Color32::from_rgb(147, 51, 234))
+                        if parse_traffic_staging_config(a).is_filter_bypass() {
+                            ("ANTREAN FILTER", egui::Color32::from_rgb(16, 185, 129))
+                        } else {
+                            ("ANTREAN BERANTAI", egui::Color32::from_rgb(147, 51, 234))
+                        }
                     }
                     AnimCategory::Route if is_traffic_gate_anim(a) => {
-                        ("GATE TIKET", egui::Color32::from_rgb(202, 138, 4))
+                        if parse_traffic_gate_config(a).is_port_ticket_layout() {
+                            ("GATE PELABUHAN", egui::Color32::from_rgb(190, 24, 93))
+                        } else {
+                            ("GATE TOL", egui::Color32::from_rgb(202, 138, 4))
+                        }
                     }
                     AnimCategory::Route if is_traffic_boarding_anim(a) => {
                         match parse_traffic_boarding_config(a).target_mode {

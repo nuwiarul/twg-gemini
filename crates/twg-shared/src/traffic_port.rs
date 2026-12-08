@@ -33,7 +33,7 @@ use uuid::Uuid;
 use crate::geo::GeoAnchor;
 use crate::models::Anim;
 use crate::traffic_anim::{
-    TrafficBehaviorState, TrafficLightColor, TrafficVehicleEntry, TrafficVehiclePose,
+    OvertakeSide, TrafficBehaviorState, TrafficLightColor, TrafficVehicleEntry, TrafficVehiclePose,
 };
 use crate::traffic_boarding::{
     BoardingLane, BoardingVesselEntry, VesselActivityMode, VesselManeuverStage, VesselOrderMode,
@@ -156,6 +156,7 @@ const TAG_STAGE56: usize = 3;
 const TAG_STAGE67: usize = 4;
 const TAG_GATE_BOOTH: usize = 5;
 const TAG_UNLOAD_EXIT: usize = 6;
+const TAG_UNLOAD_CONNECTOR: usize = 7;
 const TAG_BERTH_CONNECTOR: usize = 8;
 const TAG_BERTH_WAITING: usize = 9;
 const TAG_BERTH_ENTRY: usize = 10;
@@ -172,6 +173,7 @@ pub enum PortLaneRef {
     Stage56(usize),
     Stage67(usize),
     GateBooth(usize),
+    UnloadConnector(usize),
     UnloadExit(usize),
     BerthConnector(usize),
     BerthWaiting(usize, usize),
@@ -190,6 +192,7 @@ impl PortLaneRef {
             Self::Stage56(i) => (TAG_STAGE56 << TAG_SHIFT) | (i & LANE_MASK),
             Self::Stage67(i) => (TAG_STAGE67 << TAG_SHIFT) | (i & LANE_MASK),
             Self::GateBooth(i) => (TAG_GATE_BOOTH << TAG_SHIFT) | (i & LANE_MASK),
+            Self::UnloadConnector(i) => (TAG_UNLOAD_CONNECTOR << TAG_SHIFT) | (i & LANE_MASK),
             Self::UnloadExit(i) => (TAG_UNLOAD_EXIT << TAG_SHIFT) | (i & LANE_MASK),
             Self::BerthConnector(b) => (TAG_BERTH_CONNECTOR << TAG_SHIFT) | ((b & BERTH_MASK) << BERTH_SHIFT),
             Self::BerthWaiting(b, l) => (TAG_BERTH_WAITING << TAG_SHIFT) | ((b & BERTH_MASK) << BERTH_SHIFT) | (l & LANE_MASK),
@@ -211,6 +214,7 @@ impl PortLaneRef {
             TAG_STAGE56 => Self::Stage56(lane),
             TAG_STAGE67 => Self::Stage67(lane),
             TAG_GATE_BOOTH => Self::GateBooth(lane),
+            TAG_UNLOAD_CONNECTOR => Self::UnloadConnector(lane),
             TAG_UNLOAD_EXIT => Self::UnloadExit(lane),
             TAG_BERTH_CONNECTOR => Self::BerthConnector(berth),
             TAG_BERTH_WAITING => Self::BerthWaiting(berth, lane),
@@ -274,6 +278,15 @@ fn default_gate_pass_speed_mps() -> f64 {
 }
 fn default_boarding_speed_mps() -> f64 {
     6.5
+}
+fn default_exit_speed_min_mps() -> f64 {
+    7.5
+}
+fn default_exit_speed_max_mps() -> f64 {
+    15.5
+}
+fn default_exit_overtake_offset_m() -> f64 {
+    3.2
 }
 fn default_min_safe_gap_m() -> f64 {
     2.0
@@ -505,9 +518,24 @@ pub struct TrafficPortConfig {
     #[serde(default)]
     pub default_vessel_pool: Vec<BoardingVesselEntry>,
 
-    // --- Zona 4: Jalur Keluar Bongkar Bersama (Opsional) ---
+    // --- Zona 4: Penghubung Bongkar (Kolektor) & Keluar Bongkar Bersama (Opsional) ---
+    /// Optional collector/connector lanes connecting berth `unload_lanes` endpoints to each other
+    /// (T-junctions / branches) and into `unload_exit_lanes` so unloading vehicles queue & merge cleanly.
+    #[serde(default)]
+    pub unload_connector_lanes: Vec<BoardingLane>,
     #[serde(default)]
     pub unload_exit_lanes: Vec<BoardingLane>,
+    /// Enable randomized cruising speeds & smooth lateral overtaking once vehicles enter `unload_exit_lanes`.
+    #[serde(default = "default_true")]
+    pub exit_random_speed_overtake: bool,
+    #[serde(default = "default_exit_speed_min_mps")]
+    pub exit_speed_min_mps: f64,
+    #[serde(default = "default_exit_speed_max_mps")]
+    pub exit_speed_max_mps: f64,
+    #[serde(default = "default_exit_overtake_offset_m")]
+    pub exit_overtake_offset_m: f64,
+    #[serde(default)]
+    pub exit_overtake_side: OvertakeSide,
 
     // --- Vehicle Pool & Global Flow Parameters ---
     #[serde(default)]
@@ -552,7 +580,13 @@ impl Default for TrafficPortConfig {
             barrier_anim_sec: default_barrier_anim_sec(),
             berths: Vec::new(),
             default_vessel_pool: Vec::new(),
+            unload_connector_lanes: Vec::new(),
             unload_exit_lanes: Vec::new(),
+            exit_random_speed_overtake: true,
+            exit_speed_min_mps: default_exit_speed_min_mps(),
+            exit_speed_max_mps: default_exit_speed_max_mps(),
+            exit_overtake_offset_m: default_exit_overtake_offset_m(),
+            exit_overtake_side: OvertakeSide::Right,
             vehicle_pool: Vec::new(),
             hijau_spawn_interval_sec: default_hijau_spawn_interval(),
             kuning_spawn_interval_sec: default_kuning_spawn_interval(),
@@ -674,12 +708,42 @@ impl TrafficPortConfig {
                 .map(|(i, v)| v.sanitized(i))
                 .filter(|v| !v.model_path.is_empty())
                 .collect(),
+            unload_connector_lanes: self
+                .unload_connector_lanes
+                .iter()
+                .enumerate()
+                .map(|(i, l)| l.sanitized(format!("Penghubung Bongkar {}", i + 1)))
+                .collect(),
             unload_exit_lanes: self
                 .unload_exit_lanes
                 .iter()
                 .enumerate()
                 .map(|(i, l)| l.sanitized(format!("Keluar Pelabuhan {}", i + 1)))
                 .collect(),
+            exit_random_speed_overtake: self.exit_random_speed_overtake,
+            exit_speed_min_mps: if self.exit_speed_min_mps.is_finite() {
+                self.exit_speed_min_mps.clamp(2.0, 40.0)
+            } else {
+                default_exit_speed_min_mps()
+            },
+            exit_speed_max_mps: {
+                let emin = if self.exit_speed_min_mps.is_finite() {
+                    self.exit_speed_min_mps.clamp(2.0, 40.0)
+                } else {
+                    default_exit_speed_min_mps()
+                };
+                if self.exit_speed_max_mps.is_finite() {
+                    self.exit_speed_max_mps.clamp(emin, 50.0)
+                } else {
+                    default_exit_speed_max_mps().max(emin)
+                }
+            },
+            exit_overtake_offset_m: if self.exit_overtake_offset_m.is_finite() {
+                self.exit_overtake_offset_m.clamp(1.8, 8.0)
+            } else {
+                default_exit_overtake_offset_m()
+            },
+            exit_overtake_side: self.exit_overtake_side,
             vehicle_pool: self
                 .vehicle_pool
                 .iter()
@@ -803,6 +867,11 @@ impl TrafficPortConfig {
             }
             if berth.vessel_departure_geom.len() >= 2 {
                 out.push(berth.vessel_departure_geom.as_slice());
+            }
+        }
+        for l in &self.unload_connector_lanes {
+            if l.geom.len() >= 2 {
+                out.push(l.geom.as_slice());
             }
         }
         for l in &self.unload_exit_lanes {
@@ -1006,6 +1075,37 @@ impl LocalPolyline {
     fn end_pos_dir(&self) -> ([f64; 3], [f64; 3]) {
         self.sample(self.total_len)
     }
+
+    /// Projects point `p` onto this polyline (XZ plane + interpolated Y), returning
+    /// `(arc_s, dist_xz_m, projected_pos, tangent_dir)`.
+    fn project_point(&self, p: [f64; 3]) -> (f64, f64, [f64; 3], [f64; 3]) {
+        let mut best_s = 0.0;
+        let mut best_d2 = f64::INFINITY;
+        for i in 0..(self.pts.len() - 1) {
+            let a = self.pts[i];
+            let b = self.pts[i + 1];
+            let abx = b[0] - a[0];
+            let abz = b[2] - a[2];
+            let len2 = abx * abx + abz * abz;
+            let t = if len2 < 1e-8 {
+                0.0
+            } else {
+                (((p[0] - a[0]) * abx + (p[2] - a[2]) * abz) / len2).clamp(0.0, 1.0)
+            };
+            let px = a[0] + abx * t;
+            let pz = a[2] + abz * t;
+            let dx = p[0] - px;
+            let dz = p[2] - pz;
+            let d2 = dx * dx + dz * dz;
+            if d2 < best_d2 {
+                best_d2 = d2;
+                let seg_len = self.cum_dist[i + 1] - self.cum_dist[i];
+                best_s = self.cum_dist[i] + seg_len * t;
+            }
+        }
+        let (pos, dir) = self.sample(best_s);
+        (best_s, best_d2.sqrt(), pos, dir)
+    }
 }
 
 fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -1119,8 +1219,48 @@ enum PortSegment {
     BridgeBerthGreen { berth_idx: usize, wait_idx: usize, entry_idx: usize },
     BerthEntry { berth_idx: usize, entry_idx: usize },
     BerthUnload { berth_idx: usize, unload_idx: usize },
-    BridgeUnloadToExit { berth_idx: usize, unload_idx: usize, exit_idx: usize },
+    BridgeUnloadToTarget { berth_idx: usize, unload_idx: usize },
+    UnloadConnector(usize),
+    BridgeConnectorToTarget(usize),
     SharedUnloadExit(usize),
+}
+
+#[derive(Debug, Clone)]
+enum UnloadNextTarget {
+    Connector {
+        conn_idx: usize,
+        merge_s: f64,
+        bridge_poly: Option<LocalPolyline>,
+    },
+    Exit {
+        exit_idx: usize,
+        merge_s: f64,
+        bridge_poly: Option<LocalPolyline>,
+    },
+    Despawn,
+}
+
+impl UnloadNextTarget {
+    fn bridge_poly(&self) -> Option<&LocalPolyline> {
+        match self {
+            Self::Connector { bridge_poly, .. } | Self::Exit { bridge_poly, .. } => {
+                bridge_poly.as_ref()
+            }
+            Self::Despawn => None,
+        }
+    }
+
+    fn target_seg_and_s(&self) -> Option<(PortSegment, f64)> {
+        match self {
+            Self::Connector {
+                conn_idx, merge_s, ..
+            } => Some((PortSegment::UnloadConnector(*conn_idx), *merge_s)),
+            Self::Exit {
+                exit_idx, merge_s, ..
+            } => Some((PortSegment::SharedUnloadExit(*exit_idx), *merge_s)),
+            Self::Despawn => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1138,6 +1278,12 @@ struct PortVehicle {
     // Assigned berth after gate
     target_berth: Option<usize>,
     target_wait_lane: Option<usize>,
+    // Randomized cruising speed & lateral overtaking state on `SharedUnloadExit`
+    exit_target_speed_mps: f64,
+    lateral_offset_m: f64,
+    lateral_target_m: f64,
+    lateral_vel_mps: f64,
+    overtaking_leader_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1249,6 +1395,7 @@ pub struct TrafficPortRuntime {
     stage67_polys: Vec<LocalPolyline>,
     booths: Vec<CompiledBooth>,
     berths: Vec<CompiledBerth>,
+    unload_connector_polys: Vec<LocalPolyline>,
     unload_exit_polys: Vec<LocalPolyline>,
 
     // Bridges
@@ -1261,8 +1408,9 @@ pub struct TrafficPortRuntime {
     bridges_67_booth: Vec<Vec<Option<LocalPolyline>>>,
     // [booth][berth][wait_lane]
     bridges_gate_berth: Vec<Vec<Vec<Option<LocalPolyline>>>>,
-    // [berth][unload_lane][exit_lane]
-    bridges_unload_exit: Vec<Vec<Vec<Option<LocalPolyline>>>>,
+    // Directed unload routing graph: berth unload -> connector(s) -> shared exit
+    berth_unload_targets: Vec<Vec<UnloadNextTarget>>,
+    connector_targets: Vec<UnloadNextTarget>,
 
     // Live operator state
     alert_status: PortAlertStatus,
@@ -1278,6 +1426,7 @@ pub struct TrafficPortRuntime {
     stage23_rr_rem: u32,
     stage56_rr_lane: usize,
     stage56_rr_rem: u32,
+    unload_merge_rr: usize,
     vehicles: Vec<PortVehicle>,
     total_boarded: u64,
     total_unloaded: u64,
@@ -1344,6 +1493,13 @@ impl TrafficPortRuntime {
                     },
                 })
             })
+            .collect();
+
+        let unload_connector_polys: Vec<LocalPolyline> = cfg
+            .unload_connector_lanes
+            .iter()
+            .filter(|l| l.enabled)
+            .filter_map(|l| LocalPolyline::from_geo(&l.geom, anchor))
             .collect();
 
         let unload_exit_polys: Vec<LocalPolyline> = cfg
@@ -1465,25 +1621,8 @@ impl TrafficPortRuntime {
             })
             .collect();
 
-        let bridges_unload_exit: Vec<Vec<Vec<Option<LocalPolyline>>>> = berths
-            .iter()
-            .map(|berth| {
-                berth
-                    .unload_polys
-                    .iter()
-                    .map(|up| {
-                        let (p0, t0) = up.end_pos_dir();
-                        unload_exit_polys
-                            .iter()
-                            .map(|ep| {
-                                let (p3, t3) = ep.start_pos_dir();
-                                build_bezier_bridge(p0, t0, p3, t3, 10)
-                            })
-                            .collect()
-                    })
-                    .collect()
-            })
-            .collect();
+        let (berth_unload_targets, connector_targets) =
+            compile_unload_routing_graph(&berths, &unload_connector_polys, &unload_exit_polys);
 
         let mut rt = Self {
             alert_status: cfg.initial_alert_status,
@@ -1504,6 +1643,7 @@ impl TrafficPortRuntime {
             stage67_polys,
             booths,
             berths,
+            unload_connector_polys,
             unload_exit_polys,
             bridges_12_23,
             bridges_23_45,
@@ -1512,11 +1652,13 @@ impl TrafficPortRuntime {
             bridges_56_booth,
             bridges_67_booth,
             bridges_gate_berth,
-            bridges_unload_exit,
+            berth_unload_targets,
+            connector_targets,
             spawn_timer: 0.0,
             spawn_lane_rr: 0,
             stage23_rr_lane: 0,
             stage56_rr_lane: 0,
+            unload_merge_rr: 0,
             vehicles: Vec::new(),
             total_boarded: 0,
             total_unloaded: 0,
@@ -1678,6 +1820,26 @@ impl TrafficPortRuntime {
         0
     }
 
+    fn sample_exit_cruising_speed(&mut self, length_m: f64) -> f64 {
+        let lo = self.cfg.exit_speed_min_mps;
+        let hi = self.cfg.exit_speed_max_mps.max(lo);
+        let span = hi - lo;
+        if span <= 0.05 {
+            return lo;
+        }
+        // Subtle realistic bias: shorter cars/motorbikes tend faster, heavy trucks tend slower,
+        // while keeping full randomness so vehicles naturally overtake on SharedUnloadExit!
+        let u = self.rng.next_f64();
+        let bias = if length_m >= 7.0 {
+            u * 0.55 // trucks/buses: lower-to-mid band
+        } else if length_m <= 3.2 {
+            0.35 + u * 0.65 // motorbikes: mid-to-fast band
+        } else {
+            u // cars: full random spread
+        };
+        lo + span * bias.clamp(0.0, 1.0)
+    }
+
     fn try_spawn_land_vehicle(&mut self) {
         let pool_idx = self.pick_vehicle_pool_idx();
         let length_m = self.cfg.vehicle_pool[pool_idx].length_m;
@@ -1721,6 +1883,7 @@ impl TrafficPortRuntime {
             } else {
                 0.0
             };
+            let exit_spd = self.sample_exit_cruising_speed(length_m);
             let id = self.next_vehicle_id;
             self.next_vehicle_id += 1;
             self.vehicles.push(PortVehicle {
@@ -1735,6 +1898,11 @@ impl TrafficPortRuntime {
                 gate_service_remaining: gate_service,
                 target_berth: None,
                 target_wait_lane: None,
+                exit_target_speed_mps: exit_spd,
+                lateral_offset_m: 0.0,
+                lateral_target_m: 0.0,
+                lateral_vel_mps: 0.0,
+                overtaking_leader_id: None,
             });
         }
     }
@@ -1960,6 +2128,7 @@ impl TrafficPortRuntime {
                     unload_idx,
                 };
                 if self.segment_entry_clear(seg, length_m) {
+                    let exit_spd = self.sample_exit_cruising_speed(length_m);
                     let id = self.next_vehicle_id;
                     self.next_vehicle_id += 1;
                     self.vehicles.push(PortVehicle {
@@ -1974,6 +2143,11 @@ impl TrafficPortRuntime {
                         gate_service_remaining: 0.0,
                         target_berth: Some(b_idx),
                         target_wait_lane: None,
+                        exit_target_speed_mps: exit_spd,
+                        lateral_offset_m: 0.0,
+                        lateral_target_m: 0.0,
+                        lateral_vel_mps: 0.0,
+                        overtaking_leader_id: None,
                     });
                     if let Some(ship) = self.berths[b_idx].active_ship.as_mut() {
                         ship.unloaded_spawned += 1;
@@ -2142,16 +2316,19 @@ impl TrafficPortRuntime {
                 .berths
                 .get(berth_idx)
                 .and_then(|b| b.unload_polys.get(unload_idx)),
-            PortSegment::BridgeUnloadToExit {
+            PortSegment::BridgeUnloadToTarget {
                 berth_idx,
                 unload_idx,
-                exit_idx,
             } => self
-                .bridges_unload_exit
+                .berth_unload_targets
                 .get(berth_idx)
                 .and_then(|r| r.get(unload_idx))
-                .and_then(|e| e.get(exit_idx))
-                .and_then(|o| o.as_ref()),
+                .and_then(UnloadNextTarget::bridge_poly),
+            PortSegment::UnloadConnector(i) => self.unload_connector_polys.get(i),
+            PortSegment::BridgeConnectorToTarget(i) => self
+                .connector_targets
+                .get(i)
+                .and_then(UnloadNextTarget::bridge_poly),
             PortSegment::SharedUnloadExit(i) => self.unload_exit_polys.get(i),
         }
     }
@@ -2174,7 +2351,9 @@ impl TrafficPortRuntime {
             | PortSegment::BridgeBerthGreen { .. }
             | PortSegment::BerthEntry { .. }
             | PortSegment::BerthUnload { .. }
-            | PortSegment::BridgeUnloadToExit { .. }
+            | PortSegment::BridgeUnloadToTarget { .. }
+            | PortSegment::UnloadConnector(_)
+            | PortSegment::BridgeConnectorToTarget(_)
             | PortSegment::SharedUnloadExit(_) => self.cfg.boarding_speed_mps,
         }
     }
@@ -2184,6 +2363,86 @@ impl TrafficPortRuntime {
         for v in &self.vehicles {
             if v.seg == seg && v.s < required {
                 return false;
+            }
+        }
+        true
+    }
+
+    /// Checks 1D longitudinal clearance around `merge_s` on `target_seg` so vehicles merging
+    /// from multiple berths or T-junction collector branches NEVER overlap or drive side-by-side —
+    /// they queue cleanly at the junction and zipper-merge one-by-one via `unload_merge_rr`!
+    fn segment_merge_clear(
+        &self,
+        target_seg: PortSegment,
+        merge_s: f64,
+        v_len: f64,
+        my_idx: usize,
+    ) -> bool {
+        self.segment_merge_clear_with_lookahead(target_seg, merge_s, v_len, my_idx, 0.0)
+    }
+
+    fn downstream_unload_merge_for(&self, seg: PortSegment) -> Option<(PortSegment, f64)> {
+        match seg {
+            PortSegment::BerthUnload {
+                berth_idx,
+                unload_idx,
+            } => self
+                .berth_unload_targets
+                .get(berth_idx)
+                .and_then(|r| r.get(unload_idx))
+                .and_then(|t| {
+                    if t.bridge_poly().is_some() {
+                        None
+                    } else {
+                        t.target_seg_and_s()
+                    }
+                }),
+            PortSegment::BridgeUnloadToTarget {
+                berth_idx,
+                unload_idx,
+            } => self
+                .berth_unload_targets
+                .get(berth_idx)
+                .and_then(|r| r.get(unload_idx))
+                .and_then(UnloadNextTarget::target_seg_and_s),
+            PortSegment::UnloadConnector(c_idx) => self
+                .connector_targets
+                .get(c_idx)
+                .and_then(|t| {
+                    if t.bridge_poly().is_some() {
+                        None
+                    } else {
+                        t.target_seg_and_s()
+                    }
+                }),
+            PortSegment::BridgeConnectorToTarget(c_idx) => self
+                .connector_targets
+                .get(c_idx)
+                .and_then(UnloadNextTarget::target_seg_and_s),
+            _ => None,
+        }
+    }
+
+    fn segment_merge_clear_with_lookahead(
+        &self,
+        target_seg: PortSegment,
+        merge_s: f64,
+        v_len: f64,
+        my_idx: usize,
+        upstream_lookahead_m: f64,
+    ) -> bool {
+        let gap = self.cfg.min_safe_gap_m;
+        for (i, v) in self.vehicles.iter().enumerate() {
+            if i == my_idx {
+                continue;
+            }
+            if v.seg == target_seg {
+                let min_sep = v.length_m * 0.5 + v_len * 0.5 + gap;
+                let upstream_sep = min_sep.max(upstream_lookahead_m);
+                let delta = v.s - merge_s;
+                if delta >= -upstream_sep && delta <= min_sep {
+                    return false;
+                }
             }
         }
         true
@@ -2271,7 +2530,134 @@ impl TrafficPortRuntime {
         find_best(false).or_else(|| find_best(true))
     }
 
+    fn update_exit_overtaking(&mut self, dt: f64) {
+        let pass_sign = match self.cfg.exit_overtake_side {
+            OvertakeSide::Right => 1.0,
+            OvertakeSide::Left => -1.0,
+        };
+        let pass_offset = pass_sign * self.cfg.exit_overtake_offset_m;
+        let max_lat_speed = 2.6;
+        let n = self.vehicles.len();
+
+        for idx in 0..n {
+            let PortSegment::SharedUnloadExit(exit_idx) = self.vehicles[idx].seg else {
+                self.vehicles[idx].lateral_offset_m = 0.0;
+                self.vehicles[idx].lateral_target_m = 0.0;
+                self.vehicles[idx].lateral_vel_mps = 0.0;
+                self.vehicles[idx].overtaking_leader_id = None;
+                continue;
+            };
+
+            let seg = PortSegment::SharedUnloadExit(exit_idx);
+            let exit_len = self
+                .unload_exit_polys
+                .get(exit_idx)
+                .map(|p| p.total_len)
+                .unwrap_or(0.0);
+
+            if !self.cfg.exit_random_speed_overtake {
+                self.vehicles[idx].lateral_target_m = 0.0;
+                self.vehicles[idx].overtaking_leader_id = None;
+            } else {
+                let my_s = self.vehicles[idx].s;
+                let my_len = self.vehicles[idx].length_m;
+                let my_lat = self.vehicles[idx].lateral_offset_m;
+                let my_target = self.vehicles[idx].lateral_target_m;
+                let my_want_v = self.vehicles[idx].exit_target_speed_mps;
+
+                if my_target.abs() < 0.1 {
+                    // Currently in main lane -> check if blocked by a slower leader ahead
+                    let mut closest_leader: Option<(u64, f64, f64)> = None; // (id, s, speed)
+                    for (j, other) in self.vehicles.iter().enumerate() {
+                        if j == idx || other.seg != seg || other.s <= my_s {
+                            continue;
+                        }
+                        if (other.lateral_offset_m - my_lat).abs() < 1.8 {
+                            if closest_leader.map(|(_, bs, _)| other.s < bs).unwrap_or(true) {
+                                closest_leader = Some((other.id, other.s, other.speed));
+                            }
+                        }
+                    }
+
+                    if let Some((lead_id, lead_s, lead_spd)) = closest_leader {
+                        let dist_to_lead = lead_s - my_s;
+                        let wants_pass = dist_to_lead < 20.0
+                            && my_want_v > lead_spd + 1.15
+                            && my_s > 4.0
+                            && (exit_len - my_s) > 18.0;
+                        if wants_pass {
+                            // Verify passing lane is clear before pulling out
+                            let mut pass_clear = true;
+                            for (j, other) in self.vehicles.iter().enumerate() {
+                                if j == idx || other.seg != seg {
+                                    continue;
+                                }
+                                let other_in_pass =
+                                    (other.lateral_offset_m - pass_offset).abs() < 2.2
+                                        || (other.lateral_target_m - pass_offset).abs() < 2.2;
+                                if other_in_pass
+                                    && other.s >= my_s - 10.0
+                                    && other.s <= my_s + 20.0
+                                {
+                                    pass_clear = false;
+                                    break;
+                                }
+                            }
+                            if pass_clear {
+                                self.vehicles[idx].lateral_target_m = pass_offset;
+                                self.vehicles[idx].overtaking_leader_id = Some(lead_id);
+                            }
+                        }
+                    }
+                } else {
+                    // Currently in passing lane -> check if we can return smoothly to main lane
+                    let passed_target = match self.vehicles[idx].overtaking_leader_id {
+                        Some(lid) => self
+                            .vehicles
+                            .iter()
+                            .find(|v| v.id == lid && v.seg == seg)
+                            .map(|lead| {
+                                my_s - lead.s >= (my_len + lead.length_m) * 0.5 + 3.0
+                            })
+                            .unwrap_or(true),
+                        None => true,
+                    };
+                    let near_exit_end = (exit_len - my_s) < 14.0;
+                    if passed_target || near_exit_end {
+                        let mut main_clear = true;
+                        for (j, other) in self.vehicles.iter().enumerate() {
+                            if j == idx || other.seg != seg {
+                                continue;
+                            }
+                            if other.lateral_offset_m.abs() < 1.8 {
+                                let sep = (my_len + other.length_m) * 0.5 + 3.2;
+                                if (other.s - my_s).abs() < sep {
+                                    main_clear = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if main_clear {
+                            self.vehicles[idx].lateral_target_m = 0.0;
+                            self.vehicles[idx].overtaking_leader_id = None;
+                        }
+                    }
+                }
+            }
+
+            let cur_lat = self.vehicles[idx].lateral_offset_m;
+            let tgt_lat = self.vehicles[idx].lateral_target_m;
+            let diff = tgt_lat - cur_lat;
+            let step = (max_lat_speed * dt).min(diff.abs());
+            let next_lat = cur_lat + diff.signum() * step;
+            self.vehicles[idx].lateral_offset_m = next_lat;
+            self.vehicles[idx].lateral_vel_mps = (next_lat - cur_lat) / dt.max(1e-6);
+        }
+    }
+
     fn advance_vehicles(&mut self, dt: f64) {
+        self.update_exit_overtaking(dt);
+
         let gap = self.cfg.min_safe_gap_m;
         let n = self.vehicles.len();
 
@@ -2284,8 +2670,25 @@ impl TrafficPortRuntime {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
 
-        let mut leader_rear_by_seg: std::collections::HashMap<PortSegment, f64> =
+        // Track leaders per `(segment, lateral_band)` where band 0 = main lane, band 1 = passing lane
+        let mut leader_rear_by_seg_band: std::collections::HashMap<(PortSegment, u8), f64> =
             std::collections::HashMap::new();
+
+        // Collect any Zone-4 branch vehicle that has already committed past its yield stop line
+        // and is actively pulling into `(next_seg, merge_s)`, so oncoming trunk cars smoothly yield
+        // behind the merge point instead of T-boning a vehicle already inside the T-junction!
+        let mut committed_merge_blockers: Vec<(PortSegment, f64)> = Vec::new();
+        for v in &self.vehicles {
+            if let Some((next_seg, merge_s)) = self.downstream_unload_merge_for(v.seg)
+                && let Some(poly) = self.polyline_for_segment(v.seg)
+            {
+                let yield_stop_s = (poly.total_len - (v.length_m * 0.5 + 3.2)).max(0.0);
+                if v.s > yield_stop_s + 0.35 {
+                    let blocker_rear = (merge_s - v.length_m * 0.5).max(0.0);
+                    committed_merge_blockers.push((next_seg, blocker_rear));
+                }
+            }
+        }
 
         for idx in order {
             let seg = self.vehicles[idx].seg;
@@ -2293,14 +2696,36 @@ impl TrafficPortRuntime {
                 Some(p) => p.total_len,
                 None => continue,
             };
-            let target_v = self.segment_speed(seg);
+            let target_v = if matches!(seg, PortSegment::SharedUnloadExit(_))
+                && self.cfg.exit_random_speed_overtake
+            {
+                self.vehicles[idx].exit_target_speed_mps
+            } else {
+                self.segment_speed(seg)
+            };
             let v_len = self.vehicles[idx].length_m;
+            let lat_abs = self.vehicles[idx].lateral_offset_m.abs();
+            let my_band: u8 = if lat_abs >= 1.6 { 1 } else { 0 };
+            let mid_lane_change = lat_abs > 0.65 && lat_abs < 2.25;
 
             let mut max_s = seg_len;
 
-            // Leader on same segment
-            if let Some(&leader_rear) = leader_rear_by_seg.get(&seg) {
+            // Leader in same lateral band (and check both bands while mid-lane-change for safety)
+            if let Some(&leader_rear) = leader_rear_by_seg_band.get(&(seg, my_band)) {
                 max_s = max_s.min((leader_rear - gap - v_len * 0.5).max(0.0));
+            }
+            if mid_lane_change {
+                let other_band = 1 - my_band;
+                if let Some(&leader_rear) = leader_rear_by_seg_band.get(&(seg, other_band)) {
+                    max_s = max_s.min((leader_rear - gap - v_len * 0.5).max(0.0));
+                }
+            }
+            // Yield to any branch vehicle already committed inside a downstream T-junction on `seg`
+            let cur_s_before = self.vehicles[idx].s;
+            for &(blk_seg, blk_rear) in &committed_merge_blockers {
+                if blk_seg == seg && cur_s_before < blk_rear {
+                    max_s = max_s.min((blk_rear - gap - v_len * 0.5).max(0.0));
+                }
             }
 
             // Gate Booth ticket service stop at `stop_s`
@@ -2324,6 +2749,21 @@ impl TrafficPortRuntime {
                     } else {
                         max_s = max_s.min(stop_s);
                     }
+                }
+            }
+
+            // Zone-4 T-Junction / Merge Yield Stop Line:
+            // Stop cleanly before the trunk centerline (`seg_len - (v_len * 0.5 + 3.2)`)
+            // whenever cross-traffic is approaching/passing the downstream merge point,
+            // so yielding vehicles never poke their nose into passing trunk vehicles!
+            if let Some((next_seg, merge_s)) = self.downstream_unload_merge_for(seg) {
+                let yield_stop_s = (seg_len - (v_len * 0.5 + 3.2)).max(0.0);
+                if self.vehicles[idx].s <= yield_stop_s + 0.35
+                    && !self.segment_merge_clear_with_lookahead(
+                        next_seg, merge_s, v_len, idx, 20.0,
+                    )
+                {
+                    max_s = max_s.min(yield_stop_s);
                 }
             }
 
@@ -2357,15 +2797,26 @@ impl TrafficPortRuntime {
             }
 
             let rear = (next_s - v_len * 0.5).max(0.0);
-            leader_rear_by_seg.insert(seg, rear);
+            leader_rear_by_seg_band.insert((seg, my_band), rear);
+            if mid_lane_change {
+                leader_rear_by_seg_band.insert((seg, 1 - my_band), rear);
+            }
         }
     }
 
     fn transition_vehicles(&mut self) {
         let mut to_remove = Vec::new();
         let n = self.vehicles.len();
+        if n == 0 {
+            return;
+        }
+        // Rotate starting index using `unload_merge_rr` so multiple berths / collector branches
+        // merging into the same T-junction or shared exit take fair alternating turns (zipper merge)!
+        let start_off = self.unload_merge_rr % n;
+        let mut any_unload_merged = false;
 
-        for idx in 0..n {
+        for step_k in 0..n {
+            let idx = (start_off + step_k) % n;
             let seg = self.vehicles[idx].seg;
             let seg_len = match self.polyline_for_segment(seg) {
                 Some(p) => p.total_len,
@@ -2650,16 +3101,26 @@ impl TrafficPortRuntime {
                     berth_idx,
                     unload_idx,
                 } => {
-                    if !self.unload_exit_polys.is_empty() {
-                        let exit_idx = (berth_idx + unload_idx) % self.unload_exit_polys.len();
-                        let br = PortSegment::BridgeUnloadToExit {
+                    let target = self
+                        .berth_unload_targets
+                        .get(berth_idx)
+                        .and_then(|r| r.get(unload_idx))
+                        .cloned()
+                        .unwrap_or(UnloadNextTarget::Despawn);
+                    if target.bridge_poly().is_some() {
+                        let br = PortSegment::BridgeUnloadToTarget {
                             berth_idx,
                             unload_idx,
-                            exit_idx,
                         };
                         if self.segment_entry_clear(br, v_len) {
                             self.vehicles[idx].seg = br;
                             self.vehicles[idx].s = 0.0;
+                        }
+                    } else if let Some((next_seg, merge_s)) = target.target_seg_and_s() {
+                        if self.segment_merge_clear(next_seg, merge_s, v_len, idx) {
+                            self.vehicles[idx].seg = next_seg;
+                            self.vehicles[idx].s = merge_s;
+                            any_unload_merged = true;
                         }
                     } else {
                         if let Some(ship) = self.berths[berth_idx].active_ship.as_mut() {
@@ -2669,11 +3130,78 @@ impl TrafficPortRuntime {
                         to_remove.push(idx);
                     }
                 }
-                PortSegment::BridgeUnloadToExit { exit_idx, .. } => {
-                    let next = PortSegment::SharedUnloadExit(exit_idx);
-                    if self.segment_entry_clear(next, v_len) {
-                        self.vehicles[idx].seg = next;
-                        self.vehicles[idx].s = 0.0;
+                PortSegment::BridgeUnloadToTarget {
+                    berth_idx,
+                    unload_idx,
+                } => {
+                    let target = self
+                        .berth_unload_targets
+                        .get(berth_idx)
+                        .and_then(|r| r.get(unload_idx))
+                        .cloned()
+                        .unwrap_or(UnloadNextTarget::Despawn);
+                    if let Some((next_seg, merge_s)) = target.target_seg_and_s() {
+                        if self.segment_merge_clear(next_seg, merge_s, v_len, idx) {
+                            self.vehicles[idx].seg = next_seg;
+                            self.vehicles[idx].s = merge_s;
+                            any_unload_merged = true;
+                        }
+                    } else {
+                        if let Some(ship) = self.berths[berth_idx].active_ship.as_mut() {
+                            ship.unloaded_cleared += 1;
+                        }
+                        self.total_unloaded += 1;
+                        to_remove.push(idx);
+                    }
+                }
+                PortSegment::UnloadConnector(conn_idx) => {
+                    let target = self
+                        .connector_targets
+                        .get(conn_idx)
+                        .cloned()
+                        .unwrap_or(UnloadNextTarget::Despawn);
+                    if target.bridge_poly().is_some() {
+                        let br = PortSegment::BridgeConnectorToTarget(conn_idx);
+                        if self.segment_entry_clear(br, v_len) {
+                            self.vehicles[idx].seg = br;
+                            self.vehicles[idx].s = 0.0;
+                        }
+                    } else if let Some((next_seg, merge_s)) = target.target_seg_and_s() {
+                        if self.segment_merge_clear(next_seg, merge_s, v_len, idx) {
+                            self.vehicles[idx].seg = next_seg;
+                            self.vehicles[idx].s = merge_s;
+                            any_unload_merged = true;
+                        }
+                    } else {
+                        if let Some(b_idx) = self.vehicles[idx].target_berth {
+                            if let Some(ship) = self.berths[b_idx].active_ship.as_mut() {
+                                ship.unloaded_cleared += 1;
+                            }
+                        }
+                        self.total_unloaded += 1;
+                        to_remove.push(idx);
+                    }
+                }
+                PortSegment::BridgeConnectorToTarget(conn_idx) => {
+                    let target = self
+                        .connector_targets
+                        .get(conn_idx)
+                        .cloned()
+                        .unwrap_or(UnloadNextTarget::Despawn);
+                    if let Some((next_seg, merge_s)) = target.target_seg_and_s() {
+                        if self.segment_merge_clear(next_seg, merge_s, v_len, idx) {
+                            self.vehicles[idx].seg = next_seg;
+                            self.vehicles[idx].s = merge_s;
+                            any_unload_merged = true;
+                        }
+                    } else {
+                        if let Some(b_idx) = self.vehicles[idx].target_berth {
+                            if let Some(ship) = self.berths[b_idx].active_ship.as_mut() {
+                                ship.unloaded_cleared += 1;
+                            }
+                        }
+                        self.total_unloaded += 1;
+                        to_remove.push(idx);
                     }
                 }
                 PortSegment::SharedUnloadExit(_) => {
@@ -2688,7 +3216,13 @@ impl TrafficPortRuntime {
             }
         }
 
-        // Remove completed vehicles in reverse index order
+        if any_unload_merged {
+            self.unload_merge_rr = self.unload_merge_rr.wrapping_add(1);
+        }
+
+        // Sort descending before swap_remove because rotated iteration order isn't monotonic!
+        to_remove.sort_unstable();
+        to_remove.dedup();
         for idx in to_remove.into_iter().rev() {
             self.vehicles.swap_remove(idx);
         }
@@ -2758,9 +3292,24 @@ impl TrafficPortRuntime {
                 continue;
             };
             let (pos, dir) = poly.sample(v.s);
-            let yaw_deg = dir[0].atan2(dir[2]).to_degrees() as f32 + entry.rot_y_offset_deg as f32;
+            // Driver's right perpendicular in Bevy (+X East, +Y Up, +Z South): (-dir.z, 0, dir.x)
+            let rx_raw = -dir[2];
+            let rz_raw = dir[0];
+            let r_len = (rx_raw * rx_raw + rz_raw * rz_raw).sqrt().max(1e-6);
+            let rx = rx_raw / r_len;
+            let rz = rz_raw / r_len;
+
+            let wx = pos[0] + rx * v.lateral_offset_m;
+            let wz = pos[2] + rz * v.lateral_offset_m;
+            let fwd_v = v.speed.max(2.0);
+            let steer_x = dir[0] * fwd_v + rx * v.lateral_vel_mps;
+            let steer_z = dir[2] * fwd_v + rz * v.lateral_vel_mps;
+            let yaw_deg =
+                steer_x.atan2(steer_z).to_degrees() as f32 + entry.rot_y_offset_deg as f32;
             let behavior = if v.speed < 0.35 {
                 TrafficBehaviorState::WaitingSignal
+            } else if v.lateral_offset_m.abs() > 0.35 {
+                TrafficBehaviorState::Overtaking
             } else {
                 TrafficBehaviorState::Cruising
             };
@@ -2769,9 +3318,9 @@ impl TrafficPortRuntime {
                 model_path: entry.model_path.clone(),
                 scale: entry.scale as f32,
                 lane_source_idx: 0,
-                x: pos[0] as f32,
+                x: wx as f32,
                 y: pos[1] as f32,
-                z: pos[2] as f32,
+                z: wz as f32,
                 rot_y_deg: yaw_deg,
                 fade_scale: v.opacity,
                 speed_mps: v.speed as f32,
@@ -2924,7 +3473,9 @@ impl TrafficPortRuntime {
                 | PortSegment::BridgeBerthGreen { .. }
                 | PortSegment::BerthEntry { .. } => z3 += 1,
                 PortSegment::BerthUnload { .. }
-                | PortSegment::BridgeUnloadToExit { .. }
+                | PortSegment::BridgeUnloadToTarget { .. }
+                | PortSegment::UnloadConnector(_)
+                | PortSegment::BridgeConnectorToTarget(_)
                 | PortSegment::SharedUnloadExit(_) => z4 += 1,
             }
         }
@@ -3072,6 +3623,62 @@ impl TrafficPortRuntime {
     }
 }
 
+/// Resolves an idle 3D pose at a berth's docking point so the user can visually calibrate
+/// ship scale, docking rotation (`rot_y_offset_deg + dock_rot_y_deg`), and waterline height
+/// (`y_offset_m`) right in the Plot Editor — matching `resolve_idle_boarding_vessel_pose`.
+pub fn resolve_idle_port_vessel_pose(
+    cfg: &TrafficPortConfig,
+    anchor: GeoAnchor,
+    berth_idx: usize,
+    vessel_idx: usize,
+    use_default_pool: bool,
+) -> Option<TrafficVehiclePose> {
+    let clean = cfg.sanitized();
+    let berth = clean
+        .berths
+        .get(berth_idx)
+        .filter(|b| b.vessel_arrival_geom.len() >= 2)
+        .or_else(|| {
+            if use_default_pool {
+                clean.berths.iter().find(|b| b.vessel_arrival_geom.len() >= 2)
+            } else {
+                None
+            }
+        })?;
+    let vessel = if use_default_pool {
+        clean
+            .default_vessel_pool
+            .get(vessel_idx)
+            .or_else(|| clean.default_vessel_pool.first())?
+    } else {
+        berth
+            .vessel_pool
+            .get(vessel_idx)
+            .or_else(|| berth.vessel_pool.first())?
+    };
+    if vessel.model_path.is_empty() {
+        return None;
+    }
+    let poly = LocalPolyline::from_geo(&berth.vessel_arrival_geom, anchor)?;
+    let (pos, dir) = poly.end_pos_dir();
+    let yaw_deg = dir[0].atan2(dir[2]).to_degrees()
+        + vessel.rot_y_offset_deg
+        + vessel.dock_rot_y_deg;
+    Some(TrafficVehiclePose {
+        vehicle_id: PORT_VESSEL_ID_BASE | 1,
+        lane_source_idx: berth_idx,
+        model_path: vessel.model_path.clone(),
+        x: pos[0] as f32,
+        y: (pos[1] + vessel.y_offset_m) as f32,
+        z: pos[2] as f32,
+        rot_y_deg: yaw_deg as f32,
+        scale: vessel.scale as f32,
+        fade_scale: 1.0,
+        speed_mps: 0.0,
+        behavior: TrafficBehaviorState::WaitingSignal,
+    })
+}
+
 fn build_bridge_matrix(
     from: &[LocalPolyline],
     to: &[LocalPolyline],
@@ -3088,4 +3695,298 @@ fn build_bridge_matrix(
                 .collect()
         })
         .collect()
+}
+
+/// Compiles the directed Zone-4 unloading graph:
+/// - Each `unload_connector_lanes[c]` connects to either the nearest `unload_exit_lanes[e]`
+///   or another acyclic `unload_connector_lanes[other]` (T-junction projection along body or start).
+/// - Each berth's `unload_lanes[u]` connects to the nearest `unload_connector_lanes[c]` (if any are drawn)
+///   at its closest projected T-junction point, or falls back to the nearest `unload_exit_lanes[e]`.
+fn compile_unload_routing_graph(
+    berths: &[CompiledBerth],
+    connectors: &[LocalPolyline],
+    exits: &[LocalPolyline],
+) -> (Vec<Vec<UnloadNextTarget>>, Vec<UnloadNextTarget>) {
+    const DIRECT_SNAP_TOL_M: f64 = 1.5;
+
+    let find_best_exit = |p: [f64; 3]| -> Option<(usize, f64, f64, [f64; 3], [f64; 3])> {
+        let mut best: Option<(usize, f64, f64, [f64; 3], [f64; 3])> = None;
+        for (e_idx, ep) in exits.iter().enumerate() {
+            let (s_pos, s_dir) = ep.start_pos_dir();
+            let d_start = dist3(p, s_pos);
+            let (proj_s, d_proj, proj_pos, proj_dir) = ep.project_point(p);
+            let max_s = (ep.total_len - 2.0).max(0.0);
+            let (use_s, use_d, use_pos, use_dir) = if d_start <= d_proj + 3.0 || proj_s >= max_s {
+                (0.0, d_start, s_pos, s_dir)
+            } else {
+                (proj_s.clamp(0.0, max_s), d_proj, proj_pos, proj_dir)
+            };
+            if best.map(|(_, _, bd, _, _)| use_d < bd).unwrap_or(true) {
+                best = Some((e_idx, use_s, use_d, use_pos, use_dir));
+            }
+        }
+        best
+    };
+
+    let find_best_connector =
+        |p: [f64; 3], skip_idx: Option<usize>| -> Option<(usize, f64, f64, [f64; 3], [f64; 3])> {
+            let mut best: Option<(usize, f64, f64, [f64; 3], [f64; 3])> = None;
+            for (c_idx, cp) in connectors.iter().enumerate() {
+                if skip_idx == Some(c_idx) {
+                    continue;
+                }
+                let (s_pos, s_dir) = cp.start_pos_dir();
+                let d_start = dist3(p, s_pos);
+                let (proj_s, d_proj, proj_pos, proj_dir) = cp.project_point(p);
+                let max_s = (cp.total_len - 1.5).max(0.0);
+                // Avoid projecting onto the very dead-end of another connector unless it is super short
+                if proj_s > max_s && d_start > d_proj + 6.0 {
+                    continue;
+                }
+                let (use_s, use_d, use_pos, use_dir) = if d_start <= d_proj + 2.0 {
+                    (0.0, d_start, s_pos, s_dir)
+                } else {
+                    (proj_s.clamp(0.0, max_s), d_proj, proj_pos, proj_dir)
+                };
+                if best.map(|(_, _, bd, _, _)| use_d < bd).unwrap_or(true) {
+                    best = Some((c_idx, use_s, use_d, use_pos, use_dir));
+                }
+            }
+            best
+        };
+
+    // 1. Resolve each connector's downstream target (preventing cycles!)
+    let mut conn_next_idx: Vec<Option<usize>> = vec![None; connectors.len()];
+    let mut connector_targets: Vec<UnloadNextTarget> = Vec::with_capacity(connectors.len());
+    for (c_idx, cp) in connectors.iter().enumerate() {
+        let (end_pos, end_dir) = cp.end_pos_dir();
+        let best_exit = find_best_exit(end_pos);
+        let best_conn = find_best_connector(end_pos, Some(c_idx));
+
+        // Prefer chaining to another connector if it is strictly closer than any exit AND acyclic
+        let pick_conn = if let Some((other_idx, _, d_conn, _, _)) = best_conn {
+            let exit_d = best_exit.map(|x| x.2).unwrap_or(f64::INFINITY);
+            let mut creates_cycle = false;
+            let mut cur = Some(other_idx);
+            let mut hops = 0;
+            while let Some(k) = cur {
+                if k == c_idx {
+                    creates_cycle = true;
+                    break;
+                }
+                if hops > connectors.len() {
+                    creates_cycle = true;
+                    break;
+                }
+                cur = conn_next_idx.get(k).copied().flatten();
+                hops += 1;
+            }
+            !creates_cycle && d_conn + 1.0 < exit_d && (exits.is_empty() || d_conn <= 35.0)
+        } else {
+            false
+        };
+
+        if pick_conn {
+            let (other_idx, merge_s, d_conn, tgt_pos, tgt_dir) = best_conn.unwrap();
+            conn_next_idx[c_idx] = Some(other_idx);
+            let bridge_poly = if d_conn > DIRECT_SNAP_TOL_M {
+                build_bezier_bridge(end_pos, end_dir, tgt_pos, tgt_dir, 8)
+            } else {
+                None
+            };
+            connector_targets.push(UnloadNextTarget::Connector {
+                conn_idx: other_idx,
+                merge_s,
+                bridge_poly,
+            });
+        } else if let Some((exit_idx, merge_s, d_exit, tgt_pos, tgt_dir)) = best_exit {
+            let bridge_poly = if d_exit > DIRECT_SNAP_TOL_M {
+                build_bezier_bridge(end_pos, end_dir, tgt_pos, tgt_dir, 8)
+            } else {
+                None
+            };
+            connector_targets.push(UnloadNextTarget::Exit {
+                exit_idx,
+                merge_s,
+                bridge_poly,
+            });
+        } else {
+            connector_targets.push(UnloadNextTarget::Despawn);
+        }
+    }
+
+    // 2. Resolve each berth's unload lane downstream target
+    let mut berth_unload_targets: Vec<Vec<UnloadNextTarget>> = Vec::with_capacity(berths.len());
+    for berth in berths {
+        let mut row = Vec::with_capacity(berth.unload_polys.len());
+        for up in &berth.unload_polys {
+            let (end_pos, end_dir) = up.end_pos_dir();
+            let best_conn = find_best_connector(end_pos, None);
+            let best_exit = find_best_exit(end_pos);
+
+            let pick_conn = if let Some((_, _, d_conn, _, _)) = best_conn {
+                let d_exit = best_exit.map(|x| x.2).unwrap_or(f64::INFINITY);
+                exits.is_empty() || d_conn <= d_exit + 15.0
+            } else {
+                false
+            };
+
+            if pick_conn {
+                let (conn_idx, merge_s, d_conn, tgt_pos, tgt_dir) = best_conn.unwrap();
+                let bridge_poly = if d_conn > DIRECT_SNAP_TOL_M {
+                    build_bezier_bridge(end_pos, end_dir, tgt_pos, tgt_dir, 8)
+                } else {
+                    None
+                };
+                row.push(UnloadNextTarget::Connector {
+                    conn_idx,
+                    merge_s,
+                    bridge_poly,
+                });
+            } else if let Some((exit_idx, merge_s, d_exit, tgt_pos, tgt_dir)) = best_exit {
+                let bridge_poly = if d_exit > DIRECT_SNAP_TOL_M {
+                    build_bezier_bridge(end_pos, end_dir, tgt_pos, tgt_dir, 10)
+                } else {
+                    None
+                };
+                row.push(UnloadNextTarget::Exit {
+                    exit_idx,
+                    merge_s,
+                    bridge_poly,
+                });
+            } else {
+                row.push(UnloadNextTarget::Despawn);
+            }
+        }
+        berth_unload_targets.push(row);
+    }
+
+    (berth_unload_targets, connector_targets)
+}
+
+/// Auto-snaps endpoints of a newly drawn unload/connector/exit polyline to nearby unload endpoints,
+/// connector start/body/end points (T-junction snap!), or shared exit start points.
+pub fn snap_port_unload_geom(
+    cfg: &TrafficPortConfig,
+    anchor: GeoAnchor,
+    geom: &mut Vec<[f64; 3]>,
+    snap_start: bool,
+    snap_end: bool,
+    snap_radius_m: f64,
+) -> (bool, bool) {
+    if geom.len() < 2 {
+        return (false, false);
+    }
+    let clean = cfg.sanitized();
+    let conn_polys: Vec<LocalPolyline> = clean
+        .unload_connector_lanes
+        .iter()
+        .filter(|l| l.enabled)
+        .filter_map(|l| LocalPolyline::from_geo(&l.geom, anchor))
+        .collect();
+    let exit_polys: Vec<LocalPolyline> = clean
+        .unload_exit_lanes
+        .iter()
+        .filter(|l| l.enabled)
+        .filter_map(|l| LocalPolyline::from_geo(&l.geom, anchor))
+        .collect();
+
+    let mut unload_end_pts: Vec<[f64; 3]> = Vec::new();
+    for b in &clean.berths {
+        for u in &b.unload_lanes {
+            if let Some(last) = u.geom.last() {
+                let l = anchor.lng_lat_alt_to_local(last[0], last[1], last[2]);
+                unload_end_pts.push([l[0] as f64, l[1] as f64, l[2] as f64]);
+            }
+        }
+    }
+
+    let snap_point = |geo_pt: &mut [f64; 3], allow_unload_ends: bool, allow_exit_starts: bool| -> bool {
+        let l = anchor.lng_lat_alt_to_local(geo_pt[0], geo_pt[1], geo_pt[2]);
+        let p = [l[0] as f64, l[1] as f64, l[2] as f64];
+        let mut best: Option<(f64, [f64; 3])> = None;
+
+        if allow_unload_ends {
+            for &ue in &unload_end_pts {
+                let d = dist3(p, ue);
+                if d <= snap_radius_m && best.map(|(bd, _)| d < bd).unwrap_or(true) {
+                    best = Some((d, ue));
+                }
+            }
+        }
+        if allow_exit_starts {
+            for ep in &exit_polys {
+                let (sp, _) = ep.start_pos_dir();
+                let d = dist3(p, sp);
+                if d <= snap_radius_m && best.map(|(bd, _)| d < bd).unwrap_or(true) {
+                    best = Some((d, sp));
+                }
+            }
+        }
+        for cp in &conn_polys {
+            let (_, d, proj_pos, _) = cp.project_point(p);
+            if d <= snap_radius_m && best.map(|(bd, _)| d < bd).unwrap_or(true) {
+                best = Some((d, proj_pos));
+            }
+        }
+        if let Some((_, snapped_local)) = best {
+            let (lng, lat, alt) = anchor.local_to_lng_lat_alt([
+                snapped_local[0] as f32,
+                snapped_local[1] as f32,
+                snapped_local[2] as f32,
+            ]);
+            *geo_pt = [lng, lat, alt];
+            true
+        } else {
+            false
+        }
+    };
+
+    let snapped_s = if snap_start {
+        snap_point(&mut geom[0], true, false)
+    } else {
+        false
+    };
+    let last_idx = geom.len() - 1;
+    let snapped_e = if snap_end {
+        snap_point(&mut geom[last_idx], false, true)
+    } else {
+        false
+    };
+    (snapped_s, snapped_e)
+}
+
+/// Returns preview local-space polylines of auto-generated short transition curves & T-junction points
+/// for Zone 4 unloading (berth unload -> collector -> shared exit) so the user can visually verify
+/// every connection directly on the map.
+pub fn preview_port_unload_connections(
+    cfg: &TrafficPortConfig,
+    anchor: GeoAnchor,
+) -> Vec<Vec<[f32; 3]>> {
+    let clean = cfg.sanitized();
+    let rt = TrafficPortRuntime::new(&clean, anchor);
+    let mut out = Vec::new();
+    for row in &rt.berth_unload_targets {
+        for t in row {
+            if let Some(poly) = t.bridge_poly() {
+                out.push(
+                    poly.pts
+                        .iter()
+                        .map(|p| [p[0] as f32, p[1].max(0.45) as f32, p[2] as f32])
+                        .collect(),
+                );
+            }
+        }
+    }
+    for t in &rt.connector_targets {
+        if let Some(poly) = t.bridge_poly() {
+            out.push(
+                poly.pts
+                    .iter()
+                    .map(|p| [p[0] as f32, p[1].max(0.45) as f32, p[2] as f32])
+                    .collect(),
+            );
+        }
+    }
+    out
 }

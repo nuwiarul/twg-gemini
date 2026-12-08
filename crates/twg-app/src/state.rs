@@ -1120,23 +1120,31 @@ impl AssetFormState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrawingStagingKind {
-    /// Add a new Stage 1-2 feeder lane (Pendekat)
+    /// Add a new Stage 1-2 feeder / Orange Spawn lane
     Stage12,
-    /// Add a new Stage 2-3 buffer lane (D, E, F, G)
+    /// Add a new Stage 2-3 / Blue Buffer Zone lane
     Stage23,
+    /// Add a new Green Filtered Bypass lane (FilterBypass mode)
+    Bypass,
+    /// Add a new editable Shared Blue Feeder polyline (FilterBypass `SharedFeeder` mode: Orange -> Blue starts)
+    BlueFeeder,
     /// Add a new Stage 4-5 & 5-6 paired corridor (draws 4-5 first, then continues into 5-6)
     Stage45New,
     /// Draw/replace Stage 5-6 for an existing paired corridor index
     Stage56For(usize),
-    /// Add a new Stage 6-7 exit lane (Jalur Akhir -> Titik 7)
+    /// Add a new Stage 6-7 / Pink Collector exit lane
     Stage67,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrawingGateKind {
-    /// Add a new optional Approach lane (Pendekat)
+    /// Add a new optional Approach / Spawn lane (Pendekat / Spawn Oranye)
     Approach,
-    /// Add a new Booth lane (Gardu)
+    /// Add a new Blue Buffer Zone lane (Port Ticket Gate)
+    Buffer,
+    /// Add a new Pink Connector lane (Port Ticket Gate: Buffer -> Booth)
+    Connector,
+    /// Add a new Booth lane (Gardu / Gate Tiket Merah)
     Booth,
     /// Add a new optional Exit lane (Keluar)
     Exit,
@@ -1172,6 +1180,7 @@ pub enum DrawingPortKind {
     BerthUnload(usize),
     BerthVesselArrival(usize),
     BerthVesselDeparture(usize),
+    UnloadConnector,
     UnloadExit,
 }
 
@@ -2288,11 +2297,13 @@ pub struct AppState {
     /// - `Some((anim_id, kind))`: append/replace a lane in the specified stage of `anim_id`
     pub drawing_staging_target: Option<(Uuid, DrawingStagingKind)>,
     pub new_traffic_staging_name: String,
+    pub new_traffic_staging_mode: twg_shared::traffic_staging::StagingLayoutMode,
     /// Target for `ToolMode::DrawTrafficGateLane`:
     /// - `None`: create a new `Gate Tiket` animation (drawing first Booth lane `Gardu 1`)
-    /// - `Some((anim_id, kind))`: append an Approach, Booth, or Exit lane to `anim_id`
+    /// - `Some((anim_id, kind))`: append an Approach, Buffer, Connector, Booth, or Exit lane to `anim_id`
     pub drawing_gate_target: Option<(Uuid, DrawingGateKind)>,
     pub new_traffic_gate_name: String,
+    pub new_traffic_gate_preset: twg_shared::traffic_gate::GatePresetKind,
     /// Offset distance (m) used by "+ Duplikat Gardu Sejajar" in `Gate Tiket` Inspector.
     pub gate_parallel_offset_m: f64,
     pub gate_parallel_to_right: bool,
@@ -2313,6 +2324,9 @@ pub struct AppState {
     pub new_traffic_port_name: String,
     pub port_selected_berth_idx: usize,
     pub port_inspector_tab: u8,
+    /// Idle Plot-Editor vessel calibration preview `(anim_id, berth_idx, vessel_idx, is_default_pool)`
+    /// at the berth's docking endpoint — matching `boarding_vessel_preview`.
+    pub port_vessel_preview: Option<(Uuid, usize, usize, bool)>,
     /// Live runtime status snapshots for active `traffic_queue` / `traffic_gridlock` / `traffic_manual` animations.
     pub traffic_queue_live_status: HashMap<Uuid, twg_shared::traffic_queue::TrafficQueueLiveStatus>,
     /// Live runtime status snapshots for active `traffic_diversion` animations.
@@ -2715,8 +2729,10 @@ impl AppState {
             new_traffic_diversion_name: "Pengalihan Arus 1".to_string(),
             drawing_staging_target: None,
             new_traffic_staging_name: "Antrean Berantai 1".to_string(),
+            new_traffic_staging_mode: twg_shared::traffic_staging::StagingLayoutMode::Cascading,
             drawing_gate_target: None,
             new_traffic_gate_name: "Gate Tiket 1".to_string(),
+            new_traffic_gate_preset: twg_shared::traffic_gate::GatePresetKind::TollGate,
             gate_parallel_offset_m: 4.5,
             gate_parallel_to_right: true,
             drawing_boarding_target: None,
@@ -2729,6 +2745,7 @@ impl AppState {
             new_traffic_port_name: "Pelabuhan Gilimanuk".to_string(),
             port_selected_berth_idx: 0,
             port_inspector_tab: 0,
+            port_vessel_preview: None,
             traffic_queue_live_status: HashMap::new(),
             traffic_diversion_live_status: HashMap::new(),
             traffic_staging_live_status: HashMap::new(),
