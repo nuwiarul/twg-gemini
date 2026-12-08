@@ -437,6 +437,7 @@ pub fn draw_top_bar(
                         | ToolMode::DrawTrafficStagingLane
                         | ToolMode::DrawTrafficGateLane
                         | ToolMode::DrawTrafficBoardingLane
+                        | ToolMode::DrawTrafficLinkLane
                         | ToolMode::DrawTrafficPortLane
                 ) && !state.draft_points_lnglat.is_empty()
                 {

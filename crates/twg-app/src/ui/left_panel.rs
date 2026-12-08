@@ -33,6 +33,7 @@ use twg_shared::{
     traffic_boarding::{
         BoardingTargetMode, is_traffic_boarding_anim, parse_traffic_boarding_config,
     },
+    traffic_link::{TrafficLinkMode, is_traffic_link_anim, parse_traffic_link_config},
     traffic_port::{is_traffic_port_anim, parse_traffic_port_config},
 };
 use uuid::Uuid;
@@ -5329,6 +5330,7 @@ fn draw_route_create_card(ui: &mut egui::Ui, state: &mut AppState, editable: boo
             | ToolMode::DrawTrafficStagingLane
             | ToolMode::DrawTrafficGateLane
             | ToolMode::DrawTrafficBoardingLane
+            | ToolMode::DrawTrafficLinkLane
             | ToolMode::DrawTrafficPortLane
     );
     let is_picking_unit = state.tool_mode == ToolMode::PickRouteMarker;
@@ -5957,6 +5959,76 @@ fn draw_route_create_card(ui: &mut egui::Ui, state: &mut AppState, editable: boo
                     );
                 }
                 ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let half_w = ((ui.available_width() - 4.0) * 0.5).max(80.0);
+                    let link_ul_btn = egui::Button::new(
+                        egui::RichText::new("+ Hubung Bongkar")
+                            .size(10.5)
+                            .strong()
+                            .color(egui::Color32::WHITE),
+                    )
+                    .fill(egui::Color32::from_rgb(147, 51, 234))
+                    .min_size(egui::vec2(half_w, 24.0));
+                    if ui
+                        .add_enabled(editable, link_ul_btn)
+                        .on_hover_text(
+                            "Hubungkan jalur bongkar (Ungu) dari 2+ animasi Boarding Kapal menjadi 1 jalur keluar pelabuhan (antre saat bertemu, hilang di akhir jalur hubung)",
+                        )
+                        .clicked()
+                    {
+                        let cnt = state
+                            .anims
+                            .iter()
+                            .filter(|a| is_traffic_link_anim(a))
+                            .count()
+                            + 1;
+                        state.tool_mode = ToolMode::DrawTrafficLinkLane;
+                        state.drawing_link_target = None;
+                        state.new_traffic_link_mode = TrafficLinkMode::UnloadMerge;
+                        state.new_traffic_link_name = format!("Penghubung Bongkar {cnt}");
+                        state.draft_points_lnglat.clear();
+                        state.route_target_marker_id = None;
+                        state.picking_marker_for_anim_id = None;
+                        state.status_banner = Some(
+                            "Penghubung Bongkar Kapal: Gambar jalur keluar gabungan (min 2 titik), tekan Enter — jalur bongkar boarding akan terhubung otomatis!"
+                                .into(),
+                        );
+                    }
+                    let link_gb_btn = egui::Button::new(
+                        egui::RichText::new("+ Gate -> Boarding")
+                            .size(10.5)
+                            .strong()
+                            .color(egui::Color32::WHITE),
+                    )
+                    .fill(egui::Color32::from_rgb(13, 148, 136))
+                    .min_size(egui::vec2(half_w, 24.0));
+                    if ui
+                        .add_enabled(editable, link_gb_btn)
+                        .on_hover_text(
+                            "Hubungkan keluar Gate Tiket Pelabuhan ke jalur Biru Boarding Kapal (menonaktifkan spawn otomatis boarding, memilih jalur Biru kosong, dan mengalah saat cross dengan jalur bongkar)",
+                        )
+                        .clicked()
+                    {
+                        let cnt = state
+                            .anims
+                            .iter()
+                            .filter(|a| is_traffic_link_anim(a))
+                            .count()
+                            + 1;
+                        state.tool_mode = ToolMode::DrawTrafficLinkLane;
+                        state.drawing_link_target = None;
+                        state.new_traffic_link_mode = TrafficLinkMode::GateToBoarding;
+                        state.new_traffic_link_name = format!("Hubung Gate -> Boarding {cnt}");
+                        state.draft_points_lnglat.clear();
+                        state.route_target_marker_id = None;
+                        state.picking_marker_for_anim_id = None;
+                        state.status_banner = Some(
+                            "Penghubung Gate -> Boarding: Gambar jalur hubung dari akhir Gate Tiket ke arah jalur Biru Boarding (min 2 titik), tekan Enter!"
+                                .into(),
+                        );
+                    }
+                });
+                ui.add_space(4.0);
                 let port_btn = egui::Button::new(
                     egui::RichText::new("+ Pelabuhan Terpadu (Gilimanuk)")
                         .size(11.0)
@@ -6154,6 +6226,16 @@ fn draw_ordered_animation_list(
                             }
                             BoardingTargetMode::Building => {
                                 ("MASUK GEDUNG", egui::Color32::from_rgb(124, 58, 237))
+                            }
+                        }
+                    }
+                    AnimCategory::Route if is_traffic_link_anim(a) => {
+                        match parse_traffic_link_config(a).mode {
+                            TrafficLinkMode::UnloadMerge => {
+                                ("HUBUNG BONGKAR", egui::Color32::from_rgb(147, 51, 234))
+                            }
+                            TrafficLinkMode::GateToBoarding => {
+                                ("GATE -> BOARDING", egui::Color32::from_rgb(13, 148, 136))
                             }
                         }
                     }
@@ -6639,6 +6721,21 @@ fn draw_ordered_animation_list(
                                     cfg.spawn_lanes.len(),
                                     cfg.waiting_lanes.len(),
                                     cfg.entry_lanes.len()
+                                ),
+                            }
+                        } else if is_traffic_link_anim(a) {
+                            let cfg = parse_traffic_link_config(a);
+                            match cfg.mode {
+                                TrafficLinkMode::UnloadMerge => format!(
+                                    "Gabung Bongkar  •  {} Boarding -> {} Jalur Keluar",
+                                    cfg.source_anim_ids.len(),
+                                    cfg.corridor_lanes.len()
+                                ),
+                                TrafficLinkMode::GateToBoarding => format!(
+                                    "Gate -> Boarding  •  {} Gate -> {} Boarding ({} Jalur)",
+                                    cfg.source_anim_ids.len(),
+                                    cfg.target_anim_ids.len(),
+                                    cfg.corridor_lanes.len()
                                 ),
                             }
                         } else if is_traffic_port_anim(a) {

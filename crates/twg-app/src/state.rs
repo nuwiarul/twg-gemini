@@ -1204,6 +1204,7 @@ pub enum ToolMode {
     DrawTrafficStagingLane,
     DrawTrafficGateLane,
     DrawTrafficBoardingLane,
+    DrawTrafficLinkLane,
     DrawTrafficPortLane,
     PlaceTrafficLight,
     PlaceBillboard,
@@ -1250,6 +1251,7 @@ impl ToolMode {
             Self::DrawTrafficStagingLane => "Draw Antrean Berantai",
             Self::DrawTrafficGateLane => "Draw Gate Tiket",
             Self::DrawTrafficBoardingLane => "Draw Masuk Kapal / Gedung",
+            Self::DrawTrafficLinkLane => "Draw Penghubung Jalur",
             Self::DrawTrafficPortLane => "Draw Pelabuhan Terpadu",
             Self::PlaceTrafficLight => "Pasang Lampu Merah",
             Self::PlaceBillboard => "Pasang Billboard",
@@ -2018,6 +2020,8 @@ impl PlaybackState {
                 twg_shared::traffic_gate::parse_traffic_gate_config(a).has_playable_setup()
             } else if twg_shared::traffic_boarding::is_traffic_boarding_anim(a) {
                 twg_shared::traffic_boarding::parse_traffic_boarding_config(a).has_playable_setup()
+            } else if twg_shared::traffic_link::is_traffic_link_anim(a) {
+                twg_shared::traffic_link::parse_traffic_link_config(a).has_playable_setup()
             } else if twg_shared::traffic_port::is_traffic_port_anim(a) {
                 twg_shared::traffic_port::parse_traffic_port_config(a).has_playable_setup()
             } else if twg_shared::shoot_anim::is_shoot_anim(a)
@@ -2314,6 +2318,12 @@ pub struct AppState {
     pub new_traffic_boarding_name: String,
     pub boarding_parallel_offset_m: f64,
     pub boarding_parallel_to_right: bool,
+    /// Target when `tool_mode == DrawTrafficLinkLane`:
+    /// - `None`: create a new `traffic_link` animation with mode `new_traffic_link_mode`
+    /// - `Some(anim_id)`: append another editable corridor lane to existing `traffic_link` anim
+    pub drawing_link_target: Option<Uuid>,
+    pub new_traffic_link_name: String,
+    pub new_traffic_link_mode: twg_shared::traffic_link::TrafficLinkMode,
     /// Idle Plot-Editor vessel calibration preview `(anim_id, vessel_pool_idx)` at the docking berth.
     pub boarding_vessel_preview: Option<(Uuid, usize)>,
     pub boarding_vessel_search: String,
@@ -2340,6 +2350,9 @@ pub struct AppState {
     /// Live runtime status snapshots for active `traffic_boarding` animations.
     pub traffic_boarding_live_status:
         HashMap<Uuid, twg_shared::traffic_boarding::TrafficBoardingLiveStatus>,
+    /// Live runtime status snapshots for active `traffic_link` animations.
+    pub traffic_link_live_status:
+        HashMap<Uuid, twg_shared::traffic_link::TrafficLinkLiveStatus>,
     /// Live runtime status snapshots for active `traffic_port` animations.
     pub traffic_port_live_status:
         HashMap<Uuid, twg_shared::traffic_port::TrafficPortLiveStatus>,
@@ -2739,6 +2752,9 @@ impl AppState {
             new_traffic_boarding_name: "Masuk Kapal / Gedung 1".to_string(),
             boarding_parallel_offset_m: 4.0,
             boarding_parallel_to_right: true,
+            drawing_link_target: None,
+            new_traffic_link_name: "Penghubung Bongkar 1".to_string(),
+            new_traffic_link_mode: twg_shared::traffic_link::TrafficLinkMode::UnloadMerge,
             boarding_vessel_preview: None,
             boarding_vessel_search: String::new(),
             drawing_port_target: None,
@@ -2751,6 +2767,7 @@ impl AppState {
             traffic_staging_live_status: HashMap::new(),
             traffic_gate_live_status: HashMap::new(),
             traffic_boarding_live_status: HashMap::new(),
+            traffic_link_live_status: HashMap::new(),
             traffic_port_live_status: HashMap::new(),
             audio_asset_search: String::new(),
             audio_status: HashMap::new(),
@@ -3041,6 +3058,10 @@ impl AppState {
                                 "Masuk Gedung"
                             }
                         }
+                    } else if twg_shared::traffic_link::is_traffic_link_anim(a) {
+                        twg_shared::traffic_link::parse_traffic_link_config(a)
+                            .mode
+                            .label()
                     } else if twg_shared::traffic_port::is_traffic_port_anim(a) {
                         "Pelabuhan Terpadu"
                     } else if twg_shared::particle_anim::is_particle_anim(a) {

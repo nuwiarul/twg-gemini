@@ -893,3 +893,95 @@ fn ninety_degree_orange_turn_with_long_buses_never_deadlocks_and_unloads_regular
     );
     assert!(ship1_departed, "Expected Ship 1 to depart after 30/30 loaded");
 }
+
+#[test]
+fn dedicated_special_spawn_lane_prevents_regular_cars_from_blocking_motorbikes_on_respawn() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let mut w0 = BoardingLane::new(
+        "Antrean 1",
+        vec![pt(anchor, -4.0, -18.0), pt(anchor, -34.0, -18.0)],
+    );
+    w0.is_special = false;
+    let mut w1 = BoardingLane::new(
+        "Antrean Motor",
+        vec![pt(anchor, -4.0, 0.0), pt(anchor, -34.0, 0.0)],
+    );
+    w1.is_special = true;
+
+    let mut ship_a = BoardingVesselEntry::new("models/kapals/ferry_a.glb", "KMP Kapal A", 12);
+    ship_a.special_capacity = 4;
+
+    let mut cfg = TrafficBoardingConfig {
+        target_mode: BoardingTargetMode::Vessel,
+        spawn_lanes: vec![BoardingLane::new(
+            "Spawn 1",
+            vec![pt(anchor, 10.0, 45.0), pt(anchor, 10.0, -18.0)],
+        )],
+        waiting_lanes: vec![w0, w1],
+        entry_lanes: vec![BoardingLane::new(
+            "Masuk 1",
+            vec![pt(anchor, -46.0, -9.0), pt(anchor, -68.0, -9.0)],
+        )],
+        vessel_arrival_geom: vec![pt(anchor, -80.0, -60.0), pt(anchor, -80.0, -9.0)],
+        vessel_departure_geom: vec![pt(anchor, -80.0, -9.0), pt(anchor, -80.0, 60.0)],
+        vehicle_pool: vec![
+            TrafficVehicleEntry {
+                model_path: "models/kendaraans/avanza.glb".into(),
+                name: "Avanza".into(),
+                scale: 1.0,
+                length_m: 4.5,
+                weight: 3.0,
+                rot_y_offset_deg: 0.0,
+            },
+            TrafficVehicleEntry {
+                model_path: "models/kendaraans/motor.glb".into(),
+                name: "Motor".into(),
+                scale: 1.0,
+                length_m: 2.0,
+                weight: 1.0,
+                rot_y_offset_deg: 0.0,
+            },
+        ],
+        special_model_paths: vec!["models/kendaraans/motor.glb".into()],
+        vessel_pool: vec![ship_a],
+        vessel_start_docked: false, // Wait for ship while spawn fills up!
+        spawn_interval_sec: 0.35,
+        approach_speed_mps: 11.0,
+        boarding_speed_mps: 10.0,
+        prefill_waiting_queue: false, // Simulate respawn from empty!
+        ..Default::default()
+    };
+
+    let sp_idx = twg_shared::traffic_boarding::ensure_special_spawn_lane(&mut cfg)
+        .expect("should create dedicated special spawn lane");
+    assert_eq!(sp_idx, 1);
+    assert!(cfg.spawn_lanes[sp_idx].is_special);
+    assert_eq!(cfg.spawn_lanes[sp_idx].geom.len(), 3);
+    assert_eq!(cfg.spawn_lanes[sp_idx].geom[0], cfg.spawn_lanes[0].geom[0]);
+    assert_eq!(cfg.spawn_lanes[sp_idx].geom[2], cfg.waiting_lanes[1].geom[0]);
+
+    let (orange_br, _green_br) =
+        twg_shared::traffic_boarding::preview_auto_boarding_bridges(&cfg, anchor);
+    // Only 1 orange bridge: regular spawn -> regular waiting (special spawn ends right at special waiting start)
+    assert_eq!(orange_br.len(), 1);
+
+    let mut eng = TrafficBoardingSimEngine::new(&cfg, anchor);
+    // Advance while ship is still sailing in (or docked & loading): motorbikes must reach the Gold lane (z ~ 0.0)
+    for step in 1..=250 {
+        eng.advance_to(step as f64 * 0.1, &[]);
+    }
+    let motors_in_gold_lane = eng
+        .active_poses()
+        .iter()
+        .filter(|p| {
+            p.vehicle_id < BOARDING_VESSEL_ID_BASE
+                && p.model_path.contains("motor")
+                && p.z.abs() < 1.5
+                && p.x < -4.0
+        })
+        .count();
+    assert!(
+        motors_in_gold_lane >= 3,
+        "Expected motorbikes to spawn on dedicated special spawn lane and fill Gold lane without being blocked by cars, got {motors_in_gold_lane}"
+    );
+}

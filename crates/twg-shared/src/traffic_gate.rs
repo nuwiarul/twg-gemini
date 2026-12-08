@@ -1309,6 +1309,9 @@ struct CompiledBooth {
     barrier_state: BarrierCycleState,
     open_fraction: f64,
     spawn_cooldown: f64,
+    /// Latched `true` when downstream exit lane or connected Gate->Boarding link is full;
+    /// keeps the boom barrier CLOSED until downstream queue clears!
+    downstream_hold: bool,
 }
 
 impl CompiledBooth {
@@ -1318,7 +1321,7 @@ impl CompiledBooth {
     }
 
     fn lamp_color(&self, free_flow: bool) -> TrafficLightColor {
-        if !self.is_open {
+        if !self.is_open || self.downstream_hold {
             return TrafficLightColor::Red;
         }
         if free_flow {
@@ -1362,6 +1365,14 @@ struct GateVehicle {
     cleared_gate: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct ExternalGateExitVehicle {
+    pub source_port_idx: usize,
+    pub entry: TrafficVehicleEntry,
+    pub speed: f64,
+    pub overflow_s: f64,
+}
+
 /// Deterministic fixed-timestep (30 Hz) engine for `Gate Tiket` (`traffic_gate`).
 #[derive(Debug, Clone)]
 pub struct TrafficGateSimEngine {
@@ -1400,6 +1411,10 @@ pub struct TrafficGateSimEngine {
     applied_events: Vec<(f64, GateLiveAction)>,
     next_event_cursor: usize,
     exit_merge_rr: usize,
+    external_exit_sink: bool,
+    external_exit_blocked_ports: Vec<bool>,
+    external_gate_hold: bool,
+    pending_exit_handoffs: Vec<ExternalGateExitVehicle>,
 
     rng: SplitMix64,
     next_vehicle_id: u64,
@@ -1475,6 +1490,7 @@ impl TrafficGateSimEngine {
                     barrier_state: BarrierCycleState::Closed,
                     open_fraction: 0.0,
                     spawn_cooldown: 0.25 * i as f64,
+                    downstream_hold: false,
                 })
             })
             .collect();
@@ -1568,6 +1584,10 @@ impl TrafficGateSimEngine {
             applied_events: Vec::new(),
             next_event_cursor: 0,
             exit_merge_rr: 0,
+            external_exit_sink: false,
+            external_exit_blocked_ports: Vec::new(),
+            external_gate_hold: false,
+            pending_exit_handoffs: Vec::new(),
             next_vehicle_id: 1,
             sim_time: 0.0,
             render_alpha_sec: 0.0,
@@ -1576,6 +1596,31 @@ impl TrafficGateSimEngine {
             engine.seed_initial();
         }
         engine
+    }
+
+    pub fn set_external_exit_sink(
+        &mut self,
+        enabled: bool,
+        blocked_ports: Vec<bool>,
+        gate_hold: bool,
+    ) {
+        self.external_exit_sink = enabled;
+        self.external_exit_blocked_ports = blocked_ports;
+        self.external_gate_hold = gate_hold;
+        if !enabled {
+            self.pending_exit_handoffs.clear();
+        }
+    }
+
+    fn is_external_port_blocked(&self, port_idx: usize) -> bool {
+        self.external_exit_blocked_ports
+            .get(port_idx)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    pub fn take_exited_vehicles(&mut self) -> Vec<ExternalGateExitVehicle> {
+        std::mem::take(&mut self.pending_exit_handoffs)
     }
 
     fn is_ready(&self) -> bool {
@@ -1597,6 +1642,7 @@ impl TrafficGateSimEngine {
         self.applied_events.clear();
         self.next_event_cursor = 0;
         self.exit_merge_rr = 0;
+        self.pending_exit_handoffs.clear();
         self.rng = SplitMix64::new(self.cfg.seed);
         self.next_vehicle_id = 1;
         self.sim_time = 0.0;
@@ -1615,6 +1661,7 @@ impl TrafficGateSimEngine {
             b.barrier_state = BarrierCycleState::Closed;
             b.open_fraction = 0.0;
             b.spawn_cooldown = 0.25 * i as f64;
+            b.downstream_hold = false;
         }
         if self.is_ready() {
             self.seed_initial();
@@ -3312,17 +3359,87 @@ impl TrafficGateSimEngine {
         self.integrate_vehicles(dt);
     }
 
+    fn update_booth_downstream_hold(&mut self, bi: usize) {
+        let gap = self.cfg.min_safe_gap_m;
+        let gate_s = self.booths[bi].gate_s;
+        // Only treat post-barrier space as blocked if a cleared vehicle is STOPPED/STUCK past the arm
+        let post_barrier_blocked = self.vehicles.iter().any(|v| {
+            v.stage == (GateVehicleStage::Booth { booth_idx: bi })
+                && v.cleared_gate
+                && v.speed < 0.5
+                && (v.s - 0.5 * v.length_m) < gate_s + 5.0 + gap
+        });
+        let ext_hold = self.external_exit_sink && self.external_gate_hold;
+        let has_exits = !self.exit_lanes.is_empty();
+        // Exit lanes are genuinely full only when ALL exit lanes are backed up by stopped/queued cars
+        let exit_full = if has_exits {
+            (0..self.exit_lanes.len()).all(|ei| {
+                let ex_len = self.exit_lanes[ei].poly.total_len;
+                let mut min_rear = ex_len;
+                let mut has_stopped = false;
+                for v in &self.vehicles {
+                    if v.stage == (GateVehicleStage::Exit { exit_idx: ei }) {
+                        min_rear = min_rear.min(v.s - 0.5 * v.length_m);
+                        if v.speed < 0.8 {
+                            has_stopped = true;
+                        }
+                    }
+                }
+                has_stopped && min_rear < 5.0 + gap
+            })
+        } else {
+            self.external_exit_sink && self.is_external_port_blocked(bi)
+        };
+
+        let prev = self.booths[bi].downstream_hold;
+        if !prev {
+            if ext_hold || exit_full || post_barrier_blocked {
+                self.booths[bi].downstream_hold = true;
+            }
+        } else {
+            let exit_cleared = if has_exits {
+                (0..self.exit_lanes.len()).any(|ei| {
+                    let ex_len = self.exit_lanes[ei].poly.total_len;
+                    let mut min_rear = ex_len;
+                    let mut cnt = 0usize;
+                    for v in &self.vehicles {
+                        if v.stage == (GateVehicleStage::Exit { exit_idx: ei }) {
+                            cnt += 1;
+                            min_rear = min_rear.min(v.s - 0.5 * v.length_m);
+                        }
+                    }
+                    let port_blocked =
+                        self.external_exit_sink && self.is_external_port_blocked(ei);
+                    !port_blocked && (cnt == 0 || min_rear >= (ex_len * 0.5).max(10.0 + gap))
+                })
+            } else {
+                !(self.external_exit_sink && self.is_external_port_blocked(bi))
+            };
+            if !ext_hold && !post_barrier_blocked && exit_cleared {
+                self.booths[bi].downstream_hold = false;
+            }
+        }
+    }
+
     fn update_booths_and_barriers(&mut self, dt: f64) {
         let lift_rate = 1.0 / self.cfg.barrier_anim_sec.max(0.15);
         let n_booths = self.booths.len();
 
         for bi in 0..n_booths {
+            self.update_booth_downstream_hold(bi);
             let is_open = self.booths[bi].is_open;
+            let hold_closed = self.booths[bi].downstream_hold;
             let gate_s = self.booths[bi].gate_s;
             let stop_s = (gate_s - 0.9).max(0.5);
 
-            // Emergency Free Flow mode: open booths stay fully raised and immediately clear every car!
+            // Emergency Free Flow mode: open booths stay fully raised unless downstream queue is full!
             if self.free_flow_active && is_open {
+                if hold_closed {
+                    self.booths[bi].open_fraction =
+                        (self.booths[bi].open_fraction - lift_rate * dt).max(0.0);
+                    self.booths[bi].barrier_state = BarrierCycleState::Closed;
+                    continue;
+                }
                 self.booths[bi].open_fraction =
                     (self.booths[bi].open_fraction + lift_rate * dt).min(1.0);
                 self.booths[bi].barrier_state = BarrierCycleState::Closed;
@@ -3372,7 +3489,9 @@ impl TrafficGateSimEngine {
                 BarrierCycleState::Closed => {
                     self.booths[bi].open_fraction =
                         (self.booths[bi].open_fraction - lift_rate * dt).max(0.0);
-                    if let Some((_, vid)) = front_waiting {
+                    if !hold_closed
+                        && let Some((_, vid)) = front_waiting
+                    {
                         let dur = self.sample_service_time_sec(bi);
                         self.booths[bi].barrier_state = BarrierCycleState::Processing {
                             vehicle_id: vid,
@@ -3392,8 +3511,8 @@ impl TrafficGateSimEngine {
                     if !still_present {
                         self.booths[bi].barrier_state = BarrierCycleState::Closed;
                     } else {
-                        let next_rem = remaining_sec - dt;
-                        if next_rem <= 0.0 {
+                        let next_rem = (remaining_sec - dt).max(0.0);
+                        if next_rem <= 0.0 && !hold_closed {
                             self.booths[bi].barrier_state =
                                 BarrierCycleState::Opening { vehicle_id };
                         } else {
@@ -4762,6 +4881,23 @@ impl TrafficGateSimEngine {
                                 desired = desired.min((2.0 * 4.2 * dist).sqrt());
                             }
                         }
+                    } else if self.external_exit_sink && self.is_external_port_blocked(booth_idx) {
+                        let dist = lane_len - (v.s + 0.5 * v.length_m);
+                        if dist <= 0.08 {
+                            desired = 0.0;
+                        } else {
+                            desired = desired.min((2.0 * 4.2 * dist).sqrt());
+                        }
+                    }
+                }
+                GateVehicleStage::Exit { exit_idx } => {
+                    if self.external_exit_sink && self.is_external_port_blocked(exit_idx) {
+                        let dist = lane_len - (v.s + 0.5 * v.length_m);
+                        if dist <= 0.08 {
+                            desired = 0.0;
+                        } else {
+                            desired = desired.min((2.0 * 4.2 * dist).sqrt());
+                        }
                     }
                 }
                 _ => {}
@@ -4770,7 +4906,7 @@ impl TrafficGateSimEngine {
             target_speeds[i] = desired.max(0.0);
         }
 
-        let mut to_remove: Vec<usize> = Vec::new();
+        let mut to_remove: Vec<(usize, Option<usize>)> = Vec::new();
         for i in 0..n {
             let target_v = target_speeds[i];
             let lane_len = self
@@ -4829,6 +4965,11 @@ impl TrafficGateSimEngine {
                     self.stage_entry_clear(GateVehicleStage::Exit { exit_idx }, veh_len)
                 }
                 _ => true,
+            };
+            let ext_port_blocked = match self.vehicles[i].stage {
+                GateVehicleStage::Booth { booth_idx } => self.is_external_port_blocked(booth_idx),
+                GateVehicleStage::Exit { exit_idx } => self.is_external_port_blocked(exit_idx),
+                _ => false,
             };
             let v = &mut self.vehicles[i];
             if target_v > v.speed {
@@ -4915,8 +5056,18 @@ impl TrafficGateSimEngine {
                                 v.speed = 0.0;
                             }
                         }
+                    } else if self.external_exit_sink {
+                        if ext_port_blocked {
+                            let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
+                            if v.s > max_s {
+                                v.s = max_s;
+                                v.speed = 0.0;
+                            }
+                        } else if v.s >= lane_len {
+                            to_remove.push((i, Some(booth_idx)));
+                        }
                     } else if v.s - 0.5 * v.length_m >= lane_len {
-                        to_remove.push(i);
+                        to_remove.push((i, None));
                     }
                 }
                 GateVehicleStage::BridgeBoothToExit { exit_idx, .. } => {
@@ -4930,16 +5081,44 @@ impl TrafficGateSimEngine {
                         }
                     }
                 }
-                GateVehicleStage::Exit { .. } => {
-                    if v.s - 0.5 * v.length_m >= lane_len {
-                        to_remove.push(i);
+                GateVehicleStage::Exit { exit_idx } => {
+                    if self.external_exit_sink {
+                        if ext_port_blocked {
+                            let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
+                            if v.s > max_s {
+                                v.s = max_s;
+                                v.speed = 0.0;
+                            }
+                        } else if v.s >= lane_len {
+                            to_remove.push((i, Some(exit_idx)));
+                        }
+                    } else if v.s - 0.5 * v.length_m >= lane_len {
+                        to_remove.push((i, None));
                     }
                 }
             }
         }
 
-        for idx in to_remove.into_iter().rev() {
-            self.vehicles.swap_remove(idx);
+        let mut handoffs_rev = Vec::new();
+        for (idx, handoff_port) in to_remove.into_iter().rev() {
+            let lane_len = self
+                .poly_for_stage(self.vehicles[idx].stage)
+                .map(|p| p.total_len)
+                .unwrap_or(0.0);
+            let removed = self.vehicles.swap_remove(idx);
+            if let Some(port_idx) = handoff_port
+                && let Some(entry) = self.cfg.vehicle_pool.get(removed.pool_idx).cloned()
+            {
+                handoffs_rev.push(ExternalGateExitVehicle {
+                    source_port_idx: port_idx,
+                    entry,
+                    speed: removed.speed,
+                    overflow_s: (removed.s - lane_len).max(0.0),
+                });
+            }
+        }
+        for h in handoffs_rev.into_iter().rev() {
+            self.pending_exit_handoffs.push(h);
         }
 
         self.enforce_non_overlap();
@@ -5530,7 +5709,7 @@ impl TrafficGateSimEngine {
             // Smooth fade-out at the very end of the final exit lane
             let is_terminal = matches!(v.stage, GateVehicleStage::Exit { .. })
                 || (!has_exits && matches!(v.stage, GateVehicleStage::Booth { .. }) && v.cleared_gate);
-            let fade_scale = if is_terminal {
+            let fade_scale = if is_terminal && !self.external_exit_sink {
                 let rem = poly.total_len - extrap_s;
                 (rem / 2.5).clamp(0.0, 1.0) as f32
             } else {

@@ -29,6 +29,9 @@ use twg_shared::{
         BoardingLaneRef, is_traffic_boarding_anim, parse_traffic_boarding_config,
         write_traffic_boarding_config,
     },
+    traffic_link::{
+        is_traffic_link_anim, parse_traffic_link_config, write_traffic_link_config,
+    },
     traffic_port::{
         PortLaneRef, is_traffic_port_anim, parse_traffic_port_config, write_traffic_port_config,
     },
@@ -249,6 +252,13 @@ pub fn editable_anim_geom(anim: &Anim, traffic_lane_idx: Option<usize>) -> Vec<[
                 .map(|l| l.geom.clone())
                 .unwrap_or_default(),
         }
+    } else if is_traffic_link_anim(anim) {
+        let cfg = parse_traffic_link_config(anim);
+        let idx = traffic_lane_idx.unwrap_or(0);
+        cfg.corridor_lanes
+            .get(idx)
+            .map(|l| l.geom.clone())
+            .unwrap_or_default()
     } else if is_traffic_port_anim(anim) {
         let cfg = parse_traffic_port_config(anim);
         match PortLaneRef::decode(traffic_lane_idx.unwrap_or(0)) {
@@ -438,6 +448,13 @@ pub fn write_editable_anim_geom(
         }
         if updated {
             write_traffic_boarding_config(anim, &cfg);
+        }
+    } else if is_traffic_link_anim(anim) {
+        let mut cfg = parse_traffic_link_config(anim);
+        let idx = traffic_lane_idx.unwrap_or(0);
+        if let Some(l) = cfg.corridor_lanes.get_mut(idx) {
+            l.geom = geom;
+            write_traffic_link_config(anim, &cfg);
         }
     } else if is_traffic_port_anim(anim) {
         let mut cfg = parse_traffic_port_config(anim);
@@ -644,6 +661,32 @@ pub fn hit_test_traffic_lane_index(
         }
         for (i, l) in cfg.exit_lanes.iter().enumerate() {
             check_geom(GateLaneRef::Exit(i).encode(), &l.geom);
+        }
+        return best.map(|(idx, _)| idx);
+    }
+    if is_traffic_link_anim(anim) {
+        let cfg = parse_traffic_link_config(anim);
+        let mut best: Option<(usize, f32)> = None;
+        for (i, l) in cfg.corridor_lanes.iter().enumerate() {
+            if l.geom.len() < 2 {
+                continue;
+            }
+            let projected: Vec<Option<Vec2>> = l
+                .geom
+                .iter()
+                .map(|&pt| {
+                    let w = waypoint_world_pos(state, pt);
+                    camera.world_to_viewport(cam_gtf, w).ok()
+                })
+                .collect();
+            for pair in projected.windows(2) {
+                if let (Some(a), Some(b)) = (pair[0], pair[1]) {
+                    let d = point_to_segment_dist(cursor_px, a, b);
+                    if d <= 14.0 && best.is_none_or(|cur| d < cur.1) {
+                        best = Some((i, d));
+                    }
+                }
+            }
         }
         return best.map(|(idx, _)| idx);
     }
@@ -932,6 +975,31 @@ pub fn hit_test_any_route_line(
             let cfg = parse_traffic_boarding_config(anim);
             for geom in cfg.all_geoms() {
                 let projected: Vec<Option<Vec2>> = geom
+                    .iter()
+                    .map(|&pt| {
+                        let w = waypoint_world_pos(state, pt);
+                        camera.world_to_viewport(cam_gtf, w).ok()
+                    })
+                    .collect();
+                for pair in projected.windows(2) {
+                    if let (Some(a), Some(b)) = (pair[0], pair[1]) {
+                        let d = point_to_segment_dist(cursor_px, a, b);
+                        if d <= 10.5 && best.is_none_or(|cur| d < cur.1) {
+                            best = Some((anim.id, d));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if is_traffic_link_anim(anim) {
+            let cfg = parse_traffic_link_config(anim);
+            for l in &cfg.corridor_lanes {
+                if l.geom.len() < 2 {
+                    continue;
+                }
+                let projected: Vec<Option<Vec2>> = l
+                    .geom
                     .iter()
                     .map(|&pt| {
                         let w = waypoint_world_pos(state, pt);

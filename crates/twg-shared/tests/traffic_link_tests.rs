@@ -1,0 +1,710 @@
+use twg_shared::{
+    geo::GeoAnchor,
+    traffic_anim::TrafficVehicleEntry,
+    traffic_boarding::{
+        BoardingLane, BoardingTargetMode, BoardingVesselEntry, TrafficBoardingConfig,
+        TrafficBoardingSimEngine, VesselActivityMode,
+    },
+    traffic_gate::{
+        GateBoothLane, GatePresetKind, GateSimpleLane, GateTrafficCondition, TrafficGateConfig,
+        TrafficGateSimEngine,
+    },
+    traffic_link::{
+        LinkSourcePort, LinkTargetAvailability, LinkTargetPort, LinkTargetSlot,
+        PriorityLaneSnapshot, TrafficLinkConfig, TrafficLinkMode, TrafficLinkSimEngine,
+        TrafficLinkTopology,
+    },
+};
+use uuid::Uuid;
+
+fn pt(anchor: GeoAnchor, x: f64, z: f64) -> [f64; 3] {
+    let (lng, lat, alt) = anchor.local_to_lng_lat_alt([x as f32, 0.0, z as f32]);
+    [lng, lat, alt]
+}
+
+fn car_entry() -> TrafficVehicleEntry {
+    TrafficVehicleEntry {
+        model_path: "models/kendaraans/avanza.glb".into(),
+        name: "Avanza".into(),
+        scale: 1.0,
+        length_m: 4.5,
+        weight: 1.0,
+        rot_y_offset_deg: 0.0,
+    }
+}
+
+fn make_boarding_cfg(anchor: GeoAnchor, z_offset: f64) -> TrafficBoardingConfig {
+    let mut ship = BoardingVesselEntry::new("models/kapals/ferry.glb", "KMP Ferry", 12);
+    ship.activity_mode = VesselActivityMode::UnloadThenLoad;
+    ship.unload_count = 5;
+
+    TrafficBoardingConfig {
+        target_mode: BoardingTargetMode::Vessel,
+        spawn_lanes: vec![BoardingLane::new(
+            "Spawn 1",
+            vec![pt(anchor, -80.0, z_offset), pt(anchor, -60.0, z_offset)],
+        )],
+        waiting_lanes: vec![
+            BoardingLane::new(
+                "Biru 1",
+                vec![
+                    pt(anchor, -50.0, z_offset - 4.0),
+                    pt(anchor, -20.0, z_offset - 4.0),
+                ],
+            ),
+            BoardingLane::new(
+                "Biru 2",
+                vec![
+                    pt(anchor, -50.0, z_offset + 4.0),
+                    pt(anchor, -20.0, z_offset + 4.0),
+                ],
+            ),
+        ],
+        entry_lanes: vec![BoardingLane::new(
+            "Merah 1",
+            vec![pt(anchor, -10.0, z_offset), pt(anchor, 5.0, z_offset)],
+        )],
+        unload_lanes: vec![BoardingLane::new(
+            "Bongkar 1",
+            vec![
+                pt(anchor, 5.0, z_offset + 8.0),
+                pt(anchor, 35.0, z_offset + 8.0),
+            ],
+        )],
+        vessel_arrival_geom: vec![
+            pt(anchor, 15.0, z_offset - 40.0),
+            pt(anchor, 15.0, z_offset),
+        ],
+        vessel_departure_geom: vec![
+            pt(anchor, 15.0, z_offset),
+            pt(anchor, 15.0, z_offset + 40.0),
+        ],
+        vehicle_pool: vec![car_entry()],
+        vessel_pool: vec![ship],
+        vessel_start_docked: true,
+        vessel_ramp_delay_sec: 0.5,
+        unload_interval_sec: 0.7,
+        boarding_speed_mps: 9.0,
+        approach_speed_mps: 9.0,
+        prefill_waiting_queue: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn unload_merge_unites_two_boarding_unloads_and_queues_safely_until_corridor_end() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let bid_a = Uuid::new_v4();
+    let bid_b = Uuid::new_v4();
+
+    let cfg_a = make_boarding_cfg(anchor, -20.0);
+    let cfg_b = make_boarding_cfg(anchor, 20.0);
+    let mut eng_a = TrafficBoardingSimEngine::new(&cfg_a, anchor);
+    let mut eng_b = TrafficBoardingSimEngine::new(&cfg_b, anchor);
+
+    let link_cfg = TrafficLinkConfig {
+        mode: TrafficLinkMode::UnloadMerge,
+        source_anim_ids: vec![bid_a, bid_b],
+        target_anim_ids: Vec::new(),
+        corridor_lanes: vec![BoardingLane::new(
+            "Keluar Gabungan",
+            vec![pt(anchor, 55.0, 8.0), pt(anchor, 115.0, 8.0)],
+        )],
+        cruise_speed_mps: 8.5,
+        min_safe_gap_m: 2.0,
+        ..Default::default()
+    };
+
+    let topo = TrafficLinkTopology {
+        sources: vec![
+            LinkSourcePort {
+                anim_id: bid_a,
+                port_idx: 0,
+                poly_pts: vec![[5.0, 0.0, -12.0], [35.0, 0.0, -12.0]],
+            },
+            LinkSourcePort {
+                anim_id: bid_b,
+                port_idx: 0,
+                poly_pts: vec![[5.0, 0.0, 28.0], [35.0, 0.0, 28.0]],
+            },
+        ],
+        targets: Vec::new(),
+    };
+
+    let mut link_eng = TrafficLinkSimEngine::new(&link_cfg, &topo, anchor);
+
+    let mut saw_active_in_corridor = false;
+    for step in 1..=600 {
+        let t = step as f64 * 0.1;
+        eng_a.set_external_unload_sink(true, link_eng.is_source_blocked(bid_a, 0));
+        eng_b.set_external_unload_sink(true, link_eng.is_source_blocked(bid_b, 0));
+
+        eng_a.advance_to(t, &[]);
+        eng_b.advance_to(t, &[]);
+
+        for ul in eng_a.take_unloaded_vehicles() {
+            assert!(link_eng.accept_from_source(
+                bid_a,
+                ul.unload_lane_idx,
+                ul.entry,
+                ul.speed,
+                ul.overflow_s
+            ));
+        }
+        for ul in eng_b.take_unloaded_vehicles() {
+            assert!(link_eng.accept_from_source(
+                bid_b,
+                ul.unload_lane_idx,
+                ul.entry,
+                ul.speed,
+                ul.overflow_s
+            ));
+        }
+
+        link_eng.advance_to(t, None, &[]);
+        let poses = link_eng.active_poses();
+        if poses.len() >= 2 {
+            saw_active_in_corridor = true;
+            // Verify vehicles on the shared corridor maintain safe non-overlapping distance
+            let cor_xs: Vec<f32> = poses
+                .iter()
+                .filter(|p| p.x > 56.0 && p.x < 114.0 && (p.z - 8.0).abs() < 0.5)
+                .map(|p| p.x)
+                .collect();
+            for i in 0..cor_xs.len() {
+                for j in (i + 1)..cor_xs.len() {
+                    let dx = (cor_xs[i] - cor_xs[j]).abs();
+                    assert!(
+                        dx >= 4.5,
+                        "Two vehicles overlapped on UnloadMerge corridor: dx={dx:.2}m at t={t:.1}s"
+                    );
+                }
+            }
+        }
+        if link_eng.live_status().total_transferred >= 10 {
+            break;
+        }
+    }
+
+    assert!(
+        saw_active_in_corridor,
+        "Expected multiple unloaded vehicles from both boarding anims inside shared corridor"
+    );
+    assert_eq!(
+        link_eng.live_status().total_transferred,
+        10,
+        "Expected all 5 + 5 = 10 unloaded vehicles from both ships to exit at end of UnloadMerge corridor"
+    );
+}
+
+#[test]
+fn gate_to_boarding_disables_internal_spawn_and_routes_to_empty_blue_waiting_lane() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let gate_id = Uuid::new_v4();
+    let board_id = Uuid::new_v4();
+
+    let gate_cfg = TrafficGateConfig {
+        preset: GatePresetKind::PortTicketGate,
+        initial_condition: GateTrafficCondition::Smooth,
+        booth_lanes: vec![GateBoothLane::new(
+            "Gardu 1",
+            vec![pt(anchor, -120.0, 0.0), pt(anchor, -95.0, 0.0)],
+        )],
+        exit_lanes: vec![GateSimpleLane::new(
+            "Keluar Gate 1",
+            vec![pt(anchor, -90.0, 0.0), pt(anchor, -70.0, 0.0)],
+        )],
+        vehicle_pool: vec![car_entry()],
+        exit_speed_mps: 10.0,
+        ..Default::default()
+    };
+
+    let mut board_cfg = make_boarding_cfg(anchor, 0.0);
+    board_cfg.vessel_start_docked = false; // Keep ship away so Blue lanes fill up and we can inspect both lanes!
+    board_cfg.vessel_arrival_geom = vec![pt(anchor, 200.0, -300.0), pt(anchor, 15.0, 0.0)];
+    board_cfg.vessel_speed_mps = 2.0;
+
+    let mut gate_eng = TrafficGateSimEngine::new(&gate_cfg, anchor);
+    let mut board_eng = TrafficBoardingSimEngine::new(&board_cfg, anchor);
+    board_eng.set_external_spawn_feed(true);
+
+    // Internal spawn & prefill MUST be disabled immediately when connected to Gate!
+    assert_eq!(
+        board_eng
+            .waiting_lane_metrics()
+            .iter()
+            .map(|(_, _, c, _)| *c)
+            .sum::<usize>(),
+        0,
+        "Boarding connected to Gate must start with 0 prefilled vehicles"
+    );
+
+    let link_cfg = TrafficLinkConfig {
+        mode: TrafficLinkMode::GateToBoarding,
+        source_anim_ids: vec![gate_id],
+        target_anim_ids: vec![board_id],
+        corridor_lanes: vec![BoardingLane::new(
+            "Hubung Gate -> Boarding",
+            vec![pt(anchor, -68.0, 0.0), pt(anchor, -56.0, 0.0)],
+        )],
+        cruise_speed_mps: 10.0,
+        min_safe_gap_m: 2.0,
+        ..Default::default()
+    };
+
+    let topo = TrafficLinkTopology {
+        sources: vec![LinkSourcePort {
+            anim_id: gate_id,
+            port_idx: 0,
+            poly_pts: vec![[-90.0, 0.0, 0.0], [-70.0, 0.0, 0.0]],
+        }],
+        targets: vec![
+            LinkTargetPort {
+                anim_id: board_id,
+                wait_idx: 0,
+                is_special: false,
+                poly_pts: vec![[-50.0, 0.0, -4.0], [-20.0, 0.0, -4.0]],
+            },
+            LinkTargetPort {
+                anim_id: board_id,
+                wait_idx: 1,
+                is_special: false,
+                poly_pts: vec![[-50.0, 0.0, 4.0], [-20.0, 0.0, 4.0]],
+            },
+        ],
+    };
+
+    let mut link_eng = TrafficLinkSimEngine::new(&link_cfg, &topo, anchor);
+
+    for step in 1..=350 {
+        let t = step as f64 * 0.1;
+        gate_eng.set_external_exit_sink(
+            true,
+            vec![link_eng.is_source_blocked(gate_id, 0)],
+            link_eng.gate_should_hold(gate_id),
+        );
+        gate_eng.advance_to(t, &[]);
+        board_eng.advance_to(t, &[]);
+
+        for ex in gate_eng.take_exited_vehicles() {
+            link_eng.accept_from_source(
+                gate_id,
+                ex.source_port_idx,
+                ex.entry,
+                ex.speed,
+                ex.overflow_s,
+            );
+        }
+
+        let mut avail = LinkTargetAvailability::default();
+        for (wi, is_spec, cnt, free_m) in board_eng.waiting_lane_metrics() {
+            avail.slots.push(LinkTargetSlot {
+                anim_id: board_id,
+                wait_idx: wi,
+                is_special: is_spec,
+                count: cnt,
+                free_m,
+            });
+        }
+        let (paths, has_split) = board_eng.special_split_rule();
+        avail.special_rules.push((board_id, paths, has_split));
+
+        link_eng.advance_to(t, Some(&avail), &[]);
+        for d in link_eng.take_delivered_vehicles() {
+            board_eng.accept_external_waiting_vehicle(d.wait_idx, &d.entry, d.speed, d.overflow_s);
+        }
+    }
+
+    let metrics = board_eng.waiting_lane_metrics();
+    assert_eq!(metrics.len(), 2);
+    assert!(
+        metrics[0].2 >= 1 && metrics[1].2 >= 1,
+        "Expected Gate->Boarding link to distribute arriving vehicles across BOTH Blue waiting lanes (finding empty/shorter Blue lanes), got counts: lane0={}, lane1={}",
+        metrics[0].2,
+        metrics[1].2
+    );
+}
+
+#[test]
+fn gate_to_boarding_yields_at_crossing_giving_priority_to_unload_lane() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let gate_id = Uuid::new_v4();
+    let board_id = Uuid::new_v4();
+
+    // GateToBoarding corridor runs North-South at x = 20, z = -30..+30 (crosses z = 0 at s = 30.0)
+    let link_cfg = TrafficLinkConfig {
+        mode: TrafficLinkMode::GateToBoarding,
+        source_anim_ids: vec![gate_id],
+        target_anim_ids: vec![board_id],
+        corridor_lanes: vec![BoardingLane::new(
+            "Gate->Boarding Cross",
+            vec![pt(anchor, 20.0, -30.0), pt(anchor, 20.0, 30.0)],
+        )],
+        cruise_speed_mps: 9.0,
+        min_safe_gap_m: 2.0,
+        crossing_yield_margin_m: 16.0,
+    };
+
+    let topo = TrafficLinkTopology {
+        sources: vec![LinkSourcePort {
+            anim_id: gate_id,
+            port_idx: 0,
+            poly_pts: vec![[20.0, 0.0, -45.0], [20.0, 0.0, -30.0]],
+        }],
+        targets: vec![LinkTargetPort {
+            anim_id: board_id,
+            wait_idx: 0,
+            is_special: false,
+            poly_pts: vec![[20.0, 0.0, 30.0], [20.0, 0.0, 60.0]],
+        }],
+    };
+
+    let mut link_eng = TrafficLinkSimEngine::new(&link_cfg, &topo, anchor);
+    assert!(link_eng.accept_from_source(gate_id, 0, car_entry(), 9.0, 18.0));
+
+    let avail = LinkTargetAvailability {
+        slots: vec![LinkTargetSlot {
+            anim_id: board_id,
+            wait_idx: 0,
+            is_special: false,
+            count: 0,
+            free_m: 30.0,
+        }],
+        special_rules: vec![(board_id, Vec::new(), false)],
+    };
+
+    // Priority Unload / UnloadMerge lane runs West-East at x = 0..40, z = 0 (crosses x = 20 at prio_s = 20.0)
+    // Priority vehicle is approaching the crossing at prio_s = 14.0!
+    let prio_busy = vec![PriorityLaneSnapshot {
+        pts: vec![[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]],
+        vehicles: vec![(14.0, 4.5, 8.0)],
+    }];
+
+    for step in 1..=40 {
+        link_eng.advance_to(step as f64 * 0.1, Some(&avail), &prio_busy);
+    }
+
+    let st_busy = link_eng.live_status();
+    let poses_busy = link_eng.active_poses();
+    assert_eq!(poses_busy.len(), 1);
+    assert!(
+        st_busy.yielding_at_crossing >= 1,
+        "Expected GateToBoarding vehicle to yield when Unload lane is occupied at crossing"
+    );
+    assert!(
+        poses_busy[0].z < -1.0,
+        "Expected GateToBoarding vehicle to stop BEFORE the z=0 crossing, got z={:.2}",
+        poses_busy[0].z
+    );
+
+    // Now the priority unloading vehicle has cleared the crossing (prio_s = 32.0)!
+    let prio_clear = vec![PriorityLaneSnapshot {
+        pts: vec![[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]],
+        vehicles: vec![(32.0, 4.5, 8.0)],
+    }];
+
+    for step in 41..=100 {
+        link_eng.advance_to(step as f64 * 0.1, Some(&avail), &prio_clear);
+    }
+
+    let delivered = link_eng.take_delivered_vehicles();
+    assert_eq!(
+        delivered.len(),
+        1,
+        "Expected GateToBoarding vehicle to resume after Unload vehicle cleared and reach target boarding lane"
+    );
+}
+
+#[test]
+fn mid_corridor_gate_exit_snaps_without_looping_back_to_start() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let gate_id = Uuid::new_v4();
+    let board_id = Uuid::new_v4();
+
+    // Corridor runs West -> East from x=0 to x=60 at z=0.
+    // Exit 1 snaps to start (0, 0); Exit 2 snaps to MIDDLE (35, 0)!
+    let link_cfg = TrafficLinkConfig {
+        mode: TrafficLinkMode::GateToBoarding,
+        source_anim_ids: vec![gate_id],
+        target_anim_ids: vec![board_id],
+        corridor_lanes: vec![BoardingLane::new(
+            "Corridor",
+            vec![pt(anchor, 0.0, 0.0), pt(anchor, 60.0, 0.0)],
+        )],
+        cruise_speed_mps: 9.0,
+        min_safe_gap_m: 2.0,
+        ..Default::default()
+    };
+
+    let topo = TrafficLinkTopology {
+        sources: vec![
+            LinkSourcePort {
+                anim_id: gate_id,
+                port_idx: 0,
+                poly_pts: vec![[0.0, 0.0, 30.0], [0.0, 0.0, 0.0]],
+            },
+            LinkSourcePort {
+                anim_id: gate_id,
+                port_idx: 1,
+                poly_pts: vec![[35.0, 0.0, 30.0], [35.0, 0.0, 0.2]],
+            },
+        ],
+        targets: vec![LinkTargetPort {
+            anim_id: board_id,
+            wait_idx: 0,
+            is_special: false,
+            poly_pts: vec![[60.0, 0.0, 0.0], [90.0, 0.0, 0.0]],
+        }],
+    };
+
+    let mut link_eng = TrafficLinkSimEngine::new(&link_cfg, &topo, anchor);
+    // Inject a car from Exit 2 (port_idx = 1): it MUST enter directly at x ~ 35.0 (mid-corridor),
+    // NOT loop back to x = 0!
+    assert!(link_eng.accept_from_source(gate_id, 1, car_entry(), 8.0, 0.0));
+    let poses = link_eng.active_poses();
+    assert_eq!(poses.len(), 1);
+    assert!(
+        (poses[0].x - 35.0).abs() < 1.0 && poses[0].z.abs() < 0.5,
+        "Expected Exit 2 vehicle to snap directly onto mid-corridor at (35, 0), got ({:.2}, {:.2})",
+        poses[0].x,
+        poses[0].z
+    );
+}
+
+#[test]
+fn crossing_queue_across_multiple_blue_exit_bridges_never_overlaps() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let gate_id = Uuid::new_v4();
+    let board_id = Uuid::new_v4();
+
+    let link_cfg = TrafficLinkConfig {
+        mode: TrafficLinkMode::GateToBoarding,
+        source_anim_ids: vec![gate_id],
+        target_anim_ids: vec![board_id],
+        corridor_lanes: vec![BoardingLane::new(
+            "Corridor",
+            vec![pt(anchor, 0.0, 0.0), pt(anchor, 40.0, 0.0)],
+        )],
+        cruise_speed_mps: 9.0,
+        min_safe_gap_m: 2.0,
+        crossing_yield_margin_m: 16.0,
+    };
+
+    let topo = TrafficLinkTopology {
+        sources: vec![LinkSourcePort {
+            anim_id: gate_id,
+            port_idx: 0,
+            poly_pts: vec![[-20.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+        }],
+        targets: vec![
+            LinkTargetPort {
+                anim_id: board_id,
+                wait_idx: 0,
+                is_special: false,
+                poly_pts: vec![[62.0, 0.0, -6.0], [92.0, 0.0, -6.0]],
+            },
+            LinkTargetPort {
+                anim_id: board_id,
+                wait_idx: 1,
+                is_special: false,
+                poly_pts: vec![[62.0, 0.0, 6.0], [92.0, 0.0, 6.0]],
+            },
+        ],
+    };
+
+    let mut link_eng = TrafficLinkSimEngine::new(&link_cfg, &topo, anchor);
+    let avail = LinkTargetAvailability {
+        slots: vec![
+            LinkTargetSlot {
+                anim_id: board_id,
+                wait_idx: 0,
+                is_special: false,
+                count: 0,
+                free_m: 30.0,
+            },
+            LinkTargetSlot {
+                anim_id: board_id,
+                wait_idx: 1,
+                is_special: false,
+                count: 0,
+                free_m: 30.0,
+            },
+        ],
+        special_rules: vec![(board_id, Vec::new(), false)],
+    };
+
+    // Unload lane crosses right through the ExitBridge fan-out at x = 50!
+    let prio_busy = vec![PriorityLaneSnapshot {
+        pts: vec![[50.0, 0.0, -20.0], [50.0, 0.0, 20.0]],
+        vehicles: vec![(14.0, 4.5, 8.0)],
+    }];
+
+    // Feed 4 vehicles spaced along the corridor heading into the 2 Blue ExitBridges
+    let mut injected = 0usize;
+    for step in 1..=90 {
+        let t = step as f64 * 0.1;
+        if injected < 4 && !link_eng.is_source_blocked(gate_id, 0) {
+            if link_eng.accept_from_source(gate_id, 0, car_entry(), 8.0, 0.0) {
+                injected += 1;
+            }
+        }
+        link_eng.advance_to(t, Some(&avail), &prio_busy);
+
+        let poses = link_eng.active_poses();
+        for i in 0..poses.len() {
+            for j in (i + 1)..poses.len() {
+                let d = ((poses[i].x - poses[j].x).powi(2) + (poses[i].z - poses[j].z).powi(2)).sqrt();
+                assert!(
+                    d >= 4.5,
+                    "Vehicles stacked/overlapped while queuing for crossing at t={t:.1}s: d={d:.2}m (p1=({:.1},{:.1}), p2=({:.1},{:.1}))",
+                    poses[i].x,
+                    poses[i].z,
+                    poses[j].x,
+                    poses[j].z
+                );
+            }
+        }
+    }
+    assert!(
+        injected >= 3,
+        "Expected at least 3 vehicles queued safely behind the busy crossing, got {injected}"
+    );
+}
+
+#[test]
+fn gate_barrier_stays_closed_when_downstream_queue_is_full_until_cleared() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let gate_id = Uuid::new_v4();
+    let board_id = Uuid::new_v4();
+
+    let gate_cfg = TrafficGateConfig {
+        preset: GatePresetKind::PortTicketGate,
+        initial_condition: GateTrafficCondition::Smooth,
+        booth_lanes: vec![GateBoothLane::new(
+            "Gardu 1",
+            vec![pt(anchor, -70.0, 0.0), pt(anchor, -45.0, 0.0)],
+        )],
+        exit_lanes: vec![GateSimpleLane::new(
+            "Keluar Gate 1",
+            vec![pt(anchor, -42.0, 0.0), pt(anchor, -25.0, 0.0)],
+        )],
+        vehicle_pool: vec![car_entry()],
+        exit_speed_mps: 10.0,
+        ..Default::default()
+    };
+
+    let link_cfg = TrafficLinkConfig {
+        mode: TrafficLinkMode::GateToBoarding,
+        source_anim_ids: vec![gate_id],
+        target_anim_ids: vec![board_id],
+        corridor_lanes: vec![BoardingLane::new(
+            "Hubung Pendek",
+            vec![pt(anchor, -24.5, 0.0), pt(anchor, -10.0, 0.0)],
+        )],
+        cruise_speed_mps: 10.0,
+        min_safe_gap_m: 2.0,
+        ..Default::default()
+    };
+
+    let topo = TrafficLinkTopology {
+        sources: vec![LinkSourcePort {
+            anim_id: gate_id,
+            port_idx: 0,
+            poly_pts: vec![[-42.0, 0.0, 0.0], [-25.0, 0.0, 0.0]],
+        }],
+        targets: vec![LinkTargetPort {
+            anim_id: board_id,
+            wait_idx: 0,
+            is_special: false,
+            poly_pts: vec![[-10.0, 0.0, 0.0], [20.0, 0.0, 0.0]],
+        }],
+    };
+
+    let mut gate_eng = TrafficGateSimEngine::new(&gate_cfg, anchor);
+    let mut link_eng = TrafficLinkSimEngine::new(&link_cfg, &topo, anchor);
+
+    // Phase 1: Blue waiting lane is FULL (free_m = 0.0) -> corridor fills up -> Gate barrier MUST close & hold!
+    let full_avail = LinkTargetAvailability {
+        slots: vec![LinkTargetSlot {
+            anim_id: board_id,
+            wait_idx: 0,
+            is_special: false,
+            count: 10,
+            free_m: 0.0,
+        }],
+        special_rules: vec![(board_id, Vec::new(), false)],
+    };
+
+    let mut saw_hold_and_closed = false;
+    for step in 1..=300 {
+        let t = step as f64 * 0.1;
+        gate_eng.set_external_exit_sink(
+            true,
+            vec![link_eng.is_source_blocked(gate_id, 0)],
+            link_eng.gate_should_hold(gate_id),
+        );
+        gate_eng.advance_to(t, &[]);
+        for ex in gate_eng.take_exited_vehicles() {
+            link_eng.accept_from_source(
+                gate_id,
+                ex.source_port_idx,
+                ex.entry,
+                ex.speed,
+                ex.overflow_s,
+            );
+        }
+        link_eng.advance_to(t, Some(&full_avail), &[]);
+        if link_eng.gate_should_hold(gate_id) {
+            let barriers = gate_eng.barrier_poses();
+            if barriers[0].open_fraction <= 0.05 {
+                saw_hold_and_closed = true;
+            }
+        }
+    }
+    assert!(
+        saw_hold_and_closed,
+        "Expected Gate boom barrier to stay CLOSED when downstream Gate->Boarding corridor is full!"
+    );
+
+    // Phase 2: Blue waiting lane opens up (free_m = 200.0) -> corridor drains -> Gate barrier MUST reopen!
+    let open_avail = LinkTargetAvailability {
+        slots: vec![LinkTargetSlot {
+            anim_id: board_id,
+            wait_idx: 0,
+            is_special: false,
+            count: 0,
+            free_m: 200.0,
+        }],
+        special_rules: vec![(board_id, Vec::new(), false)],
+    };
+
+    let mut saw_reopened = false;
+    for step in 301..=550 {
+        let t = step as f64 * 0.1;
+        gate_eng.set_external_exit_sink(
+            true,
+            vec![link_eng.is_source_blocked(gate_id, 0)],
+            link_eng.gate_should_hold(gate_id),
+        );
+        gate_eng.advance_to(t, &[]);
+        for ex in gate_eng.take_exited_vehicles() {
+            link_eng.accept_from_source(
+                gate_id,
+                ex.source_port_idx,
+                ex.entry,
+                ex.speed,
+                ex.overflow_s,
+            );
+        }
+        link_eng.advance_to(t, Some(&open_avail), &[]);
+        let _ = link_eng.take_delivered_vehicles();
+        if !link_eng.gate_should_hold(gate_id) && gate_eng.barrier_poses()[0].open_fraction >= 0.6 {
+            saw_reopened = true;
+            break;
+        }
+    }
+    assert!(
+        saw_reopened,
+        "Expected Gate boom barrier to reopen once downstream corridor & exit queue cleared!"
+    );
+}

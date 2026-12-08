@@ -60,7 +60,11 @@ use twg_shared::{
     traffic_boarding::{
         BoardingLane, BoardingLaneRef, BoardingLiveAction, BoardingTargetMode,
         BoardingVesselEntry, VesselActivityMode, VesselOrderMode, build_parallel_boarding_lane,
-        is_traffic_boarding_anim, parse_traffic_boarding_config, write_traffic_boarding_config,
+        ensure_special_spawn_lane, is_traffic_boarding_anim, parse_traffic_boarding_config,
+        write_traffic_boarding_config,
+    },
+    traffic_link::{
+        TrafficLinkMode, is_traffic_link_anim, parse_traffic_link_config, write_traffic_link_config,
     },
     traffic_port::{
         PortAlertStatus, PortLiveAction, is_traffic_port_anim, parse_traffic_port_config,
@@ -187,6 +191,19 @@ pub fn draw_right_panel(
                                     BoardingTargetMode::Building => (
                                         "MASUK GEDUNG",
                                         egui::Color32::from_rgb(124, 58, 237),
+                                    ),
+                                }
+                            } else if let Some(a) =
+                                anim_ref.filter(|a| is_traffic_link_anim(a))
+                            {
+                                match parse_traffic_link_config(a).mode {
+                                    TrafficLinkMode::UnloadMerge => (
+                                        "HUBUNG BONGKAR",
+                                        egui::Color32::from_rgb(147, 51, 234),
+                                    ),
+                                    TrafficLinkMode::GateToBoarding => (
+                                        "GATE -> BOARDING",
+                                        egui::Color32::from_rgb(13, 148, 136),
                                     ),
                                 }
                             } else if anim_ref.is_some_and(is_traffic_port_anim) {
@@ -5380,6 +5397,9 @@ fn draw_anim_inspector(
         draw_traffic_boarding_inspector_cards(
             ui, state, tcam, playback, route_edit, &mut a, editable,
         );
+    } else if is_traffic_link_anim(&a) {
+        draw_editor_preview_card(ui, state, playback, route_edit, &a);
+        draw_traffic_link_inspector_cards(ui, state, route_edit, &mut a, editable);
     } else if is_traffic_port_anim(&a) {
         draw_editor_preview_card(ui, state, playback, route_edit, &a);
         super::traffic_port_inspector::draw_traffic_port_inspector_cards(
@@ -18394,7 +18414,9 @@ fn draw_boarding_lane_group_card(
             let len_m = route_total_length_m(&lanes[idx].geom);
             let n_pts = lanes[idx].geom.len();
 
-            let is_spec_lane = kind == DrawingBoardingKind::Waiting && lanes[idx].is_special;
+            let is_spec_lane =
+                matches!(kind, DrawingBoardingKind::Waiting | DrawingBoardingKind::Spawn)
+                    && lanes[idx].is_special;
             egui::Frame::new()
                 .fill(if is_ed {
                     egui::Color32::from_rgb(14, 38, 52)
@@ -18445,30 +18467,43 @@ fn draw_boarding_lane_group_card(
                                 .color(egui::Color32::from_rgb(148, 163, 184)),
                         );
                     });
-                    if kind == DrawingBoardingKind::Waiting {
+                    if matches!(kind, DrawingBoardingKind::Waiting | DrawingBoardingKind::Spawn) {
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
+                            let (label_txt, hover_txt) = if kind == DrawingBoardingKind::Spawn {
+                                (
+                                    if is_spec_lane {
+                                        "Jalur Spawn Khusus (Motor / Anti-Blokir)"
+                                    } else {
+                                        "Tandai Spawn Khusus (mis. Motor)"
+                                    },
+                                    "Aktifkan agar kendaraan khusus muncul di jalur ini dan tidak terblokir antrean kendaraan biasa",
+                                )
+                            } else {
+                                (
+                                    if is_spec_lane {
+                                        "Jalur Kendaraan Khusus (Dimuat di Akhir)"
+                                    } else {
+                                        "Tandai Jalur Khusus (mis. Motor)"
+                                    },
+                                    "Aktifkan agar garis ini (kuning emas di peta) khusus dilewati jenis kendaraan terfilter dan dimuat terakhir setelah kuota kendaraan biasa penuh",
+                                )
+                            };
                             if ui
                                 .add_enabled(
                                     editable,
                                     egui::Checkbox::new(
                                         &mut lanes[idx].is_special,
-                                        egui::RichText::new(if is_spec_lane {
-                                            "Jalur Kendaraan Khusus (Dimuat di Akhir)"
-                                        } else {
-                                            "Tandai Jalur Khusus (mis. Motor)"
-                                        })
-                                        .size(9.5)
-                                        .color(if is_spec_lane {
-                                            egui::Color32::from_rgb(253, 224, 71)
-                                        } else {
-                                            egui::Color32::from_rgb(148, 163, 184)
-                                        }),
+                                        egui::RichText::new(label_txt)
+                                            .size(9.5)
+                                            .color(if is_spec_lane {
+                                                egui::Color32::from_rgb(253, 224, 71)
+                                            } else {
+                                                egui::Color32::from_rgb(148, 163, 184)
+                                            }),
                                     ),
                                 )
-                                .on_hover_text(
-                                    "Aktifkan agar garis ini (kuning emas di peta) khusus dilewati jenis kendaraan terfilter dan dimuat terakhir setelah kuota kendaraan biasa penuh",
-                                )
+                                .on_hover_text(hover_txt)
                                 .changed()
                             {
                                 *cfg_changed = true;
@@ -18615,6 +18650,39 @@ fn draw_traffic_boarding_inspector_cards(
         }
     });
 
+    // Info banner if this Boarding animation is currently fed by an active Gate -> Boarding link
+    let fed_by_gate_link_name = state.anims.iter().find_map(|other| {
+        if is_traffic_link_anim(other) {
+            let lc = parse_traffic_link_config(other);
+            if lc.mode == TrafficLinkMode::GateToBoarding
+                && lc.has_playable_setup()
+                && lc.target_anim_ids.contains(&a.id)
+            {
+                return Some(other.name.clone());
+            }
+        }
+        None
+    });
+    if let Some(link_name) = fed_by_gate_link_name {
+        egui::Frame::new()
+            .fill(egui::Color32::from_rgb(17, 54, 52))
+            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(20, 184, 166)))
+            .corner_radius(5.0)
+            .inner_margin(egui::Margin::same(6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Terhubung ke Gate Tiket via '{}': Spawn otomatis Pink dinonaktifkan, jalur Biru menunggu kendaraan dari Gate Tiket.",
+                        link_name
+                    ))
+                    .size(9.5)
+                    .color(egui::Color32::from_rgb(153, 246, 228)),
+                );
+            });
+        ui.add_space(4.0);
+    }
+
     // 2. Pink Spawn Lanes (1+)
     draw_boarding_lane_group_card(
         ui,
@@ -18636,6 +18704,7 @@ fn draw_traffic_boarding_inspector_cards(
     );
 
     // 3. Blue Waiting Lanes (1+ with 1-click parallel duplicate & optional Special Lane marking!)
+    let had_special_wait = cfg.waiting_lanes.iter().any(|l| l.enabled && l.is_special);
     draw_boarding_lane_group_card(
         ui,
         state,
@@ -18654,6 +18723,12 @@ fn draw_traffic_boarding_inspector_cards(
         |i| BoardingLaneRef::Waiting(i).encode(),
         "Masuk Kapal/Gedung: Gambar Jalur Antrean / Waiting (Biru, min 2 titik), tekan Enter.",
     );
+    if !had_special_wait
+        && cfg.waiting_lanes.iter().any(|l| l.enabled && l.is_special)
+        && ensure_special_spawn_lane(&mut cfg).is_some()
+    {
+        cfg_changed = true;
+    }
 
     // 3b. Special Vehicle Filter Checklist (appears automatically when >= 1 Blue Waiting Lane is marked Special!)
     if cfg.waiting_lanes.iter().any(|l| l.is_special) {
@@ -18766,6 +18841,69 @@ fn draw_traffic_boarding_inspector_cards(
                             .size(9.0)
                             .color(egui::Color32::from_rgb(251, 146, 60)),
                         );
+                    }
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.add_space(3.0);
+                    if let Some(sp_idx) = cfg
+                        .spawn_lanes
+                        .iter()
+                        .position(|l| l.enabled && l.is_special && l.is_valid())
+                    {
+                        let sp_enc = BoardingLaneRef::Spawn(sp_idx).encode();
+                        let is_ed_sp = route_edit.is_editing(a.id)
+                            && route_edit.traffic_lane_idx == Some(sp_enc);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Jalur Spawn Khusus aktif: {} (terpisah dari kendaraan biasa).",
+                                cfg.spawn_lanes[sp_idx].name
+                            ))
+                            .size(9.5)
+                            .color(egui::Color32::from_rgb(134, 239, 172)),
+                        );
+                        if editable {
+                            ui.add_space(2.0);
+                            if ui
+                                .small_button(if is_ed_sp {
+                                    "Selesai Edit Jalur Spawn Khusus"
+                                } else {
+                                    "Edit Titik Jalur Spawn Khusus"
+                                })
+                                .clicked()
+                            {
+                                if is_ed_sp {
+                                    route_edit.clear();
+                                } else {
+                                    state.traffic_scale_preview = None;
+                                    route_edit.editing_anim_id = Some(a.id);
+                                    route_edit.traffic_lane_idx = Some(sp_enc);
+                                    route_edit.selected_waypoint = None;
+                                    route_edit.add_point_on_map_mode = false;
+                                }
+                            }
+                        }
+                    } else if editable {
+                        ui.label(
+                            egui::RichText::new(
+                                "Buat jalur spawn terpisah dari awal Spawn ke awal Garis Khusus agar motor tidak terblokir antrean mobil.",
+                            )
+                            .size(9.0)
+                            .color(egui::Color32::from_rgb(148, 163, 184)),
+                        );
+                        if ui
+                            .small_button("+ Buat Jalur Spawn Khusus (Otomatis)")
+                            .clicked()
+                        {
+                            if let Some(sp_idx) = ensure_special_spawn_lane(&mut cfg) {
+                                cfg_changed = true;
+                                state.traffic_scale_preview = None;
+                                route_edit.editing_anim_id = Some(a.id);
+                                route_edit.traffic_lane_idx =
+                                    Some(BoardingLaneRef::Spawn(sp_idx).encode());
+                                route_edit.selected_waypoint = None;
+                                route_edit.add_point_on_map_mode = false;
+                            }
+                        }
                     }
                 }
             },
@@ -19847,6 +19985,388 @@ fn draw_traffic_boarding_inspector_cards(
 
     if cfg_changed {
         write_traffic_boarding_config(a, &cfg);
+    }
+}
+
+fn draw_traffic_link_inspector_cards(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    route_edit: &mut RouteEditState,
+    a: &mut twg_shared::models::Anim,
+    editable: bool,
+) {
+    let mut cfg = parse_traffic_link_config(a);
+    let mut cfg_changed = false;
+
+    inspector_card(ui, "Penghubung Jalur Pelabuhan", true, |ui| {
+        ui.add_enabled_ui(editable, |ui| {
+            ui.label("Nama Animasi:");
+            ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(f32::INFINITY));
+            ui.add_space(4.0);
+            ui.label("Mode Penghubung:");
+            ui.horizontal(|ui| {
+                for &m in TrafficLinkMode::ALL {
+                    let sel = cfg.mode == m;
+                    let col = match m {
+                        TrafficLinkMode::UnloadMerge => egui::Color32::from_rgb(147, 51, 234),
+                        TrafficLinkMode::GateToBoarding => egui::Color32::from_rgb(13, 148, 136),
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(m.badge())
+                                    .size(9.5)
+                                    .strong()
+                                    .color(if sel {
+                                        egui::Color32::WHITE
+                                    } else {
+                                        egui::Color32::from_rgb(203, 213, 225)
+                                    }),
+                            )
+                            .fill(if sel {
+                                col
+                            } else {
+                                egui::Color32::from_rgb(30, 41, 59)
+                            }),
+                        )
+                        .clicked()
+                    {
+                        if cfg.mode != m {
+                            cfg.mode = m;
+                            cfg.source_anim_ids.clear();
+                            cfg.target_anim_ids.clear();
+                            cfg_changed = true;
+                        }
+                    }
+                }
+            });
+        });
+
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(match cfg.mode {
+                TrafficLinkMode::UnloadMerge => {
+                    "Menyatukan jalur Bongkar (Ungu) dari 1/2+ animasi Boarding Kapal ke jalur hubung ini. Kendaraan tidak hilang di akhir garis Ungu melainkan antre bila bertemu dan hilang di akhir jalur hubung."
+                }
+                TrafficLinkMode::GateToBoarding => {
+                    "Menghubungkan jalur keluar Gate Tiket ke jalur Biru Boarding Kapal. Spawn otomatis Boarding akan nonaktif, kendaraan mencari jalur Biru kosong, dan mengalah jika cross dengan jalur bongkar kapal."
+                }
+            })
+            .size(9.5)
+            .color(egui::Color32::from_rgb(186, 230, 253)),
+        );
+
+        if let Some(st) = state.traffic_link_live_status.get(&a.id) {
+            ui.add_space(4.0);
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgb(15, 23, 42))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(51, 65, 85)))
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::same(5))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Live: {} kendaraan di jalur • {} total lewat",
+                            st.active_vehicles, st.total_transferred
+                        ))
+                        .size(9.5)
+                        .strong()
+                        .color(egui::Color32::from_rgb(134, 239, 172)),
+                    );
+                    if cfg.mode == TrafficLinkMode::GateToBoarding
+                        && (st.yielding_at_crossing > 0 || st.waiting_for_slot > 0)
+                    {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Antre Cross Bongkar: {} • Tunggu Garis Biru Kosong: {}",
+                                st.yielding_at_crossing, st.waiting_for_slot
+                            ))
+                            .size(9.0)
+                            .color(egui::Color32::from_rgb(253, 224, 71)),
+                        );
+                    }
+                });
+        }
+    });
+
+    // Source selection card
+    let source_title = match cfg.mode {
+        TrafficLinkMode::UnloadMerge => "1. Animasi Boarding Sumber (Jalur Bongkar Ungu)",
+        TrafficLinkMode::GateToBoarding => "1. Animasi Gate Tiket Sumber (Jalur Keluar)",
+    };
+    inspector_card(ui, source_title, true, |ui| {
+        let candidates: Vec<(Uuid, String)> = state
+            .anims
+            .iter()
+            .filter(|other| match cfg.mode {
+                TrafficLinkMode::UnloadMerge => is_traffic_boarding_anim(other),
+                TrafficLinkMode::GateToBoarding => is_traffic_gate_anim(other),
+            })
+            .map(|other| (other.id, other.name.clone()))
+            .collect();
+        if candidates.is_empty() {
+            ui.label(
+                egui::RichText::new(match cfg.mode {
+                    TrafficLinkMode::UnloadMerge => {
+                        "Belum ada animasi Boarding Kapal di skenario ini."
+                    }
+                    TrafficLinkMode::GateToBoarding => {
+                        "Belum ada animasi Gate Tiket di skenario ini."
+                    }
+                })
+                .size(9.5)
+                .color(egui::Color32::from_rgb(251, 146, 60)),
+            );
+        } else {
+            for (cid, cname) in candidates {
+                let mut checked = cfg.source_anim_ids.contains(&cid);
+                if ui
+                    .add_enabled(editable, egui::Checkbox::new(&mut checked, cname))
+                    .changed()
+                {
+                    if checked {
+                        if !cfg.source_anim_ids.contains(&cid) {
+                            cfg.source_anim_ids.push(cid);
+                        }
+                    } else {
+                        cfg.source_anim_ids.retain(|id| *id != cid);
+                    }
+                    cfg_changed = true;
+                }
+            }
+        }
+    });
+
+    // Target boarding selection card (GateToBoarding only)
+    if cfg.mode == TrafficLinkMode::GateToBoarding {
+        inspector_card(
+            ui,
+            "2. Animasi Boarding Tujuan (Garis Biru Antrean)",
+            true,
+            |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Centang 1 atau lebih Boarding Kapal tujuan. Spawn Pink otomatis nonaktif pada boarding yang dicentang; jika garis Biru penuh akan mencari garis Biru lain yang kosong.",
+                    )
+                    .size(9.0)
+                    .color(egui::Color32::from_rgb(148, 163, 184)),
+                );
+                ui.add_space(3.0);
+                let targets: Vec<(Uuid, String)> = state
+                    .anims
+                    .iter()
+                    .filter(|other| is_traffic_boarding_anim(other))
+                    .map(|other| (other.id, other.name.clone()))
+                    .collect();
+                if targets.is_empty() {
+                    ui.label(
+                        egui::RichText::new("Belum ada animasi Boarding Kapal di skenario ini.")
+                            .size(9.5)
+                            .color(egui::Color32::from_rgb(251, 146, 60)),
+                    );
+                } else {
+                    for (tid, tname) in targets {
+                        let mut checked = cfg.target_anim_ids.contains(&tid);
+                        if ui
+                            .add_enabled(editable, egui::Checkbox::new(&mut checked, tname))
+                            .changed()
+                        {
+                            if checked {
+                                if !cfg.target_anim_ids.contains(&tid) {
+                                    cfg.target_anim_ids.push(tid);
+                                }
+                            } else {
+                                cfg.target_anim_ids.retain(|id| *id != tid);
+                            }
+                            cfg_changed = true;
+                        }
+                    }
+                }
+            },
+        );
+    }
+
+    // Editable corridor lanes card
+    let lanes_title = if cfg.mode == TrafficLinkMode::UnloadMerge {
+        "2. Jalur Keluar Gabungan (Bisa Diedit)"
+    } else {
+        "3. Jalur Penghubung Gate -> Boarding (Bisa Diedit)"
+    };
+    inspector_card(ui, lanes_title, true, |ui| {
+        if editable {
+            let add_btn = egui::Button::new(
+                egui::RichText::new("+ Gambar Jalur Hubung Tambahan")
+                    .size(10.0)
+                    .strong()
+                    .color(egui::Color32::WHITE),
+            )
+            .fill(match cfg.mode {
+                TrafficLinkMode::UnloadMerge => egui::Color32::from_rgb(147, 51, 234),
+                TrafficLinkMode::GateToBoarding => egui::Color32::from_rgb(13, 148, 136),
+            })
+            .min_size(egui::vec2(ui.available_width(), 22.0));
+            if ui.add(add_btn).clicked() {
+                state.tool_mode = ToolMode::DrawTrafficLinkLane;
+                state.drawing_link_target = Some(a.id);
+                state.new_traffic_link_mode = cfg.mode;
+                state.draft_points_lnglat.clear();
+                route_edit.clear();
+                state.status_banner = Some(
+                    "Gambar Jalur Hubung tambahan (min 2 titik), tekan Enter untuk menyimpan."
+                        .into(),
+                );
+            }
+            ui.add_space(4.0);
+        }
+
+        let mut toggle_edit: Option<usize> = None;
+        let mut reverse_idx: Option<usize> = None;
+        let mut delete_idx: Option<usize> = None;
+
+        for idx in 0..cfg.corridor_lanes.len() {
+            let is_ed =
+                route_edit.is_editing(a.id) && route_edit.traffic_lane_idx == Some(idx);
+            let len_m = route_total_length_m(&cfg.corridor_lanes[idx].geom);
+            let n_pts = cfg.corridor_lanes[idx].geom.len();
+            egui::Frame::new()
+                .fill(if is_ed {
+                    egui::Color32::from_rgb(14, 38, 52)
+                } else {
+                    egui::Color32::from_rgb(15, 23, 42)
+                })
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    if is_ed {
+                        egui::Color32::from_rgb(52, 211, 153)
+                    } else {
+                        egui::Color32::from_rgb(44, 62, 92)
+                    },
+                ))
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::same(5))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                editable,
+                                egui::Checkbox::without_text(&mut cfg.corridor_lanes[idx].enabled),
+                            )
+                            .changed()
+                        {
+                            cfg_changed = true;
+                        }
+                        let name_w = (ui.available_width() - 78.0).clamp(54.0, 140.0);
+                        if ui
+                            .add_enabled(
+                                editable,
+                                egui::TextEdit::singleline(&mut cfg.corridor_lanes[idx].name)
+                                    .desired_width(name_w),
+                            )
+                            .changed()
+                        {
+                            cfg_changed = true;
+                        }
+                        ui.label(
+                            egui::RichText::new(format!("{len_m:.0}m • {n_pts}pt"))
+                                .size(9.0)
+                                .color(egui::Color32::from_rgb(148, 163, 184)),
+                        );
+                    });
+                    if editable {
+                        ui.add_space(3.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .small_button(if is_ed { "Selesai Edit" } else { "Edit Titik" })
+                                .clicked()
+                            {
+                                toggle_edit = Some(idx);
+                            }
+                            if ui.small_button("Balik Arah").clicked() {
+                                reverse_idx = Some(idx);
+                            }
+                            if ui
+                                .small_button(
+                                    egui::RichText::new("Hapus")
+                                        .color(egui::Color32::from_rgb(248, 113, 113)),
+                                )
+                                .clicked()
+                            {
+                                delete_idx = Some(idx);
+                            }
+                        });
+                    }
+                });
+            ui.add_space(3.0);
+        }
+
+        if let Some(idx) = toggle_edit {
+            if route_edit.is_editing(a.id) && route_edit.traffic_lane_idx == Some(idx) {
+                route_edit.clear();
+            } else {
+                state.traffic_scale_preview = None;
+                route_edit.editing_anim_id = Some(a.id);
+                route_edit.traffic_lane_idx = Some(idx);
+                route_edit.selected_waypoint = None;
+                route_edit.add_point_on_map_mode = false;
+            }
+        }
+        if let Some(idx) = reverse_idx
+            && let Some(l) = cfg.corridor_lanes.get_mut(idx)
+        {
+            l.geom.reverse();
+            cfg_changed = true;
+        }
+        if let Some(idx) = delete_idx
+            && idx < cfg.corridor_lanes.len()
+        {
+            cfg.corridor_lanes.remove(idx);
+            route_edit.clear();
+            cfg_changed = true;
+        }
+    });
+
+    // Tuning card
+    inspector_card(ui, "Pengaturan Kecepatan & Persimpangan", false, |ui| {
+        ui.add_enabled_ui(editable, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Kecepatan (m/s):");
+                if ui
+                    .add(egui::Slider::new(&mut cfg.cruise_speed_mps, 2.0..=20.0).fixed_decimals(1))
+                    .changed()
+                {
+                    cfg_changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Jarak Aman (m):");
+                if ui
+                    .add(egui::Slider::new(&mut cfg.min_safe_gap_m, 1.0..=8.0).fixed_decimals(1))
+                    .changed()
+                {
+                    cfg_changed = true;
+                }
+            });
+            if cfg.mode == TrafficLinkMode::GateToBoarding {
+                ui.horizontal(|ui| {
+                    ui.label("Jarak Deteksi Cross (m):");
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut cfg.crossing_yield_margin_m, 8.0..=35.0)
+                                .fixed_decimals(0),
+                        )
+                        .changed()
+                    {
+                        cfg_changed = true;
+                    }
+                });
+            }
+        });
+    });
+
+    if cfg_changed {
+        write_traffic_link_config(a, &cfg);
     }
 }
 

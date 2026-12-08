@@ -421,6 +421,7 @@ pub fn anim_is_continuous_unbounded(anim: &Anim) -> bool {
         || crate::traffic_staging::is_traffic_staging_anim(anim)
         || crate::traffic_gate::is_traffic_gate_anim(anim)
         || crate::traffic_boarding::is_traffic_boarding_anim(anim)
+        || crate::traffic_link::is_traffic_link_anim(anim)
         || crate::traffic_port::is_traffic_port_anim(anim)
     {
         return true;

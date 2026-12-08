@@ -1510,6 +1510,7 @@ fn process_net_events_system(
                 let is_traffic_gate = twg_shared::traffic_gate::is_traffic_gate_anim(&a);
                 let is_traffic_boarding =
                     twg_shared::traffic_boarding::is_traffic_boarding_anim(&a);
+                let is_traffic_link = twg_shared::traffic_link::is_traffic_link_anim(&a);
                 let is_traffic_port = twg_shared::traffic_port::is_traffic_port_anim(&a);
                 let is_shoot = twg_shared::shoot_anim::is_shoot_anim(&a);
                 let is_pointer = twg_shared::pointer_anim::is_pointer_arrow_anim(&a);
@@ -1536,6 +1537,7 @@ fn process_net_events_system(
                     && !is_traffic_staging
                     && !is_traffic_gate
                     && !is_traffic_boarding
+                    && !is_traffic_link
                     && !is_traffic_port
                     && !is_shoot
                     && !is_pointer

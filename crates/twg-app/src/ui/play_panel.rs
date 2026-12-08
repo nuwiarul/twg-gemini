@@ -33,6 +33,7 @@ use twg_shared::{
         BoardingLiveAction, BoardingTargetMode, is_traffic_boarding_anim,
         parse_traffic_boarding_config,
     },
+    traffic_link::{TrafficLinkMode, is_traffic_link_anim, parse_traffic_link_config},
     traffic_port::{
         PortAlertStatus, PortLiveAction, is_traffic_port_anim, parse_traffic_port_config,
     },
@@ -931,6 +932,7 @@ pub fn draw_play_animation_panel(
                         let is_traffic_staging = is_traffic_staging_anim(anim);
                         let is_traffic_gate = is_traffic_gate_anim(anim);
                         let is_traffic_boarding = is_traffic_boarding_anim(anim);
+                        let is_traffic_link = is_traffic_link_anim(anim);
                         let is_traffic_port = is_traffic_port_anim(anim);
                         let is_pointer = is_pointer_arrow_anim(anim);
                         let is_spawn_hide = is_spawn_hide_anim(anim);
@@ -1665,6 +1667,17 @@ pub fn draw_play_animation_panel(
                                             BoardingTargetMode::Building => (
                                                 "[MASUK GEDUNG]",
                                                 egui::Color32::from_rgb(196, 181, 253),
+                                            ),
+                                        }
+                                    } else if is_traffic_link {
+                                        match parse_traffic_link_config(anim).mode {
+                                            TrafficLinkMode::UnloadMerge => (
+                                                "[HUBUNG BONGKAR]",
+                                                egui::Color32::from_rgb(216, 180, 254),
+                                            ),
+                                            TrafficLinkMode::GateToBoarding => (
+                                                "[GATE -> BOARDING]",
+                                                egui::Color32::from_rgb(94, 234, 212),
                                             ),
                                         }
                                     } else if is_traffic_port {
@@ -2985,6 +2998,38 @@ pub fn draw_play_animation_panel(
                                                     ))
                                                     .size(9.0)
                                                     .color(egui::Color32::from_rgb(148, 163, 184)),
+                                                );
+                                            }
+                                            ui.add_space(4.0);
+                                        } else if is_traffic_link {
+                                            if let Some(st) =
+                                                state.traffic_link_live_status.get(&anim.id)
+                                            {
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "{} • {} di jalur • {} lewat{}{}",
+                                                        st.mode.badge(),
+                                                        st.active_vehicles,
+                                                        st.total_transferred,
+                                                        if st.yielding_at_crossing > 0 {
+                                                            format!(
+                                                                " • {} antre cross",
+                                                                st.yielding_at_crossing
+                                                            )
+                                                        } else {
+                                                            String::new()
+                                                        },
+                                                        if st.waiting_for_slot > 0 {
+                                                            format!(
+                                                                " • {} tunggu Biru",
+                                                                st.waiting_for_slot
+                                                            )
+                                                        } else {
+                                                            String::new()
+                                                        }
+                                                    ))
+                                                    .size(9.5)
+                                                    .color(egui::Color32::from_rgb(153, 246, 228)),
                                                 );
                                             }
                                             ui.add_space(4.0);
@@ -4309,6 +4354,12 @@ fn anim_matches_play_search(
             haystack.push(' ');
             haystack.push_str(&v.name);
         }
+    } else if is_traffic_link_anim(anim) {
+        let cfg = parse_traffic_link_config(anim);
+        haystack.push_str(
+            " penghubung hubung bongkar kapal gate tiket boarding keluar pelabuhan link corridor ",
+        );
+        haystack.push_str(cfg.mode.label());
     } else if is_traffic_port_anim(anim) {
         let cfg = parse_traffic_port_config(anim);
         haystack.push_str(

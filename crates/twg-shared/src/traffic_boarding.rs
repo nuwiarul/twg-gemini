@@ -343,6 +343,116 @@ pub fn build_parallel_boarding_lane(
     Some(BoardingLane::new(new_name, out_geom))
 }
 
+/// Builds an editable dedicated `Spawn` lane for special vehicles (e.g. motorbikes) from the
+/// start of a regular spawn lane (`spawn_src.geom[0]`) to the start of a special waiting lane
+/// (`special_waiting.geom[0]`), with a middle control point bowed away from regular waiting lanes
+/// so users can immediately drag/edit it to bypass regular vehicle queues.
+pub fn build_special_spawn_lane(
+    spawn_src: &BoardingLane,
+    special_waiting: &BoardingLane,
+    regular_waits: &[&BoardingLane],
+    new_name: impl Into<String>,
+) -> Option<BoardingLane> {
+    if spawn_src.geom.len() < 2 || special_waiting.geom.len() < 2 {
+        return None;
+    }
+    let start = spawn_src.geom[0];
+    let end = special_waiting.geom[0];
+    let anchor = GeoAnchor::new(start[0], start[1]);
+    let l0 = anchor.lng_lat_alt_to_local(start[0], start[1], start[2]);
+    let l2 = anchor.lng_lat_alt_to_local(end[0], end[1], end[2]);
+    let p0 = [l0[0] as f64, l0[1] as f64, l0[2] as f64];
+    let p2 = [l2[0] as f64, l2[1] as f64, l2[2] as f64];
+    let dx = p2[0] - p0[0];
+    let dz = p2[2] - p0[2];
+    let len = (dx * dx + dz * dz).sqrt();
+    if len < 0.5 {
+        return None;
+    }
+
+    let pm = [
+        0.5 * (p0[0] + p2[0]),
+        0.5 * (p0[1] + p2[1]),
+        0.5 * (p0[2] + p2[2]),
+    ];
+    let nx = -dz / len;
+    let nz = dx / len;
+
+    // Choose the normal direction pointing away from the centroid of regular lanes.
+    let mut sum_x = 0.0_f64;
+    let mut sum_z = 0.0_f64;
+    let mut cnt = 0usize;
+    for pt in spawn_src.geom.iter().skip(1) {
+        let lp = anchor.lng_lat_alt_to_local(pt[0], pt[1], pt[2]);
+        sum_x += lp[0] as f64;
+        sum_z += lp[2] as f64;
+        cnt += 1;
+    }
+    for w in regular_waits {
+        for pt in &w.geom {
+            let lp = anchor.lng_lat_alt_to_local(pt[0], pt[1], pt[2]);
+            sum_x += lp[0] as f64;
+            sum_z += lp[2] as f64;
+            cnt += 1;
+        }
+    }
+    let sign = if cnt > 0 {
+        let cx = sum_x / cnt as f64;
+        let cz = sum_z / cnt as f64;
+        let d_pos = (pm[0] + nx - cx).powi(2) + (pm[2] + nz - cz).powi(2);
+        let d_neg = (pm[0] - nx - cx).powi(2) + (pm[2] - nz - cz).powi(2);
+        if d_pos >= d_neg { 1.0 } else { -1.0 }
+    } else {
+        1.0
+    };
+
+    let detour = (len * 0.16).clamp(3.0, 10.0) * sign;
+    let p1 = [pm[0] + nx * detour, pm[1], pm[2] + nz * detour];
+    let (mid_lng, mid_lat, mid_alt) =
+        anchor.local_to_lng_lat_alt([p1[0] as f32, p1[1] as f32, p1[2] as f32]);
+
+    let mut lane = BoardingLane::new(new_name, vec![start, [mid_lng, mid_lat, mid_alt], end]);
+    lane.is_special = true;
+    Some(lane)
+}
+
+/// Ensures `cfg.spawn_lanes` has at least one valid `is_special` lane when a special waiting lane
+/// is active, creating one from the first regular spawn lane to the first special waiting lane.
+pub fn ensure_special_spawn_lane(cfg: &mut TrafficBoardingConfig) -> Option<usize> {
+    if let Some(existing) = cfg
+        .spawn_lanes
+        .iter()
+        .position(|l| l.is_special && l.is_valid())
+    {
+        return Some(existing);
+    }
+    let spawn_src = cfg
+        .spawn_lanes
+        .iter()
+        .find(|l| l.enabled && l.is_valid() && !l.is_special)
+        .or_else(|| cfg.spawn_lanes.iter().find(|l| l.is_valid() && !l.is_special))
+        .cloned()?;
+    let special_wait = cfg
+        .waiting_lanes
+        .iter()
+        .find(|l| l.enabled && l.is_valid() && l.is_special)
+        .or_else(|| cfg.waiting_lanes.iter().find(|l| l.is_valid() && l.is_special))
+        .cloned()?;
+    let regular_waits: Vec<&BoardingLane> = cfg
+        .waiting_lanes
+        .iter()
+        .filter(|l| l.is_valid() && !l.is_special)
+        .collect();
+    let lane = build_special_spawn_lane(
+        &spawn_src,
+        &special_wait,
+        &regular_waits,
+        "Spawn Khusus (Motor)",
+    )?;
+    cfg.spawn_lanes.push(lane);
+    Some(cfg.spawn_lanes.len() - 1)
+}
+
 /// One 3D ship entry in `vessel_pool`, each with its own vehicle capacity & activity mode!
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoardingVesselEntry {
@@ -1142,17 +1252,17 @@ pub fn preview_auto_boarding_bridges(
     cfg: &TrafficBoardingConfig,
     anchor: GeoAnchor,
 ) -> (Vec<Vec<[f32; 3]>>, Vec<Vec<[f32; 3]>>) {
-    let spawns: Vec<CompiledPoly> = cfg
+    let spawns: Vec<(bool, CompiledPoly)> = cfg
         .spawn_lanes
         .iter()
         .filter(|l| l.enabled && l.is_valid())
-        .filter_map(|l| CompiledPoly::from_geo(&l.geom, anchor))
+        .filter_map(|l| Some((l.is_special, CompiledPoly::from_geo(&l.geom, anchor)?)))
         .collect();
-    let waits: Vec<CompiledPoly> = cfg
+    let waits: Vec<(bool, CompiledPoly)> = cfg
         .waiting_lanes
         .iter()
         .filter(|l| l.enabled && l.is_valid())
-        .filter_map(|l| CompiledPoly::from_geo(&l.geom, anchor))
+        .filter_map(|l| Some((l.is_special, CompiledPoly::from_geo(&l.geom, anchor)?)))
         .collect();
     let entries: Vec<CompiledPoly> = cfg
         .entry_lanes
@@ -1161,9 +1271,17 @@ pub fn preview_auto_boarding_bridges(
         .filter_map(|l| CompiledPoly::from_geo(&l.geom, anchor))
         .collect();
 
+    let dedicated_spawn_split = spawns.iter().any(|(s, _)| *s)
+        && spawns.iter().any(|(s, _)| !*s)
+        && waits.iter().any(|(w, _)| *w)
+        && waits.iter().any(|(w, _)| !*w);
+
     let mut orange = Vec::new();
-    for sp in &spawns {
-        for wt in &waits {
+    for (sp_spec, sp) in &spawns {
+        for (wt_spec, wt) in &waits {
+            if dedicated_spawn_split && sp_spec != wt_spec {
+                continue;
+            }
             if let Some(br) = build_smooth_bridge(sp, wt) {
                 orange.push(
                     br.pts
@@ -1175,7 +1293,7 @@ pub fn preview_auto_boarding_bridges(
         }
     }
     let mut green = Vec::new();
-    for wt in &waits {
+    for (_, wt) in &waits {
         for en in &entries {
             if let Some(br) = build_smooth_bridge(wt, en) {
                 green.push(
@@ -1335,9 +1453,19 @@ enum BoardingVehicleStage {
 }
 
 #[derive(Debug, Clone)]
+pub struct ExternalBoardingUnloadVehicle {
+    pub unload_lane_idx: usize,
+    pub entry: TrafficVehicleEntry,
+    pub speed: f64,
+    pub is_special: bool,
+    pub overflow_s: f64,
+}
+
+#[derive(Debug, Clone)]
 struct BoardingVehicle {
     id: u64,
     pool_idx: usize,
+    custom_entry: Option<TrafficVehicleEntry>,
     is_special: bool,
     stage: BoardingVehicleStage,
     s: f64,
@@ -1435,6 +1563,10 @@ pub struct TrafficBoardingSimEngine {
     vessels_departed: u64,
     spawn_blocked_backpressure: bool,
     spawn_paused: bool,
+    external_spawn_feed: bool,
+    external_unload_sink: bool,
+    external_unload_blocked: bool,
+    pending_unload_handoffs: Vec<ExternalBoardingUnloadVehicle>,
 
     applied_events: Vec<(f64, BoardingLiveAction)>,
     next_event_cursor: usize,
@@ -1459,7 +1591,7 @@ impl TrafficBoardingSimEngine {
                     source_idx: i,
                     poly: CompiledPoly::from_geo(&l.geom, anchor)?,
                     spawn_cooldown: 0.15 * i as f64,
-                    is_special: false,
+                    is_special: l.is_special,
                     pending_pool_idx: None,
                 })
             })
@@ -1510,10 +1642,19 @@ impl TrafficBoardingSimEngine {
             })
             .collect();
 
+        let dedicated_spawn_split = spawn_lanes.iter().any(|l| l.is_special)
+            && spawn_lanes.iter().any(|l| !l.is_special)
+            && waiting_lanes.iter().any(|l| l.is_special)
+            && waiting_lanes.iter().any(|l| !l.is_special);
+
         let mut bridges_spawn_wait = Vec::with_capacity(spawn_lanes.len() * waiting_lanes.len());
         for sp in &spawn_lanes {
             for wt in &waiting_lanes {
-                bridges_spawn_wait.push(build_smooth_bridge(&sp.poly, &wt.poly));
+                if dedicated_spawn_split && sp.is_special != wt.is_special {
+                    bridges_spawn_wait.push(None);
+                } else {
+                    bridges_spawn_wait.push(build_smooth_bridge(&sp.poly, &wt.poly));
+                }
             }
         }
         let mut bridges_wait_entry = Vec::with_capacity(waiting_lanes.len() * entry_lanes.len());
@@ -1574,6 +1715,10 @@ impl TrafficBoardingSimEngine {
             vessels_departed: 0,
             spawn_blocked_backpressure: false,
             spawn_paused: false,
+            external_spawn_feed: false,
+            external_unload_sink: false,
+            external_unload_blocked: false,
+            pending_unload_handoffs: Vec::new(),
             applied_events: Vec::new(),
             next_event_cursor: 0,
             next_vehicle_id: 1,
@@ -1584,6 +1729,165 @@ impl TrafficBoardingSimEngine {
             engine.seed_initial();
         }
         engine
+    }
+
+    pub fn set_external_spawn_feed(&mut self, enabled: bool) {
+        if enabled && !self.external_spawn_feed && self.sim_time == 0.0 {
+            self.vehicles.retain(|v| {
+                !matches!(
+                    v.stage,
+                    BoardingVehicleStage::Spawn { .. }
+                        | BoardingVehicleStage::BridgeSpawnToWaiting { .. }
+                        | BoardingVehicleStage::Waiting { .. }
+                )
+            });
+        }
+        self.external_spawn_feed = enabled;
+    }
+
+    pub fn is_external_spawn_feed(&self) -> bool {
+        self.external_spawn_feed
+    }
+
+    pub fn set_external_unload_sink(&mut self, enabled: bool, blocked: bool) {
+        self.external_unload_sink = enabled;
+        self.external_unload_blocked = blocked;
+        if !enabled {
+            self.pending_unload_handoffs.clear();
+        }
+    }
+
+    pub fn take_unloaded_vehicles(&mut self) -> Vec<ExternalBoardingUnloadVehicle> {
+        std::mem::take(&mut self.pending_unload_handoffs)
+    }
+
+    /// Finds the best open Blue `waiting_lanes` index for an incoming vehicle from `traffic_link`
+    /// (`GateToBoarding`), preferring empty / shortest-queue lanes while respecting `is_special`.
+    pub fn best_waiting_for_external(
+        &self,
+        model_path: &str,
+        incoming_len: f64,
+    ) -> Option<(usize, usize, f64)> {
+        let gap = self.cfg.min_safe_gap_m;
+        let has_split = self.has_special_waiting() && self.has_regular_waiting();
+        let want_spec = if has_split {
+            Some(self.cfg.model_is_special(model_path))
+        } else {
+            None
+        };
+        (0..self.waiting_lanes.len())
+            .filter(|&wi| want_spec.is_none_or(|f| self.waiting_lanes[wi].is_special == f))
+            .filter_map(|wi| {
+                let wt_len = self.waiting_lanes[wi].poly.total_len;
+                let mut min_rear = wt_len;
+                let mut cnt = 0usize;
+                for v in &self.vehicles {
+                    if v.stage == (BoardingVehicleStage::Waiting { lane_idx: wi }) {
+                        cnt += 1;
+                        let r = v.s - 0.5 * v.length_m;
+                        if r < min_rear {
+                            min_rear = r;
+                        }
+                    }
+                }
+                if min_rear >= incoming_len + gap {
+                    Some((wi, cnt, min_rear))
+                } else {
+                    None
+                }
+            })
+            .min_by(|a, b| {
+                a.1.cmp(&b.1)
+                    .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal))
+            })
+    }
+
+    /// Injects a vehicle arriving from an external `GateToBoarding` link directly into `waiting_lanes[wait_idx]`.
+    pub fn accept_external_waiting_vehicle(
+        &mut self,
+        wait_idx: usize,
+        entry: &TrafficVehicleEntry,
+        speed: f64,
+        overflow_s: f64,
+    ) -> bool {
+        let Some(wt) = self.waiting_lanes.get(wait_idx) else {
+            return false;
+        };
+        let len = entry.length_m.clamp(1.2, 24.0);
+        let gap = self.cfg.min_safe_gap_m;
+        let wt_len = wt.poly.total_len;
+        let mut min_rear = wt_len;
+        for v in &self.vehicles {
+            if v.stage == (BoardingVehicleStage::Waiting { lane_idx: wait_idx }) {
+                let r = v.s - 0.5 * v.length_m;
+                if r < min_rear {
+                    min_rear = r;
+                }
+            }
+        }
+        if min_rear < len + gap {
+            return false;
+        }
+        let is_spec = self.cfg.model_is_special(&entry.model_path) || wt.is_special;
+        let id = self.next_vehicle_id;
+        self.next_vehicle_id += 1;
+        let max_s = (min_rear - gap - 0.5 * len).max(0.0);
+        let init_s = overflow_s.clamp(0.0, max_s);
+        self.vehicles.push(BoardingVehicle {
+            id,
+            pool_idx: 0,
+            custom_entry: Some(entry.clone()),
+            is_special: is_spec,
+            stage: BoardingVehicleStage::Waiting { lane_idx: wait_idx },
+            s: init_s,
+            speed: speed.max(0.0),
+            length_m: len,
+        });
+        true
+    }
+
+    /// Returns `(wait_idx, is_special, count_in_lane, free_m)` for each compiled waiting lane.
+    pub fn waiting_lane_metrics(&self) -> Vec<(usize, bool, usize, f64)> {
+        self.waiting_lanes
+            .iter()
+            .enumerate()
+            .map(|(wi, lane)| {
+                let mut min_rear = lane.poly.total_len;
+                let mut cnt = 0usize;
+                for v in &self.vehicles {
+                    if v.stage == (BoardingVehicleStage::Waiting { lane_idx: wi }) {
+                        cnt += 1;
+                        let r = v.s - 0.5 * v.length_m;
+                        if r < min_rear {
+                            min_rear = r;
+                        }
+                    }
+                }
+                (wi, lane.is_special, cnt, min_rear)
+            })
+            .collect()
+    }
+
+    pub fn special_split_rule(&self) -> (Vec<String>, bool) {
+        let has_split = self.has_special_waiting() && self.has_regular_waiting();
+        (self.cfg.special_model_paths.clone(), has_split)
+    }
+
+    /// Returns `(unload_lane_idx, poly_pts_local, vec_of_(s, length_m, speed))` for crossing-priority checks.
+    pub fn unload_lane_states(&self) -> Vec<(usize, Vec<[f64; 3]>, Vec<(f64, f64, f64)>)> {
+        self.unload_lanes
+            .iter()
+            .enumerate()
+            .map(|(ui, lane)| {
+                let vehs = self
+                    .vehicles
+                    .iter()
+                    .filter(|v| v.stage == (BoardingVehicleStage::Unload { lane_idx: ui }))
+                    .map(|v| (v.s, v.length_m, v.speed))
+                    .collect();
+                (ui, lane.poly.pts.clone(), vehs)
+            })
+            .collect()
     }
 
     fn is_ready(&self) -> bool {
@@ -1650,6 +1954,7 @@ impl TrafficBoardingSimEngine {
             l.spawn_cooldown = 0.0;
             l.pending_pool_idx = None;
         }
+        self.pending_unload_handoffs.clear();
         if self.is_ready() {
             self.seed_initial();
         }
@@ -1661,6 +1966,21 @@ impl TrafficBoardingSimEngine {
 
     fn has_regular_waiting(&self) -> bool {
         self.waiting_lanes.iter().any(|l| !l.is_special)
+    }
+
+    fn has_special_spawn(&self) -> bool {
+        self.spawn_lanes.iter().any(|l| l.is_special)
+    }
+
+    fn has_regular_spawn(&self) -> bool {
+        self.spawn_lanes.iter().any(|l| !l.is_special)
+    }
+
+    fn has_dedicated_spawn_split(&self) -> bool {
+        self.has_special_spawn()
+            && self.has_regular_spawn()
+            && self.has_special_waiting()
+            && self.has_regular_waiting()
     }
 
     fn building_quotas(&self) -> (u32, u32) {
@@ -1831,7 +2151,7 @@ impl TrafficBoardingSimEngine {
             self.spawn_vessel(self.cfg.vessel_start_docked);
         }
 
-        if !self.cfg.prefill_waiting_queue {
+        if self.external_spawn_feed || !self.cfg.prefill_waiting_queue {
             return;
         }
 
@@ -1872,6 +2192,7 @@ impl TrafficBoardingSimEngine {
                 self.vehicles.push(BoardingVehicle {
                     id,
                     pool_idx,
+                    custom_entry: None,
                     is_special: is_spec,
                     stage: BoardingVehicleStage::Waiting { lane_idx: wi },
                     s,
@@ -1883,12 +2204,17 @@ impl TrafficBoardingSimEngine {
             }
         }
 
+        let dedicated_spawn_split = self.has_dedicated_spawn_split();
         let mut spawn_min_orange_rear = vec![f64::INFINITY; n_sp];
         let mut wait_feed_spawn: Vec<Option<usize>> = vec![None; n_wt];
         for wi in 0..n_wt {
             let w_start = self.waiting_lanes[wi].poly.sample(0.0);
+            let wt_spec = self.waiting_lanes[wi].is_special;
             wait_feed_spawn[wi] = (0..n_sp)
-                .filter(|&si| self.bridges_spawn_wait[si * n_wt + wi].is_some())
+                .filter(|&si| {
+                    (!dedicated_spawn_split || self.spawn_lanes[si].is_special == wt_spec)
+                        && self.bridges_spawn_wait[si * n_wt + wi].is_some()
+                })
                 .min_by(|&a, &b| {
                     let p1 = self.spawn_lanes[a].poly.end_pt();
                     let p2 = self.spawn_lanes[b].poly.end_pt();
@@ -1952,6 +2278,7 @@ impl TrafficBoardingSimEngine {
                     id,
                     pool_idx,
                     is_special: is_spec,
+                    custom_entry: None,
                     stage: BoardingVehicleStage::BridgeSpawnToWaiting {
                         spawn_idx: si,
                         wait_idx: wi,
@@ -1983,19 +2310,22 @@ impl TrafficBoardingSimEngine {
                 // When special waiting lanes are already pre-filled full, pre-fill Pink Spawn
                 // with regular vehicles (which board FIRST) so a special vehicle never blocks
                 // regular vehicles from replenishing the regular waiting lanes!
-                let spawn_filter = if has_special_split && self.has_regular_waiting() {
-                    let free_spec = self.remaining_buffer_space_for_category(true);
-                    let free_reg = self.remaining_buffer_space_for_category(false);
-                    if free_spec < 4.0 {
-                        Some(false)
-                    } else if free_reg < 4.0 {
-                        Some(true)
+                let spawn_filter =
+                    if dedicated_spawn_split && !self.cfg.special_model_paths.is_empty() {
+                        Some(self.spawn_lanes[si].is_special)
+                    } else if has_special_split && self.has_regular_waiting() {
+                        let free_spec = self.remaining_buffer_space_for_category(true);
+                        let free_reg = self.remaining_buffer_space_for_category(false);
+                        if free_spec < 4.0 {
+                            Some(false)
+                        } else if free_reg < 4.0 {
+                            Some(true)
+                        } else {
+                            None
+                        }
                     } else {
                         None
-                    }
-                } else {
-                    None
-                };
+                    };
                 let pool_idx = self.pick_vehicle_pool_idx_filtered(spawn_filter);
                 let is_spec = self.pool_idx_is_special(pool_idx);
                 let len = self.cfg.vehicle_pool[pool_idx].length_m.clamp(1.2, 24.0);
@@ -2008,6 +2338,7 @@ impl TrafficBoardingSimEngine {
                 self.vehicles.push(BoardingVehicle {
                     id,
                     pool_idx,
+                    custom_entry: None,
                     is_special: is_spec,
                     stage: BoardingVehicleStage::Spawn { lane_idx: si },
                     s,
@@ -2023,6 +2354,16 @@ impl TrafficBoardingSimEngine {
     /// parked queue on one branch (e.g. Special Motor lane waiting its turn) NEVER sits inside
     /// the shared Y-split mouth and chokes sibling branches!
     fn orange_throat_reserve_m(&self, br_len: f64, is_special: bool) -> f64 {
+        if self.has_dedicated_spawn_split() {
+            let same_cat_waits = self
+                .waiting_lanes
+                .iter()
+                .filter(|l| l.is_special == is_special)
+                .count();
+            if same_cat_waits <= 1 {
+                return 0.0;
+            }
+        }
         if !(self.has_special_waiting() && self.has_regular_waiting() && self.waiting_lanes.len() > 1)
         {
             return 0.0;
@@ -2588,6 +2929,7 @@ impl TrafficBoardingSimEngine {
             self.vehicles.push(BoardingVehicle {
                 id,
                 pool_idx,
+                custom_entry: None,
                 is_special: is_spec,
                 stage: BoardingVehicleStage::Unload { lane_idx: ui },
                 s: 0.0,
@@ -2913,8 +3255,16 @@ impl TrafficBoardingSimEngine {
         veh_len: f64,
         want_special: Option<bool>,
     ) -> Option<(usize, usize, f64)> {
+        let dedicated_split = self.has_dedicated_spawn_split();
+        let sp_is_special = self
+            .spawn_lanes
+            .get(spawn_idx)
+            .is_some_and(|s| s.is_special);
         (0..self.waiting_lanes.len())
-            .filter(|&wi| want_special.is_none_or(|flag| self.waiting_lanes[wi].is_special == flag))
+            .filter(|&wi| {
+                (!dedicated_split || self.waiting_lanes[wi].is_special == sp_is_special)
+                    && want_special.is_none_or(|flag| self.waiting_lanes[wi].is_special == flag)
+            })
             .filter_map(|wi| {
                 let (cnt, free_m) = self.spawn_to_waiting_entry_metrics(spawn_idx, wi, veh_len)?;
                 Some((wi, cnt, free_m))
@@ -3236,7 +3586,7 @@ impl TrafficBoardingSimEngine {
     }
 
     fn try_spawn_vehicles(&mut self, dt: f64) {
-        if self.spawn_paused {
+        if self.external_spawn_feed || self.spawn_paused {
             self.spawn_blocked_backpressure = false;
             return;
         }
@@ -3247,6 +3597,8 @@ impl TrafficBoardingSimEngine {
         let base_interval = self.cfg.spawn_interval_sec;
         let mut blocked_cnt = 0usize;
 
+        let dedicated_spawn_split =
+            self.has_dedicated_spawn_split() && !self.cfg.special_model_paths.is_empty();
         let has_special_split = self.has_special_waiting()
             && self.has_regular_waiting()
             && !self.cfg.special_model_paths.is_empty();
@@ -3254,7 +3606,9 @@ impl TrafficBoardingSimEngine {
         for si in 0..n_sp {
             self.spawn_lanes[si].spawn_cooldown =
                 (self.spawn_lanes[si].spawn_cooldown - dt).max(0.0);
-            let spawn_filter = if has_special_split {
+            let spawn_filter = if dedicated_spawn_split {
+                Some(self.spawn_lanes[si].is_special)
+            } else if has_special_split {
                 let free_spec = self.remaining_buffer_space_for_category(true);
                 let free_reg = self.remaining_buffer_space_for_category(false);
                 if free_spec < 4.5 && free_reg >= 4.5 {
@@ -3300,6 +3654,7 @@ impl TrafficBoardingSimEngine {
             self.vehicles.push(BoardingVehicle {
                 id,
                 pool_idx,
+                custom_entry: None,
                 is_special: is_spec,
                 stage: BoardingVehicleStage::Spawn { lane_idx: si },
                 s: init_s,
@@ -3614,13 +3969,23 @@ impl TrafficBoardingSimEngine {
                         }
                     }
                 }
+                BoardingVehicleStage::Unload { .. } => {
+                    if self.external_unload_sink && self.external_unload_blocked {
+                        let dist = lane_len - (v.s + 0.5 * v.length_m);
+                        if dist <= 0.08 {
+                            desired = 0.0;
+                        } else {
+                            desired = desired.min((2.0 * 4.2 * dist).sqrt());
+                        }
+                    }
+                }
                 _ => {}
             }
 
             target_speeds[i] = desired.max(0.0);
         }
 
-        let mut to_remove: Vec<(usize, bool)> = Vec::new();
+        let mut to_remove: Vec<(usize, Option<usize>)> = Vec::new();
         for i in 0..n {
             let target_v = target_speeds[i];
             let lane_len = self
@@ -3698,12 +4063,18 @@ impl TrafficBoardingSimEngine {
                 }
                 BoardingVehicleStage::Entry { .. } => {
                     if v.s >= lane_len {
-                        to_remove.push((i, false));
+                        to_remove.push((i, None));
                     }
                 }
-                BoardingVehicleStage::Unload { .. } => {
-                    if v.s >= lane_len {
-                        to_remove.push((i, true));
+                BoardingVehicleStage::Unload { lane_idx } => {
+                    if self.external_unload_sink && self.external_unload_blocked {
+                        let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
+                        if v.s > max_s {
+                            v.s = max_s;
+                            v.speed = 0.0;
+                        }
+                    } else if v.s >= lane_len {
+                        to_remove.push((i, Some(lane_idx)));
                     }
                 }
             }
@@ -3713,19 +4084,42 @@ impl TrafficBoardingSimEngine {
         let mut boarded_special_now = 0usize;
         let mut unloaded_regular_now = 0usize;
         let mut unloaded_special_now = 0usize;
-        for (idx, is_unload) in to_remove.into_iter().rev() {
+        let mut handoffs_rev = Vec::new();
+        for (idx, unload_lane_opt) in to_remove.into_iter().rev() {
+            let lane_len = self
+                .poly_for_stage(self.vehicles[idx].stage)
+                .map(|p| p.total_len)
+                .unwrap_or(0.0);
             let removed = self.vehicles.swap_remove(idx);
-            if is_unload {
+            if let Some(ul_idx) = unload_lane_opt {
                 if removed.is_special {
                     unloaded_special_now += 1;
                 } else {
                     unloaded_regular_now += 1;
+                }
+                if self.external_unload_sink
+                    && let Some(entry) = removed
+                        .custom_entry
+                        .as_ref()
+                        .or_else(|| self.cfg.vehicle_pool.get(removed.pool_idx))
+                        .cloned()
+                {
+                    handoffs_rev.push(ExternalBoardingUnloadVehicle {
+                        unload_lane_idx: ul_idx,
+                        entry,
+                        speed: removed.speed,
+                        is_special: removed.is_special,
+                        overflow_s: (removed.s - lane_len).max(0.0),
+                    });
                 }
             } else if removed.is_special {
                 boarded_special_now += 1;
             } else {
                 boarded_regular_now += 1;
             }
+        }
+        for h in handoffs_rev.into_iter().rev() {
+            self.pending_unload_handoffs.push(h);
         }
         for _ in 0..boarded_regular_now {
             self.record_one_vehicle_boarded(false);
@@ -4172,7 +4566,11 @@ impl TrafficBoardingSimEngine {
 
         // 1. All queued & boarding vehicles
         for v in &self.vehicles {
-            let Some(entry) = self.cfg.vehicle_pool.get(v.pool_idx) else {
+            let Some(entry) = v
+                .custom_entry
+                .as_ref()
+                .or_else(|| self.cfg.vehicle_pool.get(v.pool_idx))
+            else {
                 continue;
             };
             let Some(poly) = self.poly_for_stage(v.stage) else {
@@ -4189,7 +4587,11 @@ impl TrafficBoardingSimEngine {
                 }
                 BoardingVehicleStage::Unload { .. } => {
                     let in_f = (extrap_s / 2.0).clamp(0.1, 1.0);
-                    let out_f = ((poly.total_len - extrap_s) / 2.2).clamp(0.0, 1.0);
+                    let out_f = if self.external_unload_sink {
+                        1.0
+                    } else {
+                        ((poly.total_len - extrap_s) / 2.2).clamp(0.0, 1.0)
+                    };
                     in_f.min(out_f) as f32
                 }
                 _ => 1.0,

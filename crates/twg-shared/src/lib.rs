@@ -21,6 +21,7 @@ pub mod traffic_anim;
 pub mod traffic_boarding;
 pub mod traffic_diversion;
 pub mod traffic_gate;
+pub mod traffic_link;
 pub mod traffic_port;
 pub mod traffic_queue;
 pub mod traffic_staging;

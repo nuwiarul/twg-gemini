@@ -63,6 +63,10 @@ use twg_shared::{
         BoardingLane, BoardingVesselEntry, TRAFFIC_BOARDING_ANIM_TYPE, TrafficBoardingConfig,
         is_traffic_boarding_anim, parse_traffic_boarding_config, write_traffic_boarding_config,
     },
+    traffic_link::{
+        TRAFFIC_LINK_ANIM_TYPE, TrafficLinkConfig, TrafficLinkMode, is_traffic_link_anim,
+        parse_traffic_link_config, write_traffic_link_config,
+    },
     traffic_port::{
         TRAFFIC_PORT_ANIM_TYPE, TrafficPortConfig, is_traffic_port_anim,
         parse_traffic_port_config, snap_port_unload_geom, write_traffic_port_config,
@@ -4934,6 +4938,7 @@ pub fn map_interaction_system(
                     && !is_traffic_staging_anim(a)
                     && !is_traffic_gate_anim(a)
                     && !is_traffic_boarding_anim(a)
+                    && !is_traffic_link_anim(a)
                     && !is_traffic_port_anim(a)
                     && a.geom.len() >= 2
             })
@@ -5087,6 +5092,7 @@ pub fn map_interaction_system(
                     | ToolMode::DrawTrafficStagingLane
                     | ToolMode::DrawTrafficGateLane
                     | ToolMode::DrawTrafficBoardingLane
+                    | ToolMode::DrawTrafficLinkLane
                     | ToolMode::DrawTrafficPortLane
             )
             && !state.draft_points_lnglat.is_empty()
@@ -5157,6 +5163,14 @@ pub fn map_interaction_system(
                 state.tool_mode = ToolMode::Select;
                 state.status_banner =
                     Some("Penggambaran Jalur Masuk Kapal / Gedung dibatalkan.".into());
+                return;
+            }
+            if state.tool_mode == ToolMode::DrawTrafficLinkLane {
+                state.draft_points_lnglat.clear();
+                state.drawing_link_target = None;
+                state.tool_mode = ToolMode::Select;
+                state.status_banner =
+                    Some("Penggambaran Jalur Penghubung Pelabuhan dibatalkan.".into());
                 return;
             }
             if state.tool_mode == ToolMode::DrawTrafficPortLane {
@@ -6481,6 +6495,7 @@ pub fn map_interaction_system(
                     && !is_traffic_staging_anim(a)
                     && !is_traffic_gate_anim(a)
                     && !is_traffic_boarding_anim(a)
+                    && !is_traffic_link_anim(a)
                     && !is_traffic_port_anim(a)
                     && a.geom.len() >= 2
             });
@@ -6491,6 +6506,7 @@ pub fn map_interaction_system(
                             || is_traffic_staging_anim(a)
                             || is_traffic_gate_anim(a)
                             || is_traffic_boarding_anim(a)
+                            || is_traffic_link_anim(a)
                             || is_traffic_port_anim(a)
                         {
                             hit_test_traffic_lane_index(cursor_px, &state, a, camera, cam_gtf)
@@ -6555,6 +6571,7 @@ pub fn map_interaction_system(
         | ToolMode::DrawTrafficStagingLane
         | ToolMode::DrawTrafficGateLane
         | ToolMode::DrawTrafficBoardingLane
+        | ToolMode::DrawTrafficLinkLane
         | ToolMode::DrawTrafficPortLane => {
             if playback.play_test_mode {
                 return;
@@ -10330,6 +10347,139 @@ pub fn finish_active_draft(state: &mut AppState, api: &ApiClientBridge) {
             }
             state.tool_mode = ToolMode::Select;
             state.new_traffic_boarding_name = format!("Masuk Kapal / Gedung {}", brd_cnt + 1);
+        }
+        ToolMode::DrawTrafficLinkLane => {
+            if pts.len() < 2 {
+                state.status_banner =
+                    Some("Jalur Penghubung Pelabuhan butuh minimal 2 titik waypoint.".into());
+                return;
+            }
+            let geom: Vec<[f64; 3]> = pts.into_iter().map(|[lng, lat]| [lng, lat, 0.0]).collect();
+
+            if let Some(target_aid) = state.drawing_link_target.take() {
+                if let Some(existing) = state
+                    .anims
+                    .iter_mut()
+                    .find(|a| a.id == target_aid && is_traffic_link_anim(a))
+                {
+                    let mut cfg = parse_traffic_link_config(existing);
+                    let idx = cfg.corridor_lanes.len() + 1;
+                    cfg.corridor_lanes
+                        .push(BoardingLane::new(format!("Jalur Hubung {idx}"), geom));
+                    write_traffic_link_config(existing, &cfg);
+                    let updated = existing.clone();
+                    state.selected = SelectedEntity::Anim(target_aid);
+                    state.anim_edit = Some(updated);
+                    state.dirty_anim_ids.insert(target_aid);
+                    state.status_banner =
+                        Some(format!("Jalur Hubung {idx} ditambahkan ke animasi Penghubung."));
+                }
+                state.tool_mode = ToolMode::Select;
+                return;
+            }
+
+            let link_cnt = state
+                .anims
+                .iter()
+                .filter(|a| is_traffic_link_anim(a))
+                .count()
+                + 1;
+            let mode = state.new_traffic_link_mode;
+            let name = if state.new_traffic_link_name.trim().is_empty() {
+                format!("{} {link_cnt}", mode.label())
+            } else {
+                state.new_traffic_link_name.trim().to_string()
+            };
+
+            let mut source_anim_ids = Vec::new();
+            let mut target_anim_ids = Vec::new();
+            match mode {
+                TrafficLinkMode::UnloadMerge => {
+                    for a in &state.anims {
+                        if is_traffic_boarding_anim(a) {
+                            let bcfg = parse_traffic_boarding_config(a);
+                            if bcfg.unload_lanes.iter().any(|l| l.enabled && l.is_valid()) {
+                                source_anim_ids.push(a.id);
+                            }
+                        }
+                    }
+                }
+                TrafficLinkMode::GateToBoarding => {
+                    for a in &state.anims {
+                        if is_traffic_gate_anim(a) {
+                            source_anim_ids.push(a.id);
+                        } else if is_traffic_boarding_anim(a) {
+                            target_anim_ids.push(a.id);
+                        }
+                    }
+                }
+            }
+
+            let cfg = TrafficLinkConfig {
+                mode,
+                source_anim_ids,
+                target_anim_ids,
+                corridor_lanes: vec![BoardingLane::new("Jalur Hubung 1", geom.clone())],
+                ..Default::default()
+            };
+            let data = serde_json::json!({ "traffic_link": cfg });
+            let sort_order = (state.anims.len() + 1) as i32;
+
+            if state.offline_preview {
+                let now = chrono::Utc::now();
+                let a = Anim {
+                    id: Uuid::new_v4(),
+                    operasi_id: sk.operasi_id,
+                    skenario_id: sk.id,
+                    marker_id: None,
+                    name: name.clone(),
+                    anim_type: TRAFFIC_LINK_ANIM_TYPE.to_string(),
+                    sort_order,
+                    speed: 8.5,
+                    duration_sec: 0.0,
+                    replay: false,
+                    autoplay: false,
+                    geom,
+                    data,
+                    created_by: state.current_user_id(),
+                    allowed_user_ids: Vec::new(),
+                    created_at: now,
+                    updated_at: now,
+                };
+                let aid = a.id;
+                state.selected = SelectedEntity::Anim(aid);
+                state.anim_edit = Some(a.clone());
+                state.marker_edit = None;
+                state.building_edit = None;
+                state.line_edit = None;
+                state.text_edit = None;
+                state.anims.push(a);
+                state.status_banner = Some(format!(
+                    "{} '{name}' dibuat! Sesuaikan animasi sumber/tujuan di Inspector.",
+                    mode.label()
+                ));
+            } else if let Some(auth) = current_auth(state) {
+                api.send(ApiCommand::CreateAnim {
+                    auth,
+                    req: CreateAnimRequest {
+                        operasi_id: sk.operasi_id,
+                        skenario_id: sk.id,
+                        marker_id: None,
+                        name,
+                        anim_type: TRAFFIC_LINK_ANIM_TYPE.to_string(),
+                        sort_order,
+                        speed: 8.5,
+                        duration_sec: 0.0,
+                        replay: false,
+                        autoplay: false,
+                        geom,
+                        data,
+                        allowed_user_ids: Vec::new(),
+                    },
+                });
+            }
+            state.tool_mode = ToolMode::Select;
+            state.new_traffic_link_name = format!("{} {}", mode.label(), link_cnt + 1);
         }
         ToolMode::DrawTrafficPortLane => {
             if pts.len() < 2 {

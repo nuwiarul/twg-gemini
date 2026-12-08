@@ -1277,6 +1277,9 @@ pub fn anim_is_playable(anim: &Anim, markers: &[Marker]) -> bool {
     if crate::traffic_boarding::is_traffic_boarding_anim(anim) {
         return crate::traffic_boarding::parse_traffic_boarding_config(anim).has_playable_setup();
     }
+    if crate::traffic_link::is_traffic_link_anim(anim) {
+        return crate::traffic_link::parse_traffic_link_config(anim).has_playable_setup();
+    }
     if crate::traffic_port::is_traffic_port_anim(anim) {
         return crate::traffic_port::parse_traffic_port_config(anim).has_playable_setup();
     }
