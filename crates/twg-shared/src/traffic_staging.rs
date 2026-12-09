@@ -28,6 +28,10 @@ use crate::{
     geo::{GeoAnchor, haversine_distance_m},
     models::Anim,
     traffic_anim::{TrafficBehaviorState, TrafficVehicleEntry, TrafficVehiclePose},
+    traffic_gate::{
+        GateExternalRouteDecision, GateExternalTargetState, check_external_gate_route,
+        reserve_external_gate_route,
+    },
 };
 
 pub const TRAFFIC_STAGING_ANIM_TYPE: &str = "traffic_staging";
@@ -491,9 +495,12 @@ pub struct TrafficStagingConfig {
     /// Deterministic PRNG seed so Operator and Layar Besar produce identical trajectories.
     #[serde(default = "default_seed")]
     pub seed: u64,
-    /// Optional downstream `Gate Tiket Pelabuhan` (`traffic_gate`) animation ID to feed at the end of exit lanes.
+    /// Legacy single-target `Gate Tiket Pelabuhan` ID (migrated into `target_gate_ids`).
     #[serde(default)]
     pub target_gate_id: Option<Uuid>,
+    /// Optional downstream `Gate Tiket Pelabuhan` (`traffic_gate`) animation IDs to feed at the end of exit lanes.
+    #[serde(default)]
+    pub target_gate_ids: Vec<Uuid>,
 }
 
 fn default_exit_pause_sec() -> f64 {
@@ -571,6 +578,7 @@ impl Default for TrafficStagingConfig {
             prefill_initial: true,
             seed: default_seed(),
             target_gate_id: None,
+            target_gate_ids: Vec::new(),
         }
     }
 }
@@ -656,6 +664,18 @@ impl TrafficStagingConfig {
             .map(TrafficVehicleEntry::sanitized)
             .filter(|v| !v.model_path.is_empty())
             .collect();
+        let mut gate_ids = Vec::new();
+        for &id in &self.target_gate_ids {
+            if !id.is_nil() && !gate_ids.contains(&id) {
+                gate_ids.push(id);
+            }
+        }
+        if let Some(gid) = self.target_gate_id
+            && !gid.is_nil()
+            && !gate_ids.contains(&gid)
+        {
+            gate_ids.push(gid);
+        }
 
         Self {
             layout_mode: self.layout_mode,
@@ -729,7 +749,8 @@ impl TrafficStagingConfig {
             } else {
                 self.seed
             },
-            target_gate_id: self.target_gate_id.filter(|id| !id.is_nil()),
+            target_gate_id: None,
+            target_gate_ids: gate_ids,
         }
     }
 
@@ -919,6 +940,7 @@ impl TrafficStagingConfig {
         self.prefill_initial.hash(&mut h);
         self.seed.hash(&mut h);
         self.target_gate_id.hash(&mut h);
+        self.target_gate_ids.hash(&mut h);
 
         for list in [
             &self.stage_12_lanes,
@@ -1703,6 +1725,7 @@ struct CompiledMergeBridge {
 
 #[derive(Debug, Clone)]
 pub struct ExternalStagingExitVehicle {
+    pub target_gate_id: Uuid,
     pub entry: TrafficVehicleEntry,
     pub speed: f64,
     pub overflow_s: f64,
@@ -1747,8 +1770,7 @@ pub struct TrafficStagingSimEngine {
     total_exited_pink: u64,
     spawn_blocked_backpressure: bool,
     spawn_paused: bool,
-    external_exit_sink: bool,
-    external_exit_sink_blocked: bool,
+    external_gate_targets: Vec<GateExternalTargetState>,
     pending_exit_handoffs: Vec<ExternalStagingExitVehicle>,
     applied_events: Vec<(f64, StagingLiveAction)>,
     next_event_cursor: usize,
@@ -1976,8 +1998,7 @@ impl TrafficStagingSimEngine {
             total_exited_pink: 0,
             spawn_blocked_backpressure: false,
             spawn_paused: false,
-            external_exit_sink: false,
-            external_exit_sink_blocked: false,
+            external_gate_targets: Vec::new(),
             pending_exit_handoffs: Vec::new(),
             applied_events: Vec::new(),
             next_event_cursor: 0,
@@ -1991,10 +2012,9 @@ impl TrafficStagingSimEngine {
         engine
     }
 
-    pub fn set_external_exit_sink(&mut self, enabled: bool, blocked: bool) {
-        self.external_exit_sink = enabled;
-        self.external_exit_sink_blocked = blocked;
-        if !enabled {
+    pub fn set_external_gate_targets(&mut self, targets: Vec<GateExternalTargetState>) {
+        self.external_gate_targets = targets;
+        if self.external_gate_targets.is_empty() {
             self.pending_exit_handoffs.clear();
         }
     }
@@ -4426,16 +4446,28 @@ impl TrafficStagingSimEngine {
                 | VehicleStage::Stage23 { .. }
                 | VehicleStage::Stage45 { .. }
                 | VehicleStage::Stage56 { .. } => true,
-                VehicleStage::Stage67 { .. } => {
-                    (self.external_exit_sink && self.external_exit_sink_blocked)
-                        || (!self.pink_free_flow
-                            && (!gate_is_open || self.cfg.exit_vehicle_dwell_sec > 0.05))
-                }
-                VehicleStage::Bypass { .. } => {
-                    (self.external_exit_sink && self.external_exit_sink_blocked)
-                        || (!self.green_free_flow
-                            && (!green_gate_is_open
-                                || self.cfg.green_exit_vehicle_dwell_sec > 0.05))
+                VehicleStage::Stage67 { .. } | VehicleStage::Bypass { .. } => {
+                    let gate_blocked = !self.external_gate_targets.is_empty()
+                        && self.cfg.vehicle_pool.get(v.pool_idx).is_some_and(|e| {
+                            check_external_gate_route(
+                                &self.external_gate_targets,
+                                &e.model_path,
+                                v.length_m,
+                            ) == GateExternalRouteDecision::HoldBackpressure
+                        });
+                    let (free_flow, gate_open, dwell) = match v.stage {
+                        VehicleStage::Stage67 { .. } => (
+                            self.pink_free_flow,
+                            gate_is_open,
+                            self.cfg.exit_vehicle_dwell_sec,
+                        ),
+                        _ => (
+                            self.green_free_flow,
+                            green_gate_is_open,
+                            self.cfg.green_exit_vehicle_dwell_sec,
+                        ),
+                    };
+                    gate_blocked || (!free_flow && (!gate_open || dwell > 0.05))
                 }
                 _ => false,
             };
@@ -4622,7 +4654,15 @@ impl TrafficStagingSimEngine {
                 }
                 VehicleStage::Bypass { .. } => {
                     let front_bumper = v.s + 0.5 * v.length_m;
-                    let blocked = self.external_exit_sink && self.external_exit_sink_blocked;
+                    let has_gate_targets = !self.external_gate_targets.is_empty();
+                    let blocked = has_gate_targets
+                        && self.cfg.vehicle_pool.get(v.pool_idx).is_some_and(|e| {
+                            check_external_gate_route(
+                                &self.external_gate_targets,
+                                &e.model_path,
+                                v.length_m,
+                            ) == GateExternalRouteDecision::HoldBackpressure
+                        });
                     let mut should_exit = false;
                     let mut exit_overflow = 0.0_f64;
                     if self.green_free_flow {
@@ -4681,25 +4721,59 @@ impl TrafficStagingSimEngine {
                         }
                     }
                     if should_exit {
-                        if self.external_exit_sink {
-                            if let Some(entry) = self.cfg.vehicle_pool.get(v.pool_idx).cloned() {
-                                self.pending_exit_handoffs.push(ExternalStagingExitVehicle {
-                                    entry,
-                                    speed: v.speed.max(self.cfg.cruise_speed_mps * 0.6),
-                                    overflow_s: exit_overflow,
-                                });
+                        let mut handed_off = false;
+                        if has_gate_targets
+                            && let Some(entry) = self.cfg.vehicle_pool.get(v.pool_idx).cloned()
+                        {
+                            match reserve_external_gate_route(
+                                &mut self.external_gate_targets,
+                                &entry.model_path,
+                                v.length_m,
+                            ) {
+                                GateExternalRouteDecision::TransferToGate(gid) => {
+                                    self.pending_exit_handoffs.push(ExternalStagingExitVehicle {
+                                        target_gate_id: gid,
+                                        entry,
+                                        speed: v.speed.max(self.cfg.cruise_speed_mps * 0.6),
+                                        overflow_s: exit_overflow,
+                                    });
+                                    to_remove.push(i);
+                                    handed_off = true;
+                                    exited_green_now += 1;
+                                }
+                                GateExternalRouteDecision::NoCompatibleGate => {
+                                    v.is_despawning = true;
+                                    v.despawning_progress = 0.0;
+                                    handed_off = true;
+                                    exited_green_now += 1;
+                                }
+                                GateExternalRouteDecision::HoldBackpressure => {
+                                    let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
+                                    if v.s > max_s {
+                                        v.s = max_s;
+                                    }
+                                    v.speed = 0.0;
+                                }
                             }
-                            to_remove.push(i);
-                        } else {
+                        }
+                        if !has_gate_targets && !handed_off {
                             v.is_despawning = true;
                             v.despawning_progress = 0.0;
+                            exited_green_now += 1;
                         }
-                        exited_green_now += 1;
                     }
                 }
                 VehicleStage::Stage67 { .. } => {
                     let front_bumper = v.s + 0.5 * v.length_m;
-                    let blocked = self.external_exit_sink && self.external_exit_sink_blocked;
+                    let has_gate_targets = !self.external_gate_targets.is_empty();
+                    let blocked = has_gate_targets
+                        && self.cfg.vehicle_pool.get(v.pool_idx).is_some_and(|e| {
+                            check_external_gate_route(
+                                &self.external_gate_targets,
+                                &e.model_path,
+                                v.length_m,
+                            ) == GateExternalRouteDecision::HoldBackpressure
+                        });
                     let mut should_exit = false;
                     let mut exit_overflow = 0.0_f64;
                     if self.pink_free_flow {
@@ -4761,20 +4835,46 @@ impl TrafficStagingSimEngine {
                         }
                     }
                     if should_exit {
-                        if self.external_exit_sink {
-                            if let Some(entry) = self.cfg.vehicle_pool.get(v.pool_idx).cloned() {
-                                self.pending_exit_handoffs.push(ExternalStagingExitVehicle {
-                                    entry,
-                                    speed: v.speed.max(self.cfg.cruise_speed_mps * 0.6),
-                                    overflow_s: exit_overflow,
-                                });
+                        let mut handed_off = false;
+                        if has_gate_targets
+                            && let Some(entry) = self.cfg.vehicle_pool.get(v.pool_idx).cloned()
+                        {
+                            match reserve_external_gate_route(
+                                &mut self.external_gate_targets,
+                                &entry.model_path,
+                                v.length_m,
+                            ) {
+                                GateExternalRouteDecision::TransferToGate(gid) => {
+                                    self.pending_exit_handoffs.push(ExternalStagingExitVehicle {
+                                        target_gate_id: gid,
+                                        entry,
+                                        speed: v.speed.max(self.cfg.cruise_speed_mps * 0.6),
+                                        overflow_s: exit_overflow,
+                                    });
+                                    to_remove.push(i);
+                                    handed_off = true;
+                                    exited_pink_now += 1;
+                                }
+                                GateExternalRouteDecision::NoCompatibleGate => {
+                                    v.is_despawning = true;
+                                    v.despawning_progress = 0.0;
+                                    handed_off = true;
+                                    exited_pink_now += 1;
+                                }
+                                GateExternalRouteDecision::HoldBackpressure => {
+                                    let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
+                                    if v.s > max_s {
+                                        v.s = max_s;
+                                    }
+                                    v.speed = 0.0;
+                                }
                             }
-                            to_remove.push(i);
-                        } else {
+                        }
+                        if !has_gate_targets && !handed_off {
                             v.is_despawning = true;
                             v.despawning_progress = 0.0;
+                            exited_pink_now += 1;
                         }
-                        exited_pink_now += 1;
                     }
                 }
                 _ => {

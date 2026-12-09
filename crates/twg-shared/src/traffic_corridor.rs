@@ -25,6 +25,10 @@ use crate::models::Anim;
 use crate::traffic_anim::{
     OvertakeSide, TrafficBehaviorState, TrafficLane, TrafficVehicleEntry, TrafficVehiclePose,
 };
+use crate::traffic_gate::{
+    GateExternalRouteDecision, GateExternalTargetState, check_external_gate_route,
+    reserve_external_gate_route,
+};
 
 pub const TRAFFIC_CORRIDOR_ANIM_TYPE: &str = "traffic_corridor";
 
@@ -76,7 +80,7 @@ fn default_spawn_interval_sec() -> f64 {
     1.6
 }
 fn default_max_vehicles_per_lane() -> u32 {
-    12
+    0
 }
 fn default_hold_duration_sec() -> f64 {
     5.0
@@ -118,9 +122,12 @@ pub struct TrafficCorridorConfig {
     /// Duration (seconds) vehicles are released/exit at the end of the line in `Hold` ("Tahan") mode.
     #[serde(default = "default_release_duration_sec")]
     pub release_duration_sec: f64,
-    /// Optional downstream `Gate Tiket Pelabuhan` (`traffic_gate`) animation ID.
+    /// Legacy single-target `Gate Tiket Pelabuhan` ID (migrated into `target_gate_ids`).
     #[serde(default)]
     pub target_gate_id: Option<Uuid>,
+    /// Optional downstream `Gate Tiket Pelabuhan` (`traffic_gate`) animation IDs.
+    #[serde(default)]
+    pub target_gate_ids: Vec<Uuid>,
     #[serde(default = "default_seed")]
     pub seed: u64,
 }
@@ -142,6 +149,7 @@ impl Default for TrafficCorridorConfig {
             hold_duration_sec: default_hold_duration_sec(),
             release_duration_sec: default_release_duration_sec(),
             target_gate_id: None,
+            target_gate_ids: Vec::new(),
             seed: default_seed(),
         }
     }
@@ -159,6 +167,18 @@ impl TrafficCorridorConfig {
         } else {
             default_max_speed_mps().max(min_spd)
         };
+        let mut gate_ids = Vec::new();
+        for &id in &self.target_gate_ids {
+            if !id.is_nil() && !gate_ids.contains(&id) {
+                gate_ids.push(id);
+            }
+        }
+        if let Some(gid) = self.target_gate_id
+            && !gid.is_nil()
+            && !gate_ids.contains(&gid)
+        {
+            gate_ids.push(gid);
+        }
         Self {
             lanes: self
                 .lanes
@@ -186,7 +206,7 @@ impl TrafficCorridorConfig {
             } else {
                 default_spawn_interval_sec()
             },
-            max_vehicles_per_lane: self.max_vehicles_per_lane.clamp(1, 50),
+            max_vehicles_per_lane: self.max_vehicles_per_lane.min(200),
             initial_flow_mode: self.initial_flow_mode,
             hold_duration_sec: if self.hold_duration_sec.is_finite() {
                 self.hold_duration_sec.clamp(0.5, 180.0)
@@ -198,7 +218,8 @@ impl TrafficCorridorConfig {
             } else {
                 default_release_duration_sec()
             },
-            target_gate_id: self.target_gate_id.filter(|id| !id.is_nil()),
+            target_gate_id: None,
+            target_gate_ids: gate_ids,
             seed: if self.seed == 0 {
                 default_seed()
             } else {
@@ -235,6 +256,7 @@ impl TrafficCorridorConfig {
         self.hold_duration_sec.to_bits().hash(&mut h);
         self.release_duration_sec.to_bits().hash(&mut h);
         self.target_gate_id.hash(&mut h);
+        self.target_gate_ids.hash(&mut h);
         self.seed.hash(&mut h);
         self.lanes.len().hash(&mut h);
         for l in &self.lanes {
@@ -305,6 +327,7 @@ pub struct TrafficCorridorLiveStatus {
 
 #[derive(Debug, Clone)]
 pub struct ExternalCorridorExitVehicle {
+    pub target_gate_id: Uuid,
     pub entry: TrafficVehicleEntry,
     pub speed: f64,
     pub overflow_s: f64,
@@ -424,7 +447,7 @@ impl CompiledPoly {
 #[derive(Debug, Clone)]
 struct CompiledCorridorLane {
     poly: CompiledPoly,
-    max_vehicles: u32,
+    max_vehicles_override: Option<u32>,
     min_speed: f64,
     max_speed: f64,
     allowed_indices: Vec<usize>,
@@ -462,8 +485,7 @@ pub struct TrafficCorridorSimEngine {
     flow_mode: CorridorFlowMode,
     hold_phase: HoldPhase,
     external_spawn_feed: bool,
-    external_exit_sink: bool,
-    external_exit_sink_blocked: bool,
+    external_gate_targets: Vec<GateExternalTargetState>,
     pending_exit_handoffs: Vec<ExternalCorridorExitVehicle>,
     total_exited: u64,
     applied_events: Vec<(f64, CorridorLiveAction)>,
@@ -511,10 +533,7 @@ impl TrafficCorridorSimEngine {
             };
             lanes.push(CompiledCorridorLane {
                 poly,
-                max_vehicles: l
-                    .max_vehicles_override
-                    .unwrap_or(clean.max_vehicles_per_lane)
-                    .clamp(1, 50),
+                max_vehicles_override: l.max_vehicles_override.map(|v| v.clamp(1, 200)),
                 min_speed: min_s,
                 max_speed: max_s,
                 allowed_indices,
@@ -533,8 +552,7 @@ impl TrafficCorridorSimEngine {
                 timer_sec: 0.0,
             },
             external_spawn_feed: false,
-            external_exit_sink: false,
-            external_exit_sink_blocked: false,
+            external_gate_targets: Vec::new(),
             pending_exit_handoffs: Vec::new(),
             total_exited: 0,
             applied_events: Vec::new(),
@@ -569,10 +587,9 @@ impl TrafficCorridorSimEngine {
         self.external_spawn_feed = enabled;
     }
 
-    pub fn set_external_exit_sink(&mut self, enabled: bool, blocked: bool) {
-        self.external_exit_sink = enabled;
-        self.external_exit_sink_blocked = blocked;
-        if !enabled {
+    pub fn set_external_gate_targets(&mut self, targets: Vec<GateExternalTargetState>) {
+        self.external_gate_targets = targets;
+        if self.external_gate_targets.is_empty() {
             self.pending_exit_handoffs.clear();
         }
     }
@@ -619,7 +636,7 @@ impl TrafficCorridorSimEngine {
             lane_idx: li,
             entry: entry.sanitized(),
             s: init_s,
-            speed: speed.clamp(1.0, lane.max_speed),
+            speed: speed.clamp(1.0, lane.max_speed.max(speed)),
             desired_speed,
             length_m: len,
             lateral_offset: 0.0,
@@ -706,7 +723,23 @@ impl TrafficCorridorSimEngine {
             .iter()
             .filter(|v| v.lane_idx == lane_idx && !v.is_despawning)
             .count();
-        if count >= lane.max_vehicles as usize {
+        // When externally fed from `UnloadMerge`, use physical bumper space (or explicit per-lane
+        // override) rather than a low global vehicle-count cap that stalls long arterial corridors.
+        let cap = if self.external_spawn_feed {
+            lane.max_vehicles_override.map(|v| v as usize)
+        } else if let Some(ov) = lane.max_vehicles_override {
+            Some(ov as usize)
+        } else if self.cfg.max_vehicles_per_lane > 0 {
+            Some(self.cfg.max_vehicles_per_lane as usize)
+        } else {
+            let auto_cap = (lane.poly.total_len / (4.5 + self.cfg.min_safe_gap_m))
+                .floor()
+                .max(8.0) as usize;
+            Some(auto_cap)
+        };
+        if let Some(max_v) = cap
+            && count >= max_v
+        {
             return false;
         }
         self.lane_min_rear(lane_idx) >= length_m + self.cfg.min_safe_gap_m
@@ -838,8 +871,8 @@ impl TrafficCorridorSimEngine {
         self.update_hold_phase(dt);
         self.try_spawn(dt);
 
-        let must_hold = self.is_hold_blocking_exit()
-            || (self.external_exit_sink && self.external_exit_sink_blocked);
+        let hold_phase_blocks = self.is_hold_blocking_exit();
+        let has_gate_targets = !self.external_gate_targets.is_empty();
         let gap = self.cfg.min_safe_gap_m;
         let lat_sign = self.cfg.overtake_side.lateral_sign();
         let overtake_lat = self.cfg.overtake_offset_m * lat_sign;
@@ -867,6 +900,13 @@ impl TrafficCorridorSimEngine {
                 let v_len = self.vehicles[idx].length_m;
                 let v_des = self.vehicles[idx].desired_speed;
                 let v_lat = self.vehicles[idx].lateral_offset;
+                let gate_blocks_v = has_gate_targets
+                    && check_external_gate_route(
+                        &self.external_gate_targets,
+                        &self.vehicles[idx].entry.model_path,
+                        v_len,
+                    ) == GateExternalRouteDecision::HoldBackpressure;
+                let must_hold = hold_phase_blocks || gate_blocks_v;
                 let mut v_target_lat = 0.0_f64;
                 let mut overtaking_now = false;
 
@@ -1003,22 +1043,43 @@ impl TrafficCorridorSimEngine {
             }
 
             let lane_len = self.lanes[v.lane_idx].poly.total_len;
-            if must_hold {
+            if hold_phase_blocks {
                 let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
                 if v.s > max_s {
                     v.s = max_s;
                     v.speed = 0.0;
                 }
             } else if v.s + 0.5 * v.length_m >= lane_len {
-                if self.external_exit_sink {
-                    let overflow = (v.s + 0.5 * v.length_m - lane_len).max(0.0);
-                    self.pending_exit_handoffs.push(ExternalCorridorExitVehicle {
-                        entry: v.entry.clone(),
-                        speed: v.speed.max(self.cfg.min_speed_mps * 0.6),
-                        overflow_s: overflow,
-                    });
-                    self.total_exited = self.total_exited.saturating_add(1);
-                    to_remove.push(i);
+                if has_gate_targets {
+                    match reserve_external_gate_route(
+                        &mut self.external_gate_targets,
+                        &v.entry.model_path,
+                        v.length_m,
+                    ) {
+                        GateExternalRouteDecision::TransferToGate(gid) => {
+                            let overflow = (v.s + 0.5 * v.length_m - lane_len).max(0.0);
+                            self.pending_exit_handoffs.push(ExternalCorridorExitVehicle {
+                                target_gate_id: gid,
+                                entry: v.entry.clone(),
+                                speed: v.speed.max(self.cfg.min_speed_mps * 0.6),
+                                overflow_s: overflow,
+                            });
+                            self.total_exited = self.total_exited.saturating_add(1);
+                            to_remove.push(i);
+                        }
+                        GateExternalRouteDecision::NoCompatibleGate => {
+                            v.is_despawning = true;
+                            v.despawn_progress = 0.0;
+                            self.total_exited = self.total_exited.saturating_add(1);
+                        }
+                        GateExternalRouteDecision::HoldBackpressure => {
+                            let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
+                            if v.s > max_s {
+                                v.s = max_s;
+                            }
+                            v.speed = 0.0;
+                        }
+                    }
                 } else {
                     v.is_despawning = true;
                     v.despawn_progress = 0.0;
@@ -1097,7 +1158,7 @@ impl TrafficCorridorSimEngine {
             active_vehicles: self.vehicles.iter().filter(|v| !v.is_despawning).count(),
             total_exited: self.total_exited,
             external_spawn_feed: self.external_spawn_feed,
-            external_exit_sink: self.external_exit_sink,
+            external_exit_sink: !self.external_gate_targets.is_empty(),
         }
     }
 

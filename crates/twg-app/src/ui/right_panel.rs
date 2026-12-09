@@ -16054,8 +16054,7 @@ fn draw_traffic_staging_inspector_cards(
                     draw_target_gate_selector(
                         ui,
                         state,
-                        ("staging_fb_gate", a.id),
-                        &mut cfg.target_gate_id,
+                        &mut cfg.target_gate_ids,
                         &mut cfg_changed,
                         editable,
                     );
@@ -17017,8 +17016,7 @@ fn draw_traffic_staging_inspector_cards(
             draw_target_gate_selector(
                 ui,
                 state,
-                ("staging_casc_gate", a.id),
-                &mut cfg.target_gate_id,
+                &mut cfg.target_gate_ids,
                 &mut cfg_changed,
                 editable,
             );
@@ -20566,6 +20564,18 @@ fn draw_traffic_link_inspector_cards(
                         cfg_changed = true;
                     }
                 });
+                if ui
+                    .checkbox(
+                        &mut cfg.allow_bidirectional_reroute,
+                        "Jalur 2 Arah (Putar Balik ke Boarding Kosong)",
+                    )
+                    .on_hover_text(
+                        "Jika Boarding 1 penuh dan antre, antrean paling belakang otomatis putar balik menuju Boarding 2 yang kosong (dan keluar Gate langsung memilih jalur tanpa antrean). Kendaraan biasa juga otomatis menyalip motor yang tertahan penuh.",
+                    )
+                    .changed()
+                {
+                    cfg_changed = true;
+                }
             }
         });
     });
@@ -20578,58 +20588,86 @@ fn draw_traffic_link_inspector_cards(
 fn draw_target_gate_selector(
     ui: &mut egui::Ui,
     state: &AppState,
-    id_salt: (&str, Uuid),
-    target_gate_id: &mut Option<Uuid>,
+    target_gate_ids: &mut Vec<Uuid>,
     cfg_changed: &mut bool,
     editable: bool,
 ) {
-    let gate_anims: Vec<(Uuid, String)> = state
+    let gate_anims: Vec<(Uuid, String, String)> = state
         .anims
         .iter()
         .filter(|other| is_traffic_gate_anim(other))
-        .map(|other| (other.id, other.name.clone()))
-        .collect();
-    let selected_label = target_gate_id
-        .and_then(|gid| {
-            gate_anims
-                .iter()
-                .find(|(id, _)| *id == gid)
-                .map(|(_, n)| n.as_str())
+        .map(|other| {
+            let gcfg = parse_traffic_gate_config(other);
+            let mut explicit_names: Vec<String> = Vec::new();
+            let mut has_open = false;
+            for b in gcfg.booth_lanes.iter().filter(|b| b.enabled && b.is_valid()) {
+                if b.allowed_model_paths.is_empty() {
+                    has_open = true;
+                } else {
+                    for p in &b.allowed_model_paths {
+                        let nm = gcfg
+                            .vehicle_pool
+                            .iter()
+                            .find(|ve| &ve.model_path == p)
+                            .map(|ve| ve.name.clone())
+                            .unwrap_or_else(|| {
+                                p.rsplit('/').next().unwrap_or(p).to_string()
+                            });
+                        if !explicit_names.contains(&nm) {
+                            explicit_names.push(nm);
+                        }
+                    }
+                }
+            }
+            let filter_note = if explicit_names.is_empty() {
+                "Semua kendaraan".to_string()
+            } else if has_open {
+                format!("Filter: {} + terbuka", explicit_names.join(", "))
+            } else if explicit_names.len() <= 2 {
+                format!("Filter: {}", explicit_names.join(", "))
+            } else {
+                format!("Filter: {} model", explicit_names.len())
+            };
+            (other.id, other.name.clone(), filter_note)
         })
-        .unwrap_or("(Tidak Disambung / Hilang di Ujung)");
+        .collect();
     ui.label(
-        egui::RichText::new("Sambung Titik Akhir -> Spawn Gate Tiket Pelabuhan:")
+        egui::RichText::new("Sambung Titik Akhir -> Spawn Gate Tiket Pelabuhan (Bisa > 1):")
             .size(10.0)
             .strong()
             .color(egui::Color32::from_rgb(251, 191, 36)),
     );
-    ui.add_enabled_ui(editable, |ui| {
-        egui::ComboBox::from_id_salt(id_salt)
-            .width(ui.available_width())
-            .selected_text(selected_label)
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(target_gate_id.is_none(), "(Tidak Disambung / Hilang di Ujung)")
-                    .clicked()
-                {
-                    *target_gate_id = None;
-                    *cfg_changed = true;
-                }
-                for (gid, gname) in &gate_anims {
-                    if ui
-                        .selectable_label(*target_gate_id == Some(*gid), gname)
-                        .clicked()
-                    {
-                        *target_gate_id = Some(*gid);
-                        *cfg_changed = true;
+    if gate_anims.is_empty() {
+        ui.label(
+            egui::RichText::new("Belum ada animasi Gate Tiket Pelabuhan di skenario ini.")
+                .size(9.5)
+                .color(egui::Color32::from_rgb(148, 163, 184)),
+        );
+    } else {
+        for (gid, gname, filter_note) in &gate_anims {
+            let mut checked = target_gate_ids.contains(gid);
+            if ui
+                .add_enabled(
+                    editable,
+                    egui::Checkbox::new(&mut checked, format!("{gname} ({filter_note})")),
+                )
+                .changed()
+            {
+                if checked {
+                    if !target_gate_ids.contains(gid) {
+                        target_gate_ids.push(*gid);
                     }
+                } else {
+                    target_gate_ids.retain(|id| id != gid);
                 }
-            });
-    });
-    if target_gate_id.is_some() {
+                *cfg_changed = true;
+            }
+        }
+    }
+    if !target_gate_ids.is_empty() {
         ui.label(
             egui::RichText::new(
-                "Aktif: kendaraan yang keluar di akhir garis akan pindah ke titik awal Garis Spawn Gate Tiket Pelabuhan (otomatis menonaktifkan spawn acak di Gate tersebut).",
+                "Aktif: kendaraan yang keluar akan masuk ke Garis Spawn Gate sesuai filter tiap Gate (kendaraan tanpa Gate cocok akan hilang di ujung, spawn acak Gate nonaktif).",
             )
             .size(9.0)
             .color(egui::Color32::from_rgb(56, 189, 248)),
@@ -20880,15 +20918,16 @@ fn draw_traffic_corridor_inspector_cards(
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Maks Kendaraan / Jalur:");
+                ui.label("Maks Kendaraan / Jalur:")
+                    .on_hover_text("0 = Otomatis sesuai panjang jalur (disarankan agar tidak menahan sambungan bongkar)");
                 let mut max_v = cfg.max_vehicles_per_lane as f64;
                 numeric_spinner(
                     ui,
                     ("tc_max_veh", a.id),
                     &mut max_v,
                     SpinnerConfig {
-                        min: 1.0,
-                        max: 50.0,
+                        min: 0.0,
+                        max: 200.0,
                         step: 1.0,
                         drag_speed: 0.2,
                         decimals: 0,
@@ -20896,7 +20935,7 @@ fn draw_traffic_corridor_inspector_cards(
                         wrap_around: false,
                     },
                 );
-                let new_v = max_v.round().clamp(1.0, 50.0) as u32;
+                let new_v = max_v.round().clamp(0.0, 200.0) as u32;
                 if new_v != cfg.max_vehicles_per_lane {
                     cfg.max_vehicles_per_lane = new_v;
                     cfg_changed = true;
@@ -20990,8 +21029,7 @@ fn draw_traffic_corridor_inspector_cards(
             draw_target_gate_selector(
                 ui,
                 state,
-                ("corridor_gate", a.id),
-                &mut cfg.target_gate_id,
+                &mut cfg.target_gate_ids,
                 &mut cfg_changed,
                 editable,
             );

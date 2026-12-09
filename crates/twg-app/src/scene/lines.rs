@@ -1323,37 +1323,43 @@ pub fn draw_lines_and_routes_system(
                             }
                         }
                     }
-                    // Visual link line to connected Gate Tiket Pelabuhan approach start
-                    if let Some(gid) = cfg.target_gate_id
-                        && let Some(end_w) = pts.last().copied()
-                        && let Some(gate_anim) = state
-                            .anims
-                            .iter()
-                            .find(|a| a.id == gid && is_traffic_gate_anim(a))
-                    {
-                        let gcfg = parse_traffic_gate_config(gate_anim);
-                        if let Some(app_start) = gcfg
-                            .approach_lanes
-                            .iter()
-                            .find(|al| al.enabled && al.is_valid())
-                            .and_then(|al| al.geom.first())
-                            .or_else(|| {
-                                gcfg.buffer_lanes
-                                    .iter()
-                                    .find(|bl| bl.enabled && bl.is_valid())
-                                    .and_then(|bl| bl.geom.first())
-                            })
+                    // Visual link line to connected Gate Tiket Pelabuhan approach start(s)
+                    for &gid in &cfg.target_gate_ids {
+                        if let Some(end_w) = pts.last().copied()
+                            && let Some(gate_anim) = state
+                                .anims
+                                .iter()
+                                .find(|a| a.id == gid && is_traffic_gate_anim(a))
                         {
-                            let dst = Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(
-                                app_start[0],
-                                app_start[1],
-                                app_start[2].max(0.55),
-                            ));
-                            gizmos.line(
-                                end_w,
-                                dst,
-                                Color::srgba(0.98, 0.62, 0.16, if is_selected { 0.9 } else { 0.45 }),
-                            );
+                            let gcfg = parse_traffic_gate_config(gate_anim);
+                            if let Some(app_start) = gcfg
+                                .approach_lanes
+                                .iter()
+                                .find(|al| al.enabled && al.is_valid())
+                                .and_then(|al| al.geom.first())
+                                .or_else(|| {
+                                    gcfg.buffer_lanes
+                                        .iter()
+                                        .find(|bl| bl.enabled && bl.is_valid())
+                                        .and_then(|bl| bl.geom.first())
+                                })
+                            {
+                                let dst = Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(
+                                    app_start[0],
+                                    app_start[1],
+                                    app_start[2].max(0.55),
+                                ));
+                                gizmos.line(
+                                    end_w,
+                                    dst,
+                                    Color::srgba(
+                                        0.98,
+                                        0.62,
+                                        0.16,
+                                        if is_selected { 0.9 } else { 0.45 },
+                                    ),
+                                );
+                            }
                         }
                     }
                 }
@@ -1420,6 +1426,20 @@ pub fn draw_lines_and_routes_system(
                                 let wing_back = tip - fwd * 1.8;
                                 gizmos.line(tip, wing_back + right * 0.9, col);
                                 gizmos.line(tip, wing_back - right * 0.9, col);
+                            }
+                            if cfg.mode == TrafficLinkMode::GateToBoarding
+                                && cfg.allow_bidirectional_reroute
+                            {
+                                let rev_off = right * 3.6;
+                                let rev_col = col.with_alpha(if is_selected { 0.72 } else { 0.36 });
+                                gizmos.line(w[0] + rev_off, w[1] + rev_off, rev_col);
+                                for k in 0..arrow_count {
+                                    let t = (k as f32 + 0.5) / arrow_count as f32;
+                                    let tip = (w[0] + rev_off).lerp(w[1] + rev_off, t) - fwd * 0.85;
+                                    let wing_back = tip + fwd * 1.8;
+                                    gizmos.line(tip, wing_back + right * 0.9, rev_col);
+                                    gizmos.line(tip, wing_back - right * 0.9, rev_col);
+                                }
                             }
                         }
                     }

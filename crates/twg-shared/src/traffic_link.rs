@@ -81,6 +81,9 @@ fn default_min_safe_gap() -> f64 {
 fn default_crossing_yield_margin() -> f64 {
     16.0
 }
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrafficLinkConfig {
@@ -103,6 +106,11 @@ pub struct TrafficLinkConfig {
     pub min_safe_gap_m: f64,
     #[serde(default = "default_crossing_yield_margin")]
     pub crossing_yield_margin_m: f64,
+    /// When `true` on `GateToBoarding`, corridors operate 2-way: queued vehicles U-turn from
+    /// back to front toward open alternative boarding targets, and Gate exits dynamically pick
+    /// uncongested corridors.
+    #[serde(default = "default_true")]
+    pub allow_bidirectional_reroute: bool,
 }
 
 impl Default for TrafficLinkConfig {
@@ -115,6 +123,7 @@ impl Default for TrafficLinkConfig {
             cruise_speed_mps: default_cruise_speed(),
             min_safe_gap_m: default_min_safe_gap(),
             crossing_yield_margin_m: default_crossing_yield_margin(),
+            allow_bidirectional_reroute: true,
         }
     }
 }
@@ -158,6 +167,7 @@ impl TrafficLinkConfig {
             } else {
                 default_crossing_yield_margin()
             },
+            allow_bidirectional_reroute: self.allow_bidirectional_reroute,
         }
     }
 
@@ -191,6 +201,7 @@ impl TrafficLinkConfig {
         self.cruise_speed_mps.to_bits().hash(&mut h);
         self.min_safe_gap_m.to_bits().hash(&mut h);
         self.crossing_yield_margin_m.to_bits().hash(&mut h);
+        self.allow_bidirectional_reroute.hash(&mut h);
         self.corridor_lanes.len().hash(&mut h);
         for l in &self.corridor_lanes {
             l.id.hash(&mut h);
@@ -685,14 +696,30 @@ pub fn preview_auto_link_bridges(
         let Some(sp_poly) = CompiledPoly::build(sp.poly_pts.clone()) else {
             continue;
         };
-        let (ci, join_s) = nearest_corridor_join_for_source(&sp_poly, &corridors);
-        if let Some(br) = build_smooth_bridge_to_s(&sp_poly, &corridors[ci], join_s, 1.25) {
-            entry_br.push(
-                br.pts
-                    .iter()
-                    .map(|p| [p[0] as f32, p[1].max(0.45) as f32, p[2] as f32])
-                    .collect(),
-            );
+        if cfg.mode == TrafficLinkMode::GateToBoarding && cfg.allow_bidirectional_reroute {
+            for (ci, cor) in corridors.iter().enumerate() {
+                let (s, _) = cor.closest_point_xz(sp_poly.end_pt());
+                let join_s = if s < 0.6 { 0.0 } else { s };
+                if let Some(br) = build_smooth_bridge_to_s(&sp_poly, &corridors[ci], join_s, 1.25)
+                {
+                    entry_br.push(
+                        br.pts
+                            .iter()
+                            .map(|p| [p[0] as f32, p[1].max(0.45) as f32, p[2] as f32])
+                            .collect(),
+                    );
+                }
+            }
+        } else {
+            let (ci, join_s) = nearest_corridor_join_for_source(&sp_poly, &corridors);
+            if let Some(br) = build_smooth_bridge_to_s(&sp_poly, &corridors[ci], join_s, 1.25) {
+                entry_br.push(
+                    br.pts
+                        .iter()
+                        .map(|p| [p[0] as f32, p[1].max(0.45) as f32, p[2] as f32])
+                        .collect(),
+                );
+            }
         }
     }
     let mut exit_br = Vec::new();
@@ -833,6 +860,7 @@ enum LinkVehicleStage {
     EntryBridge { source_idx: usize, corridor_idx: usize },
     Corridor { corridor_idx: usize },
     ExitBridge { corridor_idx: usize, target_idx: usize },
+    ReturnBridge { from_ci: usize, to_ci: usize },
 }
 
 #[derive(Debug, Clone)]
@@ -846,16 +874,33 @@ struct LinkVehicle {
     assigned_target: Option<usize>,
     yielding: bool,
     waiting_slot: bool,
+    lateral_offset: f64,
+    target_lateral_offset: f64,
+    reversed: bool,
+    return_target_corridor: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+struct CompiledSourceCandidate {
+    corridor_idx: usize,
+    join_s: f64,
+    entry_bridge: Option<CompiledPoly>,
+    dist_m: f64,
 }
 
 #[derive(Debug, Clone)]
 struct CompiledSourceLink {
     anim_id: Uuid,
     port_idx: usize,
-    corridor_idx: usize,
-    /// Exact arc-length along `corridors[corridor_idx]` where this source merges (`0.0` at start, or mid-corridor).
-    join_s: f64,
-    entry_bridge: Option<CompiledPoly>,
+    candidates: Vec<CompiledSourceCandidate>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct CorridorOpenHint {
+    has_open_regular: bool,
+    has_open_special: bool,
+    min_anim_load: usize,
+    initialized: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -880,6 +925,11 @@ pub struct TrafficLinkSimEngine {
     corridors: Vec<CompiledPoly>,
     sources: Vec<CompiledSourceLink>,
     targets: Vec<CompiledTargetLink>,
+    /// Precompiled U-turn return bridges: `from_ci * corridors.len() + to_ci`
+    return_bridges: Vec<Option<CompiledPoly>>,
+    corridor_return_s: Vec<f64>,
+    corridor_hints: Vec<CorridorOpenHint>,
+    uturn_cooldown: Vec<f64>,
     vehicles: Vec<LinkVehicle>,
     pending_deliveries: Vec<LinkDeliveredVehicle>,
     external_unload_sink: bool,
@@ -912,15 +962,88 @@ impl TrafficLinkSimEngine {
                 let Some(sp_poly) = CompiledPoly::build(sp.poly_pts.clone()) else {
                     continue;
                 };
-                let (ci, join_s) = nearest_corridor_join_for_source(&sp_poly, &corridors);
-                let br = build_smooth_bridge_to_s(&sp_poly, &corridors[ci], join_s, 1.25);
+                let mut candidates = Vec::new();
+                if clean.mode == TrafficLinkMode::GateToBoarding && clean.allow_bidirectional_reroute
+                {
+                    let p_end = sp_poly.end_pt();
+                    for (ci, cor) in corridors.iter().enumerate() {
+                        let (s, dist_m) = cor.closest_point_xz(p_end);
+                        let join_s = if s < 0.6 { 0.0 } else { s };
+                        let br = build_smooth_bridge_to_s(&sp_poly, cor, join_s, 1.25);
+                        candidates.push(CompiledSourceCandidate {
+                            corridor_idx: ci,
+                            join_s,
+                            entry_bridge: br,
+                            dist_m,
+                        });
+                    }
+                    candidates.sort_by(|a, b| {
+                        a.dist_m
+                            .partial_cmp(&b.dist_m)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                } else {
+                    let (ci, join_s) = nearest_corridor_join_for_source(&sp_poly, &corridors);
+                    let dist_m = corridors[ci].closest_point_xz(sp_poly.end_pt()).1;
+                    let br = build_smooth_bridge_to_s(&sp_poly, &corridors[ci], join_s, 1.25);
+                    candidates.push(CompiledSourceCandidate {
+                        corridor_idx: ci,
+                        join_s,
+                        entry_bridge: br,
+                        dist_m,
+                    });
+                }
                 sources.push(CompiledSourceLink {
                     anim_id: sp.anim_id,
                     port_idx: sp.port_idx,
-                    corridor_idx: ci,
-                    join_s,
-                    entry_bridge: br,
+                    candidates,
                 });
+            }
+        }
+
+        let n_cor = corridors.len();
+        let mut corridor_return_s = vec![0.0_f64; n_cor];
+        for ci in 0..n_cor {
+            let mut min_join = f64::INFINITY;
+            for src in &sources {
+                if let Some(c) = src.candidates.iter().find(|c| c.corridor_idx == ci)
+                    && c.dist_m < 45.0
+                {
+                    min_join = min_join.min(c.join_s);
+                }
+            }
+            if min_join.is_finite() {
+                corridor_return_s[ci] = min_join;
+            }
+        }
+        let mut return_bridges = vec![None; n_cor * n_cor];
+        if clean.mode == TrafficLinkMode::GateToBoarding && n_cor > 1 {
+            for from_ci in 0..n_cor {
+                let rs = corridor_return_s[from_ci];
+                let fs = corridors[from_ci].sample(rs);
+                let rev_pts = vec![
+                    [
+                        fs.x + (-fs.fz) * 3.6 + fs.fx * 6.0,
+                        fs.y,
+                        fs.z + fs.fx * 3.6 + fs.fz * 6.0,
+                    ],
+                    [
+                        fs.x + (-fs.fz) * 3.6,
+                        fs.y,
+                        fs.z + fs.fx * 3.6,
+                    ],
+                ];
+                let Some(rev_poly) = CompiledPoly::build(rev_pts) else {
+                    continue;
+                };
+                for to_ci in 0..n_cor {
+                    if from_ci == to_ci {
+                        continue;
+                    }
+                    let to_s = corridor_return_s[to_ci];
+                    return_bridges[from_ci * n_cor + to_ci] =
+                        build_smooth_bridge_to_s(&rev_poly, &corridors[to_ci], to_s, 1.2);
+                }
             }
         }
 
@@ -949,6 +1072,10 @@ impl TrafficLinkSimEngine {
             corridors,
             sources,
             targets,
+            return_bridges,
+            corridor_return_s,
+            corridor_hints: vec![CorridorOpenHint::default(); n_cor],
+            uturn_cooldown: vec![0.0; n_cor],
             vehicles: Vec::new(),
             pending_deliveries: Vec::new(),
             external_unload_sink: false,
@@ -974,6 +1101,10 @@ impl TrafficLinkSimEngine {
         self.vehicles.clear();
         self.pending_deliveries.clear();
         self.gate_hold_latched.clear();
+        for h in &mut self.corridor_hints {
+            *h = CorridorOpenHint::default();
+        }
+        self.uturn_cooldown.fill(0.0);
         self.total_transferred = 0;
         self.next_vehicle_id = 1;
         self.sim_time = 0.0;
@@ -1079,8 +1210,10 @@ impl TrafficLinkSimEngine {
                     if self.is_source_blocked(gid, s.port_idx) {
                         blocked_cnt += 1;
                     }
-                    if !cor_idxs.contains(&s.corridor_idx) {
-                        cor_idxs.push(s.corridor_idx);
+                    for c in &s.candidates {
+                        if !cor_idxs.contains(&c.corridor_idx) {
+                            cor_idxs.push(c.corridor_idx);
+                        }
                     }
                 }
             }
@@ -1127,6 +1260,45 @@ impl TrafficLinkSimEngine {
         }
     }
 
+    fn candidate_entry_free(
+        &self,
+        si: usize,
+        cand: &CompiledSourceCandidate,
+        incoming_len: f64,
+    ) -> Option<(LinkVehicleStage, f64)> {
+        let gap = self.cfg.min_safe_gap_m;
+        if let Some(br) = &cand.entry_bridge {
+            let st = LinkVehicleStage::EntryBridge {
+                source_idx: si,
+                corridor_idx: cand.corridor_idx,
+            };
+            let cor_free = self.corridor_free_at_join(cand.corridor_idx, cand.join_s);
+            let mut min_rear = br.total_len + cor_free;
+            for v in &self.vehicles {
+                if v.stage == st {
+                    let r = v.s - 0.5 * v.length_m;
+                    if r < min_rear {
+                        min_rear = r;
+                    }
+                }
+            }
+            if min_rear < 0.5 * incoming_len + gap * 0.5 {
+                None
+            } else {
+                Some((st, (min_rear - gap - 0.5 * incoming_len).clamp(0.0, br.total_len)))
+            }
+        } else if self.corridor_join_is_clear(cand.corridor_idx, cand.join_s, incoming_len) {
+            Some((
+                LinkVehicleStage::Corridor {
+                    corridor_idx: cand.corridor_idx,
+                },
+                cand.join_s,
+            ))
+        } else {
+            None
+        }
+    }
+
     /// Returns `true` if the upstream source port `(anim_id, port_idx)` should hold vehicles due
     /// to backpressure on this link's entry bridge or corridor merge point `join_s`.
     pub fn is_source_blocked(&self, anim_id: Uuid, port_idx: usize) -> bool {
@@ -1138,26 +1310,9 @@ impl TrafficLinkSimEngine {
         else {
             return false;
         };
-        let gap = self.cfg.min_safe_gap_m;
-        if let Some(br) = &src.entry_bridge {
-            let br_stage = LinkVehicleStage::EntryBridge {
-                source_idx: si,
-                corridor_idx: src.corridor_idx,
-            };
-            let cor_free = self.corridor_free_at_join(src.corridor_idx, src.join_s);
-            let mut min_free = br.total_len + cor_free;
-            for v in &self.vehicles {
-                if v.stage == br_stage {
-                    let r = v.s - 0.5 * v.length_m;
-                    if r < min_free {
-                        min_free = r;
-                    }
-                }
-            }
-            min_free < (5.0 + gap)
-        } else {
-            !self.corridor_join_is_clear(src.corridor_idx, src.join_s, 4.5)
-        }
+        !src.candidates
+            .iter()
+            .any(|cand| self.candidate_entry_free(si, cand, 4.8).is_some())
     }
 
     /// Accepts a vehicle handed off from an upstream `traffic_boarding` unload lane or `traffic_gate` exit.
@@ -1177,38 +1332,75 @@ impl TrafficLinkSimEngine {
         else {
             return false;
         };
-        let ci = src.corridor_idx;
-        let join_s = src.join_s;
         let len = entry.length_m.clamp(1.2, 24.0);
-        let gap = self.cfg.min_safe_gap_m;
+        let is_motor_hint = {
+            let lower = format!(
+                "{} {}",
+                entry.name.to_lowercase(),
+                entry.model_path.to_lowercase()
+            );
+            lower.contains("motor")
+                || lower.contains("vespa")
+                || lower.contains("sepeda")
+                || lower.contains("bike")
+        };
 
-        let (stage, init_s) = if let Some(br) = &src.entry_bridge {
-            let st = LinkVehicleStage::EntryBridge {
-                source_idx: si,
-                corridor_idx: ci,
+        let mut chosen: Option<(LinkVehicleStage, f64, bool, usize, usize, f64)> = None;
+        for cand in &src.candidates {
+            let Some((st, max_s_or_join)) = self.candidate_entry_free(si, cand, len) else {
+                continue;
             };
-            let cor_free = self.corridor_free_at_join(ci, join_s);
-            let mut min_rear = br.total_len + cor_free;
-            for v in &self.vehicles {
-                if v.stage == st {
-                    let r = v.s - 0.5 * v.length_m;
-                    if r < min_rear {
-                        min_rear = r;
-                    }
+            let ci = cand.corridor_idx;
+            let init_s = match st {
+                LinkVehicleStage::EntryBridge { .. } => overflow_s.clamp(0.0, max_s_or_join),
+                LinkVehicleStage::Corridor { .. } => {
+                    let cor_len = self.corridors.get(ci).map(|c| c.total_len).unwrap_or(0.0);
+                    (max_s_or_join + overflow_s).clamp(0.0, cor_len)
                 }
+                _ => 0.0,
+            };
+            let hint = self.corridor_hints.get(ci).cloned().unwrap_or_default();
+            let has_open_target = if !hint.initialized {
+                true
+            } else if is_motor_hint {
+                hint.has_open_special || hint.has_open_regular
+            } else {
+                hint.has_open_regular || hint.has_open_special
+            };
+            let queued_on_cor = self
+                .vehicles
+                .iter()
+                .filter(|v| {
+                    !v.reversed
+                        && v.stage == (LinkVehicleStage::Corridor { corridor_idx: ci })
+                        && (v.waiting_slot || v.speed < 0.8)
+                })
+                .count();
+            let better = match chosen {
+                None => true,
+                Some((_, _, b_open, b_q, b_load, b_dist)) => {
+                    (has_open_target && !b_open)
+                        || (has_open_target == b_open
+                            && (queued_on_cor < b_q
+                                || (queued_on_cor == b_q
+                                    && (hint.min_anim_load < b_load
+                                        || (hint.min_anim_load == b_load
+                                            && cand.dist_m < b_dist)))))
+                }
+            };
+            if better {
+                chosen = Some((
+                    st,
+                    init_s,
+                    has_open_target,
+                    queued_on_cor,
+                    hint.min_anim_load,
+                    cand.dist_m,
+                ));
             }
-            if min_rear < 0.5 * len + gap * 0.5 {
-                return false;
-            }
-            let max_s = (min_rear - gap - 0.5 * len).clamp(0.0, br.total_len);
-            (st, overflow_s.clamp(0.0, max_s))
-        } else {
-            if !self.corridor_join_is_clear(ci, join_s, len) {
-                return false;
-            }
-            let cor_len = self.corridors.get(ci).map(|c| c.total_len).unwrap_or(0.0);
-            let s = (join_s + overflow_s).clamp(0.0, cor_len);
-            (LinkVehicleStage::Corridor { corridor_idx: ci }, s)
+        }
+        let Some((stage, init_s, _, _, _, _)) = chosen else {
+            return false;
         };
 
         let id = LINK_VEHICLE_ID_BASE | self.next_vehicle_id;
@@ -1223,6 +1415,10 @@ impl TrafficLinkSimEngine {
             assigned_target: None,
             yielding: false,
             waiting_slot: false,
+            lateral_offset: 0.0,
+            target_lateral_offset: 0.0,
+            reversed: false,
+            return_target_corridor: None,
         });
         true
     }
@@ -1243,26 +1439,45 @@ impl TrafficLinkSimEngine {
         std::mem::take(&mut self.pending_unload_handoffs)
     }
 
+    pub fn front_unload_exit_vehicle_len(&self) -> f64 {
+        let mut best_rem = f64::INFINITY;
+        let mut best_len = 2.5_f64;
+        for v in &self.vehicles {
+            if let LinkVehicleStage::Corridor { corridor_idx } = v.stage
+                && let Some(c) = self.corridors.get(corridor_idx)
+            {
+                let rem = (c.total_len - v.s).max(0.0);
+                if rem < best_rem {
+                    best_rem = rem;
+                    best_len = v.length_m;
+                }
+            }
+        }
+        best_len
+    }
+
     /// Exports all polylines & active vehicles of this link as priority lanes (used when
     /// `self.mode == TrafficLinkMode::UnloadMerge` so `GateToBoarding` links yield to it).
     pub fn priority_lane_snapshots(&self) -> Vec<PriorityLaneSnapshot> {
         let mut out = Vec::new();
         for (si, src) in self.sources.iter().enumerate() {
-            if let Some(br) = &src.entry_bridge {
-                let stage = LinkVehicleStage::EntryBridge {
-                    source_idx: si,
-                    corridor_idx: src.corridor_idx,
-                };
-                let vehs = self
-                    .vehicles
-                    .iter()
-                    .filter(|v| v.stage == stage)
-                    .map(|v| (v.s, v.length_m, v.speed))
-                    .collect();
-                out.push(PriorityLaneSnapshot {
-                    pts: br.pts.clone(),
-                    vehicles: vehs,
-                });
+            for cand in &src.candidates {
+                if let Some(br) = &cand.entry_bridge {
+                    let stage = LinkVehicleStage::EntryBridge {
+                        source_idx: si,
+                        corridor_idx: cand.corridor_idx,
+                    };
+                    let vehs = self
+                        .vehicles
+                        .iter()
+                        .filter(|v| v.stage == stage)
+                        .map(|v| (v.s, v.length_m, v.speed))
+                        .collect();
+                    out.push(PriorityLaneSnapshot {
+                        pts: br.pts.clone(),
+                        vehicles: vehs,
+                    });
+                }
             }
         }
         for (ci, cor) in self.corridors.iter().enumerate() {
@@ -1303,10 +1518,14 @@ impl TrafficLinkSimEngine {
 
     fn poly_for_stage(&self, stage: LinkVehicleStage) -> Option<&CompiledPoly> {
         match stage {
-            LinkVehicleStage::EntryBridge { source_idx, .. } => self
+            LinkVehicleStage::EntryBridge {
+                source_idx,
+                corridor_idx,
+            } => self
                 .sources
                 .get(source_idx)
-                .and_then(|s| s.entry_bridge.as_ref()),
+                .and_then(|s| s.candidates.iter().find(|c| c.corridor_idx == corridor_idx))
+                .and_then(|c| c.entry_bridge.as_ref()),
             LinkVehicleStage::Corridor { corridor_idx } => self.corridors.get(corridor_idx),
             LinkVehicleStage::ExitBridge {
                 corridor_idx,
@@ -1317,6 +1536,10 @@ impl TrafficLinkSimEngine {
                 .and_then(|t| t.exit_branches.get(corridor_idx))
                 .and_then(|o| o.as_ref())
                 .and_then(|b| b.bridge.as_ref()),
+            LinkVehicleStage::ReturnBridge { from_ci, to_ci } => self
+                .return_bridges
+                .get(from_ci * self.corridors.len() + to_ci)
+                .and_then(|o| o.as_ref()),
         }
     }
 
@@ -1397,8 +1620,19 @@ impl TrafficLinkSimEngine {
             }
         }
 
-        // Allow queuing onto the safe downstream portion of ExitBridge (after any Purple unload crossing)
-        let br_queue_usable = if let Some(br) = br_opt {
+        // Allow queuing onto the safe downstream portion of ExitBridge ONLY for single-boarding
+        // single-corridor links (or when 2-way reroute is off). When multiple Boarding targets or
+        // corridors exist with 2-way rerouting enabled, keep vehicles out of a FULL ExitBridge so
+        // they wait on the Corridor and can cleanly U-turn to another empty Boarding!
+        let mut multi_boarding = self.corridors.len() > 1;
+        if !multi_boarding {
+            let first_anim = self.targets.first().map(|tgt| tgt.anim_id);
+            multi_boarding = first_anim.is_some_and(|fa| {
+                self.targets.iter().any(|tgt| tgt.anim_id != fa)
+            });
+        }
+        let allow_bridge_queue = !(self.cfg.allow_bidirectional_reroute && multi_boarding);
+        let br_queue_usable = if allow_bridge_queue && let Some(br) = br_opt {
             let mut max_cross_s: Option<f64> = None;
             for (prio_poly, _) in prio_compiled {
                 for (gate_s, _) in poly_crossings_xz(br, prio_poly) {
@@ -1496,6 +1730,127 @@ impl TrafficLinkSimEngine {
         best.map(|(ti, _, _, _, _)| ti)
     }
 
+    fn find_alternative_open_target(
+        &self,
+        from_ci: usize,
+        veh_s: f64,
+        model_path: &str,
+        veh_len: f64,
+        exclude_veh_idx: usize,
+        avail: &LinkTargetAvailability,
+        prio_compiled: &[(CompiledPoly, &[(f64, f64, f64)])],
+    ) -> Option<Option<usize>> {
+        // First check if there is an open compatible branch BEHIND `veh_s` on the SAME corridor
+        for ti in 0..self.targets.len() {
+            if let Some(br) = self.target_branch_for_corridor(from_ci, ti)
+                && br.branch_s + 1.5 < veh_s
+                && self
+                    .evaluate_target_candidate(
+                        from_ci,
+                        ti,
+                        0.0,
+                        model_path,
+                        veh_len,
+                        exclude_veh_idx,
+                        avail,
+                        prio_compiled,
+                    )
+                    .is_some()
+            {
+                return Some(None);
+            }
+        }
+        // Otherwise check OTHER corridors for an open compatible target
+        let mut best_ci: Option<(usize, usize)> = None;
+        for other_ci in 0..self.corridors.len() {
+            if other_ci == from_ci {
+                continue;
+            }
+            if let Some(ti) = self.best_target_for_corridor(
+                other_ci,
+                0.0,
+                model_path,
+                veh_len,
+                exclude_veh_idx,
+                avail,
+                prio_compiled,
+            ) {
+                let queued = self
+                    .vehicles
+                    .iter()
+                    .filter(|v| {
+                        !v.reversed
+                            && v.stage == (LinkVehicleStage::Corridor { corridor_idx: other_ci })
+                    })
+                    .count();
+                let _ = ti;
+                if best_ci.is_none_or(|(_, bq)| queued < bq) {
+                    best_ci = Some((other_ci, queued));
+                }
+            }
+        }
+        best_ci.map(|(ci, _)| Some(ci))
+    }
+
+    fn update_corridor_hints(
+        &mut self,
+        avail: &LinkTargetAvailability,
+        prio_compiled: &[(CompiledPoly, &[(f64, f64, f64)])],
+    ) {
+        let mut anim_load: HashMap<Uuid, usize> = HashMap::new();
+        for s in &avail.slots {
+            *anim_load.entry(s.anim_id).or_insert(0) += s.count;
+        }
+        for ci in 0..self.corridors.len() {
+            let mut open_reg = false;
+            let mut open_spec = false;
+            let mut min_load = usize::MAX;
+            for ti in 0..self.targets.len() {
+                let Some(br) = self.target_branch_for_corridor(ci, ti) else {
+                    continue;
+                };
+                let t = &self.targets[ti];
+                let slot = avail
+                    .slots
+                    .iter()
+                    .find(|s| s.anim_id == t.anim_id && s.wait_idx == t.wait_idx);
+                if let Some(sl) = slot {
+                    let mut inflight_m = 0.0;
+                    for v in &self.vehicles {
+                        match v.stage {
+                            LinkVehicleStage::ExitBridge { target_idx, .. } if target_idx == ti => {
+                                inflight_m += v.length_m + self.cfg.min_safe_gap_m;
+                            }
+                            LinkVehicleStage::Corridor { corridor_idx }
+                                if corridor_idx == ci && v.assigned_target == Some(ti) =>
+                            {
+                                inflight_m += v.length_m + self.cfg.min_safe_gap_m;
+                            }
+                            _ => {}
+                        }
+                    }
+                    let br_usable = br.bridge.as_ref().map(|b| (b.total_len - 2.0).max(0.0)).unwrap_or(0.0);
+                    let _ = prio_compiled;
+                    if (sl.free_m + br_usable) - inflight_m >= 2.2 + self.cfg.min_safe_gap_m {
+                        if t.is_special {
+                            open_spec = true;
+                        } else {
+                            open_reg = true;
+                        }
+                        let aload = anim_load.get(&t.anim_id).copied().unwrap_or(0);
+                        min_load = min_load.min(aload);
+                    }
+                }
+            }
+            if let Some(h) = self.corridor_hints.get_mut(ci) {
+                h.has_open_regular = open_reg;
+                h.has_open_special = open_spec;
+                h.min_anim_load = if min_load == usize::MAX { 999 } else { min_load };
+                h.initialized = true;
+            }
+        }
+    }
+
     fn step(
         &mut self,
         dt: f64,
@@ -1506,6 +1861,10 @@ impl TrafficLinkSimEngine {
         let max_accel = 4.5_f64;
         let max_decel = 9.5_f64;
         let cruise = self.cfg.cruise_speed_mps;
+
+        for cd in &mut self.uturn_cooldown {
+            *cd = (*cd - dt).max(0.0);
+        }
 
         // Precompile priority lane polylines for GateToBoarding crossing checks
         let prio_compiled: Vec<(CompiledPoly, &[(f64, f64, f64)])> =
@@ -1526,6 +1885,125 @@ impl TrafficLinkSimEngine {
         let mut chosen_targets: Vec<Option<usize>> = vec![None; n];
         let mut yielding_flags = vec![false; n];
         let mut waiting_slot_flags = vec![false; n];
+        let mut next_target_lat: Vec<f64> = self.vehicles.iter().map(|v| v.target_lateral_offset).collect();
+
+        // Pre-pass: assign GateToBoarding Corridor targets (front-to-back) so car-following
+        // & bypass logic immediately know which vehicles are waiting on a full special/regular lane!
+        if self.cfg.mode == TrafficLinkMode::GateToBoarding {
+            let mut cor_forward: Vec<usize> = (0..n)
+                .filter(|&i| {
+                    !self.vehicles[i].reversed
+                        && matches!(self.vehicles[i].stage, LinkVehicleStage::Corridor { .. })
+                })
+                .collect();
+            cor_forward.sort_by(|&a, &b| {
+                self.vehicles[b]
+                    .s
+                    .partial_cmp(&self.vehicles[a].s)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            for i in cor_forward {
+                let v = &self.vehicles[i];
+                let LinkVehicleStage::Corridor { corridor_idx } = v.stage else {
+                    continue;
+                };
+                let chosen = target_avail.and_then(|av| {
+                    if let Some(prev_ti) = v.assigned_target
+                        && self
+                            .evaluate_target_candidate(
+                                corridor_idx,
+                                prev_ti,
+                                v.s,
+                                &v.entry.model_path,
+                                v.length_m,
+                                i,
+                                av,
+                                &prio_compiled,
+                            )
+                            .is_some()
+                    {
+                        return Some(prev_ti);
+                    }
+                    self.best_target_for_corridor(
+                        corridor_idx,
+                        v.s,
+                        &v.entry.model_path,
+                        v.length_m,
+                        i,
+                        av,
+                        &prio_compiled,
+                    )
+                });
+                chosen_targets[i] = chosen;
+                if chosen.is_none() {
+                    waiting_slot_flags[i] = true;
+                }
+            }
+
+            // Back-to-front U-turn trigger when queued on a full Boarding corridor while another
+            // Boarding corridor/branch has open space!
+            if self.cfg.allow_bidirectional_reroute && let Some(av) = target_avail {
+                for ci in 0..self.corridors.len() {
+                    if self.uturn_cooldown.get(ci).copied().unwrap_or(0.0) > 0.0 {
+                        continue;
+                    }
+                    let mut fwd_on_ci: Vec<usize> = (0..n)
+                        .filter(|&i| {
+                            !self.vehicles[i].reversed
+                                && self.vehicles[i].stage
+                                    == (LinkVehicleStage::Corridor { corridor_idx: ci })
+                        })
+                        .collect();
+                    fwd_on_ci.sort_by(|&a, &b| {
+                        self.vehicles[a]
+                            .s
+                            .partial_cmp(&self.vehicles[b].s)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                    // Check the rearmost forward vehicle in a queued cluster (`waiting_slot` OR
+                    // stopped behind a `waiting_slot` vehicle ahead with no valid target).
+                    let any_waiting_ahead = fwd_on_ci.iter().any(|&idx| waiting_slot_flags[idx]);
+                    if !any_waiting_ahead {
+                        continue;
+                    }
+                    if let Some(&rearmost_idx) = fwd_on_ci.first() {
+                        let rv = &self.vehicles[rearmost_idx];
+                        if rv.speed < 1.2 && chosen_targets[rearmost_idx].is_none() {
+                            if let Some(alt_cor) = self.find_alternative_open_target(
+                                ci,
+                                rv.s,
+                                &rv.entry.model_path,
+                                rv.length_m,
+                                rearmost_idx,
+                                av,
+                                &prio_compiled,
+                            ) {
+                                let rev_lane_clear = self.vehicles.iter().all(|o| {
+                                    if !o.reversed
+                                        || o.stage != (LinkVehicleStage::Corridor { corridor_idx: ci })
+                                    {
+                                        return true;
+                                    }
+                                    (o.s - rv.s).abs() > (rv.length_m + o.length_m) * 0.5 + gap + 1.5
+                                });
+                                if rev_lane_clear {
+                                    self.vehicles[rearmost_idx].reversed = true;
+                                    self.vehicles[rearmost_idx].assigned_target = None;
+                                    self.vehicles[rearmost_idx].speed = 0.0;
+                                    self.vehicles[rearmost_idx].target_lateral_offset = 3.6;
+                                    self.vehicles[rearmost_idx].return_target_corridor = alt_cor;
+                                    waiting_slot_flags[rearmost_idx] = false;
+                                    next_target_lat[rearmost_idx] = 3.6;
+                                    if let Some(cd) = self.uturn_cooldown.get_mut(ci) {
+                                        *cd = 0.50;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         for i in 0..n {
             let v = &self.vehicles[i];
@@ -1538,16 +2016,76 @@ impl TrafficLinkSimEngine {
             let mut min_headway = f64::INFINITY;
             let mut leader_speed = desired;
 
-            // (1) Same-stage car-following
+            // Bypass decision for forward Corridor vehicles with an open target catching a stopped
+            // `waiting_slot` vehicle (e.g., Motorbike stopped on full Special lane while Regular lanes are empty!).
+            if self.cfg.mode == TrafficLinkMode::GateToBoarding
+                && !v.reversed
+                && let LinkVehicleStage::Corridor { corridor_idx } = v.stage
+            {
+                if chosen_targets[i].is_some() {
+                    let blocked_ahead_in_main = (0..n).any(|j| {
+                        if i == j {
+                            return false;
+                        }
+                        let o = &self.vehicles[j];
+                        !o.reversed
+                            && o.stage == (LinkVehicleStage::Corridor { corridor_idx })
+                            && o.lateral_offset.abs() < 1.35
+                            && o.s > v.s
+                            && (o.s - v.s) < 22.0
+                            && (waiting_slot_flags[j]
+                                || (o.speed < 0.6 && chosen_targets[j].is_none()))
+                    });
+                    if blocked_ahead_in_main {
+                        next_target_lat[i] = -2.8;
+                    } else if v.lateral_offset < -0.1 {
+                        let still_passing = (0..n).any(|j| {
+                            if i == j {
+                                return false;
+                            }
+                            let o = &self.vehicles[j];
+                            !o.reversed
+                                && o.stage == (LinkVehicleStage::Corridor { corridor_idx })
+                                && o.lateral_offset.abs() < 1.35
+                                && (o.s - v.s) > -4.5
+                                && (o.s - v.s) < 10.0
+                                && (waiting_slot_flags[j] || o.speed < 0.6)
+                        });
+                        if !still_passing {
+                            next_target_lat[i] = 0.0;
+                        }
+                    }
+                } else if v.lateral_offset < -0.1 {
+                    next_target_lat[i] = 0.0;
+                }
+            }
+
+            // (1) Same-stage car-following (lateral-band & direction aware)
             for j in 0..n {
                 if i == j {
                     continue;
                 }
                 let other = &self.vehicles[j];
-                if other.stage != v.stage || other.s <= v.s {
+                if other.stage != v.stage || other.reversed != v.reversed {
                     continue;
                 }
-                let bumper_gap = (other.s - 0.5 * other.length_m) - (v.s + 0.5 * v.length_m);
+                if matches!(v.stage, LinkVehicleStage::Corridor { .. })
+                    && (other.lateral_offset - v.lateral_offset).abs() >= 1.35
+                    && (other.target_lateral_offset - next_target_lat[i]).abs() >= 1.35
+                {
+                    continue;
+                }
+                let bumper_gap = if v.reversed {
+                    if other.s >= v.s {
+                        continue;
+                    }
+                    (v.s - 0.5 * v.length_m) - (other.s + 0.5 * other.length_m)
+                } else {
+                    if other.s <= v.s {
+                        continue;
+                    }
+                    (other.s - 0.5 * other.length_m) - (v.s + 0.5 * v.length_m)
+                };
                 if bumper_gap < min_headway {
                     min_headway = bumper_gap;
                     leader_speed = other.speed;
@@ -1563,7 +2101,8 @@ impl TrafficLinkSimEngine {
                 let join_s = self
                     .sources
                     .get(source_idx)
-                    .map(|s| s.join_s)
+                    .and_then(|s| s.candidates.iter().find(|c| c.corridor_idx == corridor_idx))
+                    .map(|c| c.join_s)
                     .unwrap_or(0.0);
                 let dist_to_cor = lane_len - (v.s + 0.5 * v.length_m);
                 for j in 0..n {
@@ -1596,8 +2135,12 @@ impl TrafficLinkSimEngine {
                             source_idx: o_si,
                             corridor_idx: o_ci,
                         } if o_ci == corridor_idx && o_si != source_idx => {
-                            let o_join_s =
-                                self.sources.get(o_si).map(|s| s.join_s).unwrap_or(0.0);
+                            let o_join_s = self
+                                .sources
+                                .get(o_si)
+                                .and_then(|s| s.candidates.iter().find(|c| c.corridor_idx == o_ci))
+                                .map(|c| c.join_s)
+                                .unwrap_or(0.0);
                             if (o_join_s - join_s).abs() > 6.0 {
                                 continue;
                             }
@@ -1645,6 +2188,13 @@ impl TrafficLinkSimEngine {
                         continue;
                     };
                     if o_ci != corridor_idx || o_ti == target_idx {
+                        continue;
+                    }
+                    // Never let a stopped vehicle waiting for its own category (e.g. Motorbike on
+                    // full Special ExitBridge) freeze a moving vehicle on a different category branch!
+                    if self.targets[o_ti].is_special != self.targets[target_idx].is_special
+                        && other.speed < 0.25
+                    {
                         continue;
                     }
                     let Some(o_poly) = self.poly_for_stage(other.stage) else {
@@ -1700,36 +2250,10 @@ impl TrafficLinkSimEngine {
 
             // (3) GateToBoarding Corridor -> sticky target assignment & mid-corridor branch selection
             if self.cfg.mode == TrafficLinkMode::GateToBoarding
+                && !v.reversed
                 && let LinkVehicleStage::Corridor { corridor_idx } = v.stage
             {
-                let chosen = target_avail.and_then(|av| {
-                    if let Some(prev_ti) = v.assigned_target
-                        && self
-                            .evaluate_target_candidate(
-                                corridor_idx,
-                                prev_ti,
-                                v.s,
-                                &v.entry.model_path,
-                                v.length_m,
-                                i,
-                                av,
-                                &prio_compiled,
-                            )
-                            .is_some()
-                    {
-                        return Some(prev_ti);
-                    }
-                    self.best_target_for_corridor(
-                        corridor_idx,
-                        v.s,
-                        &v.entry.model_path,
-                        v.length_m,
-                        i,
-                        av,
-                        &prio_compiled,
-                    )
-                });
-                chosen_targets[i] = chosen;
+                let chosen = chosen_targets[i];
                 if let Some(target_idx) = chosen
                     && let Some(br_info) = self.target_branch_for_corridor(corridor_idx, target_idx)
                 {
@@ -1747,6 +2271,11 @@ impl TrafficLinkSimEngine {
                         } = other.stage
                             && o_ci == corridor_idx
                         {
+                            if self.targets[o_ti].is_special != self.targets[target_idx].is_special
+                                && other.speed < 0.25
+                            {
+                                continue;
+                            }
                             let o_branch_s = self
                                 .target_branch_for_corridor(o_ci, o_ti)
                                 .map(|b| b.branch_s)
@@ -1769,6 +2298,19 @@ impl TrafficLinkSimEngine {
                     } else {
                         desired = desired.min((2.0 * 4.2 * dist).sqrt());
                     }
+                }
+            }
+            if self.cfg.mode == TrafficLinkMode::UnloadMerge
+                && self.external_unload_sink
+                && self.external_unload_sink_blocked
+                && matches!(v.stage, LinkVehicleStage::Corridor { .. })
+            {
+                waiting_slot_flags[i] = true;
+                let dist = lane_len - (v.s + 0.5 * v.length_m);
+                if dist <= 0.08 {
+                    desired = 0.0;
+                } else {
+                    desired = desired.min((2.0 * 4.2 * dist).sqrt());
                 }
             }
 
@@ -1828,6 +2370,7 @@ impl TrafficLinkSimEngine {
 
         let mut to_remove: Vec<(usize, Option<usize>)> = Vec::new();
         let mut reserved_delivery_m: Vec<(Uuid, usize, f64)> = Vec::new();
+        let mut emitted_unload_this_tick = false;
         for i in 0..n {
             let target_v = target_speeds[i];
             let lane_len = self
@@ -1870,7 +2413,8 @@ impl TrafficLinkSimEngine {
                     let join_s = self
                         .sources
                         .get(source_idx)
-                        .map(|s| s.join_s)
+                        .and_then(|s| s.candidates.iter().find(|c| c.corridor_idx == corridor_idx))
+                        .map(|c| c.join_s)
                         .unwrap_or(0.0);
                     self.corridor_join_is_clear(corridor_idx, join_s, veh_len)
                 }
@@ -1896,17 +2440,29 @@ impl TrafficLinkSimEngine {
                 _ => false,
             };
             let entry_join_s = match self.vehicles[i].stage {
-                LinkVehicleStage::EntryBridge { source_idx, .. } => self
+                LinkVehicleStage::EntryBridge {
+                    source_idx,
+                    corridor_idx,
+                } => self
                     .sources
                     .get(source_idx)
-                    .map(|s| s.join_s)
+                    .and_then(|s| s.candidates.iter().find(|c| c.corridor_idx == corridor_idx))
+                    .map(|c| c.join_s)
                     .unwrap_or(0.0),
                 _ => 0.0,
             };
 
             let v = &mut self.vehicles[i];
-            if matches!(v.stage, LinkVehicleStage::Corridor { .. }) {
+            if matches!(v.stage, LinkVehicleStage::Corridor { .. }) && !v.reversed {
                 v.assigned_target = chosen_targets[i];
+            }
+            v.target_lateral_offset = next_target_lat[i];
+            let lat_diff = v.target_lateral_offset - v.lateral_offset;
+            let lat_step = 3.2 * dt;
+            if lat_diff.abs() <= lat_step {
+                v.lateral_offset = v.target_lateral_offset;
+            } else {
+                v.lateral_offset += lat_diff.signum() * lat_step;
             }
             v.yielding = yielding_flags[i];
             v.waiting_slot = waiting_slot_flags[i];
@@ -1915,17 +2471,33 @@ impl TrafficLinkSimEngine {
             } else {
                 v.speed = (v.speed - max_decel * dt).max(target_v);
             }
-            v.s += v.speed * dt;
+            if v.reversed {
+                v.s -= v.speed * dt;
+            } else {
+                v.s += v.speed * dt;
+            }
 
             if let Some(stop_c) = crossing_stop_s[i]
+                && !v.reversed
                 && v.s > stop_c
             {
                 v.s = stop_c;
                 v.speed = 0.0;
             }
 
-            match v.stage {
+            let stage_now = v.stage;
+            let veh_model_path = if matches!(stage_now, LinkVehicleStage::Corridor { .. })
+                && v.reversed
+                && v.return_target_corridor.is_none()
+            {
+                Some(v.entry.model_path.clone())
+            } else {
+                None
+            };
+
+            match stage_now {
                 LinkVehicleStage::EntryBridge { corridor_idx, .. } => {
+                    let v = &mut self.vehicles[i];
                     if v.s >= lane_len {
                         if cor_entry_ok {
                             v.stage = LinkVehicleStage::Corridor { corridor_idx };
@@ -1936,20 +2508,122 @@ impl TrafficLinkSimEngine {
                         }
                     }
                 }
+                LinkVehicleStage::ReturnBridge { to_ci, .. } => {
+                    let to_join = self.corridor_return_s.get(to_ci).copied().unwrap_or(0.0);
+                    let v = &mut self.vehicles[i];
+                    if v.s >= lane_len {
+                        let overflow = (v.s - lane_len).max(0.0);
+                        v.stage = LinkVehicleStage::Corridor {
+                            corridor_idx: to_ci,
+                        };
+                        v.s = to_join + overflow;
+                        v.reversed = false;
+                        v.lateral_offset = 0.0;
+                        v.target_lateral_offset = 0.0;
+                        v.return_target_corridor = None;
+                    }
+                }
                 LinkVehicleStage::Corridor { corridor_idx } => match self.cfg.mode {
                     TrafficLinkMode::UnloadMerge => {
-                        if self.external_unload_sink && self.external_unload_sink_blocked {
+                        let v = &mut self.vehicles[i];
+                        if self.external_unload_sink
+                            && (self.external_unload_sink_blocked || emitted_unload_this_tick)
+                        {
                             let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
                             if v.s > max_s {
                                 v.s = max_s;
                                 v.speed = 0.0;
                             }
                         } else if v.s >= lane_len {
+                            if self.external_unload_sink {
+                                emitted_unload_this_tick = true;
+                            }
                             to_remove.push((i, None));
                         }
                     }
                     TrafficLinkMode::GateToBoarding => {
-                        if let Some(target_idx) = chosen_targets[i] {
+                        let v_reversed = self.vehicles[i].reversed;
+                        let v_ret_cor = self.vehicles[i].return_target_corridor;
+                        if v_reversed {
+                            match v_ret_cor {
+                                None => {
+                                    // Returning on the SAME corridor toward an open branch behind us
+                                    let mut matched_ti: Option<(usize, f64, bool)> = None;
+                                    if let Some(av) = target_avail
+                                        && let Some(ref mpath) = veh_model_path
+                                        && let Some(ti) = self.best_target_for_corridor(
+                                            corridor_idx,
+                                            0.0,
+                                            mpath,
+                                            veh_len,
+                                            i,
+                                            av,
+                                            &prio_compiled,
+                                        )
+                                        && let Some(br) =
+                                            self.target_branch_for_corridor(corridor_idx, ti)
+                                    {
+                                        matched_ti =
+                                            Some((ti, br.branch_s, br.bridge.is_some()));
+                                    }
+                                    let v = &mut self.vehicles[i];
+                                    if let Some((ti, br_s, has_br)) = matched_ti
+                                        && v.s <= br_s + 0.8
+                                    {
+                                        v.reversed = false;
+                                        v.lateral_offset = 0.0;
+                                        v.target_lateral_offset = 0.0;
+                                        if has_br {
+                                            v.stage = LinkVehicleStage::ExitBridge {
+                                                corridor_idx,
+                                                target_idx: ti,
+                                            };
+                                            v.s = 0.0;
+                                        } else {
+                                            to_remove.push((i, Some(ti)));
+                                        }
+                                    } else if v.s < 0.0 {
+                                        v.s = 0.0;
+                                        v.speed = 0.0;
+                                    }
+                                }
+                                Some(to_ci) => {
+                                    let ret_s = self
+                                        .corridor_return_s
+                                        .get(corridor_idx)
+                                        .copied()
+                                        .unwrap_or(0.0);
+                                    let n_cor = self.corridors.len();
+                                    let has_ret_br = self
+                                        .return_bridges
+                                        .get(corridor_idx * n_cor + to_ci)
+                                        .and_then(|o| o.as_ref())
+                                        .is_some();
+                                    let to_join =
+                                        self.corridor_return_s.get(to_ci).copied().unwrap_or(0.0);
+                                    let v = &mut self.vehicles[i];
+                                    if v.s <= ret_s + 0.8 {
+                                        if has_ret_br {
+                                            v.stage = LinkVehicleStage::ReturnBridge {
+                                                from_ci: corridor_idx,
+                                                to_ci,
+                                            };
+                                            v.s = 0.0;
+                                        } else {
+                                            v.stage = LinkVehicleStage::Corridor {
+                                                corridor_idx: to_ci,
+                                            };
+                                            v.s = to_join;
+                                        }
+                                        v.reversed = false;
+                                        v.lateral_offset = 0.0;
+                                        v.target_lateral_offset = 0.0;
+                                        v.return_target_corridor = None;
+                                    }
+                                }
+                            }
+                        } else if let Some(target_idx) = chosen_targets[i] {
+                            let v = &mut self.vehicles[i];
                             if v.s >= target_branch_s {
                                 if exit_throat_ok {
                                     let overflow = (v.s - target_branch_s).max(0.0);
@@ -1959,6 +2633,8 @@ impl TrafficLinkSimEngine {
                                             target_idx,
                                         };
                                         v.s = overflow;
+                                        v.lateral_offset = 0.0;
+                                        v.target_lateral_offset = 0.0;
                                     } else {
                                         to_remove.push((i, Some(target_idx)));
                                     }
@@ -1971,6 +2647,7 @@ impl TrafficLinkSimEngine {
                                 }
                             }
                         } else {
+                            let v = &mut self.vehicles[i];
                             let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
                             if v.s > max_s {
                                 v.s = max_s;
@@ -1980,6 +2657,7 @@ impl TrafficLinkSimEngine {
                     }
                 },
                 LinkVehicleStage::ExitBridge { target_idx, .. } => {
+                    let v = &mut self.vehicles[i];
                     if v.s >= lane_len {
                         if exit_dest_accepts {
                             if let Some(t) = self.targets.get(target_idx) {
@@ -2033,44 +2711,93 @@ impl TrafficLinkSimEngine {
         }
 
         self.enforce_non_overlap();
+        if let Some(av) = target_avail {
+            self.update_corridor_hints(av, &prio_compiled);
+        }
         self.update_gate_hold_latches();
     }
 
     fn enforce_non_overlap(&mut self) {
         let gap = self.cfg.min_safe_gap_m * 0.85;
-        let mut groups: Vec<LinkVehicleStage> = Vec::new();
+        let mut groups: Vec<(LinkVehicleStage, bool, i8)> = Vec::new();
         for v in &self.vehicles {
-            if !groups.contains(&v.stage) {
-                groups.push(v.stage);
+            let band = if matches!(v.stage, LinkVehicleStage::Corridor { .. }) {
+                if v.lateral_offset < -1.35 {
+                    -1
+                } else if v.lateral_offset > 1.35 {
+                    1
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            let key = (v.stage, v.reversed, band);
+            if !groups.contains(&key) {
+                groups.push(key);
             }
         }
-        for stage in groups {
+        for (stage, is_rev, band) in groups {
             let mut idxs: Vec<usize> = self
                 .vehicles
                 .iter()
                 .enumerate()
-                .filter(|(_, v)| v.stage == stage)
+                .filter(|(_, v)| {
+                    let v_band = if matches!(v.stage, LinkVehicleStage::Corridor { .. }) {
+                        if v.lateral_offset < -1.35 {
+                            -1
+                        } else if v.lateral_offset > 1.35 {
+                            1
+                        } else {
+                            0
+                        }
+                    } else {
+                        0
+                    };
+                    v.stage == stage && v.reversed == is_rev && v_band == band
+                })
                 .map(|(i, _)| i)
                 .collect();
             if idxs.len() < 2 {
                 continue;
             }
-            idxs.sort_by(|&a, &b| {
-                self.vehicles[b]
-                    .s
-                    .partial_cmp(&self.vehicles[a].s)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-            for pair in idxs.windows(2) {
-                let lead = pair[0];
-                let fol = pair[1];
-                let min_center_dist =
-                    0.5 * (self.vehicles[lead].length_m + self.vehicles[fol].length_m) + gap;
-                let max_s = self.vehicles[lead].s - min_center_dist;
-                if self.vehicles[fol].s > max_s {
-                    self.vehicles[fol].s = max_s.max(0.0);
-                    self.vehicles[fol].speed =
-                        self.vehicles[fol].speed.min(self.vehicles[lead].speed);
+            if is_rev {
+                idxs.sort_by(|&a, &b| {
+                    self.vehicles[a]
+                        .s
+                        .partial_cmp(&self.vehicles[b].s)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                for pair in idxs.windows(2) {
+                    let lead = pair[0];
+                    let fol = pair[1];
+                    let min_center_dist =
+                        0.5 * (self.vehicles[lead].length_m + self.vehicles[fol].length_m) + gap;
+                    let min_s = self.vehicles[lead].s + min_center_dist;
+                    if self.vehicles[fol].s < min_s {
+                        self.vehicles[fol].s = min_s;
+                        self.vehicles[fol].speed =
+                            self.vehicles[fol].speed.min(self.vehicles[lead].speed);
+                    }
+                }
+            } else {
+                idxs.sort_by(|&a, &b| {
+                    self.vehicles[b]
+                        .s
+                        .partial_cmp(&self.vehicles[a].s)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                for pair in idxs.windows(2) {
+                    let lead = pair[0];
+                    let fol = pair[1];
+                    let min_center_dist =
+                        0.5 * (self.vehicles[lead].length_m + self.vehicles[fol].length_m) + gap;
+                    let max_s = self.vehicles[lead].s - min_center_dist;
+                    if self.vehicles[fol].s > max_s {
+                        self.vehicles[fol].s = max_s.max(0.0);
+                        self.vehicles[fol].speed =
+                            self.vehicles[fol].speed.min(self.vehicles[lead].speed);
+                    }
                 }
             }
         }
@@ -2152,9 +2879,22 @@ impl TrafficLinkSimEngine {
             let Some(poly) = self.poly_for_stage(v.stage) else {
                 continue;
             };
-            let extrap_s = (v.s + v.speed * alpha).clamp(0.0, poly.total_len);
+            let extrap_s = if v.reversed {
+                (v.s - v.speed * alpha).clamp(0.0, poly.total_len)
+            } else {
+                (v.s + v.speed * alpha).clamp(0.0, poly.total_len)
+            };
             let sample = poly.sample(extrap_s);
-            let yaw_deg = sample.fx.atan2(sample.fz).to_degrees() + v.entry.rot_y_offset_deg;
+            let right_x = -sample.fz;
+            let right_z = sample.fx;
+            let px = sample.x + right_x * v.lateral_offset;
+            let pz = sample.z + right_z * v.lateral_offset;
+            let (fx, fz) = if v.reversed {
+                (-sample.fx, -sample.fz)
+            } else {
+                (sample.fx, sample.fz)
+            };
+            let yaw_deg = fx.atan2(fz).to_degrees() + v.entry.rot_y_offset_deg;
             let fade_scale = match (self.cfg.mode, v.stage) {
                 (TrafficLinkMode::UnloadMerge, LinkVehicleStage::Corridor { .. })
                     if !self.external_unload_sink =>
@@ -2168,8 +2908,11 @@ impl TrafficLinkSimEngine {
                 LinkVehicleStage::EntryBridge { corridor_idx, .. }
                 | LinkVehicleStage::Corridor { corridor_idx }
                 | LinkVehicleStage::ExitBridge { corridor_idx, .. } => corridor_idx,
+                LinkVehicleStage::ReturnBridge { from_ci, .. } => from_ci,
             };
-            let behavior = if v.yielding || v.waiting_slot || v.speed < 0.35 {
+            let behavior = if v.lateral_offset < -1.0 {
+                TrafficBehaviorState::Overtaking
+            } else if v.yielding || v.waiting_slot || v.speed < 0.35 {
                 TrafficBehaviorState::WaitingSignal
             } else {
                 TrafficBehaviorState::Cruising
@@ -2178,9 +2921,9 @@ impl TrafficLinkSimEngine {
                 vehicle_id: v.id,
                 lane_source_idx,
                 model_path: v.entry.model_path.clone(),
-                x: sample.x as f32,
+                x: px as f32,
                 y: sample.y as f32,
-                z: sample.z as f32,
+                z: pz as f32,
                 rot_y_deg: yaw_deg as f32,
                 scale: v.entry.scale as f32,
                 fade_scale,

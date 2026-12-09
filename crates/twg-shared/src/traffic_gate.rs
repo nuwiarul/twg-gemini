@@ -1373,6 +1373,96 @@ pub struct ExternalGateExitVehicle {
     pub overflow_s: f64,
 }
 
+/// Availability and booth vehicle-type filter snapshot for one target `Gate Tiket Pelabuhan`.
+#[derive(Debug, Clone)]
+pub struct GateExternalTargetState {
+    pub gate_id: Uuid,
+    /// Per-enabled-booth `allowed_model_paths` (`[]` = allow all models).
+    pub booth_filters: Vec<Vec<String>>,
+    /// Maximum incoming vehicle length (m) that fits at the start of the best approach/buffer lane
+    /// (`max_min_rear - min_safe_gap_m`).
+    pub free_for_len_m: f64,
+    pub min_safe_gap_m: f64,
+}
+
+impl GateExternalTargetState {
+    /// Returns:
+    /// - `Some(true)` if at least one enabled booth explicitly filters for `model_path`
+    /// - `Some(false)` if at least one enabled booth has an empty filter (accepts all models)
+    /// - `None` if all enabled booths have non-empty filters that exclude `model_path`
+    pub fn model_match(&self, model_path: &str) -> Option<bool> {
+        if self.booth_filters.is_empty() {
+            return Some(false);
+        }
+        let mut has_open = false;
+        for allowed in &self.booth_filters {
+            if allowed.iter().any(|p| p == model_path) {
+                return Some(true);
+            }
+            if allowed.is_empty() {
+                has_open = true;
+            }
+        }
+        if has_open { Some(false) } else { None }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateExternalRouteDecision {
+    TransferToGate(Uuid),
+    HoldBackpressure,
+    NoCompatibleGate,
+}
+
+pub fn check_external_gate_route(
+    targets: &[GateExternalTargetState],
+    model_path: &str,
+    length_m: f64,
+) -> GateExternalRouteDecision {
+    let len = length_m.clamp(1.2, 24.0);
+    let mut explicit_any = false;
+    let mut open_any = false;
+    for t in targets {
+        match t.model_match(model_path) {
+            Some(true) => explicit_any = true,
+            Some(false) => open_any = true,
+            None => {}
+        }
+    }
+    if !explicit_any && !open_any {
+        return GateExternalRouteDecision::NoCompatibleGate;
+    }
+    let want_explicit = explicit_any;
+    let best = targets
+        .iter()
+        .filter(|t| t.model_match(model_path) == Some(want_explicit))
+        .filter(|t| t.free_for_len_m >= len)
+        .max_by(|a, b| {
+            a.free_for_len_m
+                .partial_cmp(&b.free_for_len_m)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    match best {
+        Some(t) => GateExternalRouteDecision::TransferToGate(t.gate_id),
+        None => GateExternalRouteDecision::HoldBackpressure,
+    }
+}
+
+pub fn reserve_external_gate_route(
+    targets: &mut [GateExternalTargetState],
+    model_path: &str,
+    length_m: f64,
+) -> GateExternalRouteDecision {
+    let decision = check_external_gate_route(targets, model_path, length_m);
+    if let GateExternalRouteDecision::TransferToGate(gid) = decision
+        && let Some(t) = targets.iter_mut().find(|t| t.gate_id == gid)
+    {
+        let len = length_m.clamp(1.2, 24.0);
+        t.free_for_len_m = (t.free_for_len_m - (len + t.min_safe_gap_m)).max(-100.0);
+    }
+    decision
+}
+
 /// Deterministic fixed-timestep (30 Hz) engine for `Gate Tiket` (`traffic_gate`).
 #[derive(Debug, Clone)]
 pub struct TrafficGateSimEngine {
@@ -1668,6 +1758,45 @@ impl TrafficGateSimEngine {
             });
         }
         false
+    }
+
+    pub fn external_target_state(&self, gate_id: Uuid) -> GateExternalTargetState {
+        let gap = self.cfg.min_safe_gap_m;
+        let mut max_rear = 0.0_f64;
+        let mut has_lane = false;
+        if !self.approach_lanes.is_empty() {
+            for ai in 0..self.approach_lanes.len() {
+                has_lane = true;
+                let mut min_r = self.approach_lanes[ai].poly.total_len;
+                for v in &self.vehicles {
+                    if v.stage == (GateVehicleStage::Approach { lane_idx: ai }) {
+                        min_r = min_r.min(v.s - 0.5 * v.length_m);
+                    }
+                }
+                max_rear = max_rear.max(min_r);
+            }
+        } else if !self.buffer_lanes.is_empty() {
+            for bi in 0..self.buffer_lanes.len() {
+                has_lane = true;
+                let mut min_r = self.buffer_lanes[bi].poly.total_len;
+                for v in &self.vehicles {
+                    if v.stage == (GateVehicleStage::Buffer { buf_idx: bi }) {
+                        min_r = min_r.min(v.s - 0.5 * v.length_m);
+                    }
+                }
+                max_rear = max_rear.max(min_r);
+            }
+        }
+        GateExternalTargetState {
+            gate_id,
+            booth_filters: self
+                .booths
+                .iter()
+                .map(|b| b.allowed_model_paths.clone())
+                .collect(),
+            free_for_len_m: if has_lane { max_rear - gap } else { -1.0 },
+            min_safe_gap_m: gap,
+        }
     }
 
     /// Injects an externally arriving vehicle into the start of the best available `approach_lane`

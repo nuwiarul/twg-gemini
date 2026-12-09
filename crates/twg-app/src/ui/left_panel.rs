@@ -6777,10 +6777,10 @@ fn draw_ordered_animation_list(
                             }
                         } else if is_traffic_corridor_anim(a) {
                             let cfg = parse_traffic_corridor_config(a);
-                            let dst = if cfg.target_gate_id.is_some() {
-                                " -> Gate Pelabuhan"
+                            let dst = if !cfg.target_gate_ids.is_empty() {
+                                format!(" -> {} Gate Pelabuhan", cfg.target_gate_ids.len())
                             } else {
-                                ""
+                                String::new()
                             };
                             format!(
                                 "{} Jalur  •  {:.0}-{:.0} m/s  •  Tahan {:.0}s / Lepas {:.0}s{}",

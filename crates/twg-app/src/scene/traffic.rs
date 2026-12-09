@@ -18,8 +18,8 @@ use twg_shared::{
         TrafficStagingSimEngine, is_traffic_staging_anim, parse_traffic_staging_config,
     },
     traffic_gate::{
-        GateBarrierVisualPose, TrafficGateSimEngine, is_traffic_gate_anim,
-        parse_traffic_gate_config, resolve_idle_gate_barrier_poses,
+        GateBarrierVisualPose, GateExternalTargetState, TrafficGateSimEngine,
+        is_traffic_gate_anim, parse_traffic_gate_config, resolve_idle_gate_barrier_poses,
     },
     traffic_boarding::{
         TrafficBoardingSimEngine, is_traffic_boarding_anim, parse_traffic_boarding_config,
@@ -1411,23 +1411,24 @@ pub fn traffic_visual_system(
         let Some(up_t) = active_t else {
             continue;
         };
-        let target_gid = if is_traffic_staging_anim(anim) {
-            parse_traffic_staging_config(anim).target_gate_id
+        let target_gids: Vec<Uuid> = if is_traffic_staging_anim(anim) {
+            parse_traffic_staging_config(anim).target_gate_ids
         } else if is_traffic_corridor_anim(anim) {
-            parse_traffic_corridor_config(anim).target_gate_id
+            parse_traffic_corridor_config(anim).target_gate_ids
         } else {
-            None
+            Vec::new()
         };
-        if let Some(gid) = target_gid
-            && state
+        for gid in target_gids {
+            if state
                 .anims
                 .iter()
                 .any(|a| a.id == gid && is_traffic_gate_anim(a) && !state.hidden_entity_ids.contains(&a.id))
-        {
-            gate_fed_by_upstream
-                .entry(gid)
-                .and_modify(|cur| *cur = cur.max(up_t))
-                .or_insert(up_t);
+            {
+                gate_fed_by_upstream
+                    .entry(gid)
+                    .and_modify(|cur| *cur = cur.max(up_t))
+                    .or_insert(up_t);
+            }
         }
     }
 
@@ -1600,17 +1601,33 @@ pub fn traffic_visual_system(
             let Some(track) = track_opt else {
                 continue;
             };
-            let target_gate = cfg.target_gate_id.filter(|gid| {
-                state
-                    .anims
-                    .iter()
-                    .any(|a| a.id == *gid && is_traffic_gate_anim(a) && !state.hidden_entity_ids.contains(&a.id))
-            });
-            let gate_blocked = target_gate.is_some_and(|gid| {
-                pool.gate_sims
-                    .get(&gid)
-                    .is_some_and(|gs| !gs.engine.has_external_approach_space(5.0))
-            });
+            let gate_targets: Vec<GateExternalTargetState> = cfg
+                .target_gate_ids
+                .iter()
+                .filter_map(|&gid| {
+                    let gate_anim = state.anims.iter().find(|a| {
+                        a.id == gid
+                            && is_traffic_gate_anim(a)
+                            && !state.hidden_entity_ids.contains(&a.id)
+                    })?;
+                    if let Some(gs) = pool.gate_sims.get(&gid) {
+                        Some(gs.engine.external_target_state(gid))
+                    } else {
+                        let gcfg = parse_traffic_gate_config(gate_anim);
+                        Some(GateExternalTargetState {
+                            gate_id: gid,
+                            booth_filters: gcfg
+                                .booth_lanes
+                                .iter()
+                                .filter(|b| b.enabled && b.is_valid())
+                                .map(|b| b.allowed_model_paths.clone())
+                                .collect(),
+                            free_for_len_m: 100.0,
+                            min_safe_gap_m: gcfg.min_safe_gap_m,
+                        })
+                    }
+                })
+                .collect();
 
             active_staging_anim_ids.insert(anim.id);
             let sig = cfg.config_signature(state.geo_anchor);
@@ -1626,17 +1643,16 @@ pub fn traffic_visual_system(
                 sim.engine = TrafficStagingSimEngine::new(&cfg, state.geo_anchor);
             }
 
-            if target_gate.is_some() {
-                sim.engine.set_external_exit_sink(true, gate_blocked);
-            } else {
-                sim.engine.set_external_exit_sink(false, false);
-            }
+            sim.engine.set_external_gate_targets(gate_targets);
             sim.engine
                 .advance_to_with_events(track.distance_m, &track.staging_events);
-            if let Some(gid) = target_gate {
-                for ex in sim.engine.take_exited_vehicles() {
-                    upstream_to_gate_transfers.push((gid, ex.entry, ex.speed, ex.overflow_s));
-                }
+            for ex in sim.engine.take_exited_vehicles() {
+                upstream_to_gate_transfers.push((
+                    ex.target_gate_id,
+                    ex.entry,
+                    ex.speed,
+                    ex.overflow_s,
+                ));
             }
             live_staging_statuses.insert(anim.id, sim.engine.live_status());
             for pose in sim.engine.active_poses() {
@@ -1712,17 +1728,33 @@ pub fn traffic_visual_system(
                 continue;
             }
 
-            let target_gate = cfg.target_gate_id.filter(|gid| {
-                state
-                    .anims
-                    .iter()
-                    .any(|a| a.id == *gid && is_traffic_gate_anim(a) && !state.hidden_entity_ids.contains(&a.id))
-            });
-            let gate_blocked = target_gate.is_some_and(|gid| {
-                pool.gate_sims
-                    .get(&gid)
-                    .is_some_and(|gs| !gs.engine.has_external_approach_space(5.0))
-            });
+            let gate_targets: Vec<GateExternalTargetState> = cfg
+                .target_gate_ids
+                .iter()
+                .filter_map(|&gid| {
+                    let gate_anim = state.anims.iter().find(|a| {
+                        a.id == gid
+                            && is_traffic_gate_anim(a)
+                            && !state.hidden_entity_ids.contains(&a.id)
+                    })?;
+                    if let Some(gs) = pool.gate_sims.get(&gid) {
+                        Some(gs.engine.external_target_state(gid))
+                    } else {
+                        let gcfg = parse_traffic_gate_config(gate_anim);
+                        Some(GateExternalTargetState {
+                            gate_id: gid,
+                            booth_filters: gcfg
+                                .booth_lanes
+                                .iter()
+                                .filter(|b| b.enabled && b.is_valid())
+                                .map(|b| b.allowed_model_paths.clone())
+                                .collect(),
+                            free_for_len_m: 100.0,
+                            min_safe_gap_m: gcfg.min_safe_gap_m,
+                        })
+                    }
+                })
+                .collect();
 
             active_corridor_anim_ids.insert(anim.id);
             let sig = cfg.config_signature(state.geo_anchor);
@@ -1740,19 +1772,18 @@ pub fn traffic_visual_system(
 
             sim.engine
                 .set_external_spawn_feed(corridor_fed_by_unload.contains_key(&anim.id));
-            if target_gate.is_some() {
-                sim.engine.set_external_exit_sink(true, gate_blocked);
-            } else {
-                sim.engine.set_external_exit_sink(false, false);
-            }
+            sim.engine.set_external_gate_targets(gate_targets);
 
             let cor_events: &[(f64, twg_shared::traffic_corridor::CorridorLiveAction)] =
                 track_opt.map(|tr| tr.corridor_events.as_slice()).unwrap_or(&[]);
             sim.engine.advance_to(track_distance_m, cor_events);
-            if let Some(gid) = target_gate {
-                for ex in sim.engine.take_exited_vehicles() {
-                    upstream_to_gate_transfers.push((gid, ex.entry, ex.speed, ex.overflow_s));
-                }
+            for ex in sim.engine.take_exited_vehicles() {
+                upstream_to_gate_transfers.push((
+                    ex.target_gate_id,
+                    ex.entry,
+                    ex.speed,
+                    ex.overflow_s,
+                ));
             }
             active_corridor_ids_in_frame.push(anim.id);
         } else if is_boarding {
@@ -1877,13 +1908,18 @@ pub fn traffic_visual_system(
             .copied()
             .filter(|tid| pool.corridor_sims.contains_key(tid))
             .collect();
+        let front_len = pool
+            .link_sims
+            .get(link_id)
+            .map(|ls| ls.engine.front_unload_exit_vehicle_len())
+            .unwrap_or(2.5);
         let unload_blocked = if target_corridors.is_empty() {
             false
         } else {
             !target_corridors.iter().any(|tid| {
                 pool.corridor_sims
                     .get(tid)
-                    .is_some_and(|cs| cs.engine.has_external_spawn_space(5.0))
+                    .is_some_and(|cs| cs.engine.has_external_spawn_space(front_len))
             })
         };
         let handoffs = if let Some(ls) = pool.link_sims.get_mut(link_id) {

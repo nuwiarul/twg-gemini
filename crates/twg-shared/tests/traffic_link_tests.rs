@@ -343,6 +343,7 @@ fn gate_to_boarding_yields_at_crossing_giving_priority_to_unload_lane() {
         cruise_speed_mps: 9.0,
         min_safe_gap_m: 2.0,
         crossing_yield_margin_m: 16.0,
+        ..Default::default()
     };
 
     let topo = TrafficLinkTopology {
@@ -488,6 +489,7 @@ fn crossing_queue_across_multiple_blue_exit_bridges_never_overlaps() {
         cruise_speed_mps: 9.0,
         min_safe_gap_m: 2.0,
         crossing_yield_margin_m: 16.0,
+        ..Default::default()
     };
 
     let topo = TrafficLinkTopology {
@@ -749,6 +751,7 @@ fn departing_ship_still_allows_gate_link_to_completely_fill_waiting_lanes_and_sa
         cruise_speed_mps: 10.0,
         min_safe_gap_m: 2.0,
         crossing_yield_margin_m: 14.0,
+        ..Default::default()
     };
 
     let topo = TrafficLinkTopology {
@@ -934,5 +937,343 @@ fn two_boarding_targets_branch_from_nearest_corridor_point_without_detour() {
     assert!(
         b1_cnt >= 1 && b2_cnt >= 1,
         "Expected Gate->Boarding link to feed BOTH Boarding 1 (far end) and Boarding 2 (near start), got b1={b1_cnt}, b2={b2_cnt}"
+    );
+}
+
+fn moto_entry() -> TrafficVehicleEntry {
+    TrafficVehicleEntry {
+        model_path: "models/kendaraans/motor.glb".into(),
+        name: "Motor".into(),
+        scale: 1.0,
+        length_m: 2.2,
+        weight: 1.0,
+        rot_y_offset_deg: 0.0,
+    }
+}
+
+#[test]
+fn gate_to_boarding_regular_vehicles_bypass_stopped_special_motorbike() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let gate_id = Uuid::new_v4();
+    let board_id = Uuid::new_v4();
+
+    let link_cfg = TrafficLinkConfig {
+        mode: TrafficLinkMode::GateToBoarding,
+        source_anim_ids: vec![gate_id],
+        target_anim_ids: vec![board_id],
+        corridor_lanes: vec![BoardingLane::new(
+            "Corridor",
+            vec![pt(anchor, 0.0, 0.0), pt(anchor, 60.0, 0.0)],
+        )],
+        cruise_speed_mps: 10.0,
+        min_safe_gap_m: 2.0,
+        allow_bidirectional_reroute: true,
+        ..Default::default()
+    };
+
+    let topo = TrafficLinkTopology {
+        sources: vec![LinkSourcePort {
+            anim_id: gate_id,
+            port_idx: 0,
+            poly_pts: vec![[-16.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+        }],
+        targets: vec![
+            LinkTargetPort {
+                anim_id: board_id,
+                wait_idx: 0,
+                is_special: true,
+                poly_pts: vec![[60.0, 0.0, -6.0], [60.0, 0.0, -36.0]],
+            },
+            LinkTargetPort {
+                anim_id: board_id,
+                wait_idx: 1,
+                is_special: false,
+                poly_pts: vec![[54.0, 0.0, -6.0], [54.0, 0.0, -36.0]],
+            },
+        ],
+    };
+
+    let mut link_eng = TrafficLinkSimEngine::new(&link_cfg, &topo, anchor);
+    let mut regular_delivered = 0usize;
+    let mut special_delivered = 0usize;
+    let mut moto_injected = false;
+    let mut car_injected = 0usize;
+
+    let make_avail = |reg_cnt: usize| LinkTargetAvailability {
+        slots: vec![
+            // Special motorbike lane is completely FULL
+            LinkTargetSlot {
+                anim_id: board_id,
+                wait_idx: 0,
+                is_special: true,
+                count: 6,
+                free_m: 0.0,
+            },
+            // Regular lane still has plenty of room
+            LinkTargetSlot {
+                anim_id: board_id,
+                wait_idx: 1,
+                is_special: false,
+                count: reg_cnt,
+                free_m: 50.0 - (reg_cnt as f64 * 6.5),
+            },
+        ],
+        special_rules: vec![(board_id, vec!["motor.glb".into()], false)],
+    };
+
+    // Inject 1 motorbike first so it reaches and stops near the end of the corridor
+    for step in 1..=300 {
+        let t = step as f64 * 0.1;
+        if !moto_injected && !link_eng.is_source_blocked(gate_id, 0) {
+            if link_eng.accept_from_source(gate_id, 0, moto_entry(), 9.0, 0.0) {
+                moto_injected = true;
+            }
+        } else if step >= 80 && car_injected < 2 && !link_eng.is_source_blocked(gate_id, 0) {
+            if link_eng.accept_from_source(gate_id, 0, car_entry(), 9.0, 0.0) {
+                car_injected += 1;
+            }
+        }
+        let avail = make_avail(regular_delivered);
+        link_eng.advance_to(t, Some(&avail), &[]);
+        for d in link_eng.take_delivered_vehicles() {
+            if d.wait_idx == 0 {
+                special_delivered += 1;
+            } else if d.wait_idx == 1 {
+                regular_delivered += 1;
+            }
+        }
+    }
+
+    assert_eq!(
+        special_delivered, 0,
+        "Full special lane must not accept the waiting motorbike"
+    );
+    assert!(
+        regular_delivered >= 2,
+        "Regular vehicles behind a stopped special-lane motorbike must bypass it into empty regular lanes, got regular_delivered={regular_delivered}"
+    );
+}
+
+#[test]
+fn gate_to_boarding_two_way_uturn_back_to_front_reroutes_to_empty_boarding() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let gate_id = Uuid::new_v4();
+    let board1_id = Uuid::new_v4();
+    let board2_id = Uuid::new_v4();
+
+    let link_cfg = TrafficLinkConfig {
+        mode: TrafficLinkMode::GateToBoarding,
+        source_anim_ids: vec![gate_id],
+        target_anim_ids: vec![board1_id, board2_id],
+        // Downstream Boarding 1 near x = 90; upstream Boarding 2 near x = 14 on same corridor
+        corridor_lanes: vec![BoardingLane::new(
+            "Corridor",
+            vec![pt(anchor, 0.0, 0.0), pt(anchor, 95.0, 0.0)],
+        )],
+        cruise_speed_mps: 10.0,
+        min_safe_gap_m: 2.0,
+        allow_bidirectional_reroute: true,
+        ..Default::default()
+    };
+
+    let topo = TrafficLinkTopology {
+        sources: vec![LinkSourcePort {
+            anim_id: gate_id,
+            port_idx: 0,
+            poly_pts: vec![[-16.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+        }],
+        targets: vec![
+            LinkTargetPort {
+                anim_id: board1_id,
+                wait_idx: 0,
+                is_special: false,
+                poly_pts: vec![[92.0, 0.0, -10.0], [92.0, 0.0, -40.0]],
+            },
+            LinkTargetPort {
+                anim_id: board2_id,
+                wait_idx: 0,
+                is_special: false,
+                poly_pts: vec![[14.0, 0.0, -10.0], [14.0, 0.0, -40.0]],
+            },
+        ],
+    };
+
+    let mut link_eng = TrafficLinkSimEngine::new(&link_cfg, &topo, anchor);
+    let mut injected = 0usize;
+    let mut b2_free = 0.0_f64;
+    let mut b2_delivered = 0usize;
+    let mut reverse_id_order: Vec<u64> = Vec::new();
+    let mut snap_at_180: Vec<(u64, f32)> = Vec::new();
+    let mut prev_pos: Vec<(u64, f32)> = Vec::new();
+
+    // Phase 1: Both boardings are full until 3 vehicles form a stationary queue near x = 95
+    // Phase 2: Boarding 2 opens up (`b2_free = 45.0`) -> rear vehicle turns back first, then middle, then front
+    for step in 1..=550 {
+        let t = step as f64 * 0.1;
+        if injected < 3 && !link_eng.is_source_blocked(gate_id, 0) {
+            if link_eng.accept_from_source(gate_id, 0, car_entry(), 9.0, 0.0) {
+                injected += 1;
+            }
+        }
+        if step == 180 {
+            b2_free = 45.0;
+        }
+        let avail = LinkTargetAvailability {
+            slots: vec![
+                LinkTargetSlot {
+                    anim_id: board1_id,
+                    wait_idx: 0,
+                    is_special: false,
+                    count: 4,
+                    free_m: 0.0,
+                },
+                LinkTargetSlot {
+                    anim_id: board2_id,
+                    wait_idx: 0,
+                    is_special: false,
+                    count: b2_delivered,
+                    free_m: b2_free - (b2_delivered as f64 * 6.5),
+                },
+            ],
+            special_rules: vec![
+                (board1_id, Vec::new(), false),
+                (board2_id, Vec::new(), false),
+            ],
+        };
+        link_eng.advance_to(t, Some(&avail), &[]);
+
+        let cur_poses = link_eng.active_poses();
+        if step == 180 {
+            snap_at_180 = cur_poses.iter().map(|p| (p.vehicle_id, p.x)).collect();
+            snap_at_180.sort_by(|a, b| a.1.total_cmp(&b.1)); // rear (min x) .. front (max x)
+        } else if step > 180 {
+            for p in &cur_poses {
+                if !reverse_id_order.contains(&p.vehicle_id)
+                    && let Some((_, old_x)) = prev_pos.iter().find(|(id, _)| *id == p.vehicle_id)
+                    && p.x < *old_x - 0.15
+                {
+                    reverse_id_order.push(p.vehicle_id);
+                }
+            }
+        }
+        prev_pos = cur_poses.into_iter().map(|p| (p.vehicle_id, p.x)).collect();
+
+        for d in link_eng.take_delivered_vehicles() {
+            if d.target_anim_id == board2_id {
+                b2_delivered += 1;
+            }
+        }
+    }
+
+    assert_eq!(injected, 3, "All 3 queued vehicles should enter the corridor");
+    assert_eq!(
+        snap_at_180.len(),
+        3,
+        "Expected 3 stationary queued vehicles on corridor at step 180"
+    );
+    let expected_order: Vec<u64> = snap_at_180.iter().map(|(id, _)| *id).collect();
+    assert_eq!(
+        reverse_id_order, expected_order,
+        "Expected U-turn order from rear of queue to front ({expected_order:?}), got {reverse_id_order:?}"
+    );
+    assert_eq!(
+        b2_delivered, 3,
+        "All 3 queued vehicles from full Boarding 1 must U-turn back and deliver to open Boarding 2, got b2_delivered={b2_delivered}"
+    );
+}
+
+#[test]
+fn gate_to_boarding_source_reroutes_to_empty_corridor_when_primary_congested() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let gate_id = Uuid::new_v4();
+    let board1_id = Uuid::new_v4();
+    let board2_id = Uuid::new_v4();
+
+    // Corridor 0 is directly in front of gate exit (z = 0), Corridor 1 leads to Boarding 2 (z = 22)
+    let link_cfg = TrafficLinkConfig {
+        mode: TrafficLinkMode::GateToBoarding,
+        source_anim_ids: vec![gate_id],
+        target_anim_ids: vec![board1_id, board2_id],
+        corridor_lanes: vec![
+            BoardingLane::new("Corridor 0", vec![pt(anchor, 0.0, 0.0), pt(anchor, 55.0, 0.0)]),
+            BoardingLane::new(
+                "Corridor 1",
+                vec![pt(anchor, 0.0, 22.0), pt(anchor, 55.0, 22.0)],
+            ),
+        ],
+        cruise_speed_mps: 10.0,
+        min_safe_gap_m: 2.0,
+        allow_bidirectional_reroute: true,
+        ..Default::default()
+    };
+
+    let topo = TrafficLinkTopology {
+        sources: vec![LinkSourcePort {
+            anim_id: gate_id,
+            port_idx: 0,
+            poly_pts: vec![[-16.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+        }],
+        targets: vec![
+            LinkTargetPort {
+                anim_id: board1_id,
+                wait_idx: 0,
+                is_special: false,
+                poly_pts: vec![[55.0, 0.0, -8.0], [55.0, 0.0, -35.0]],
+            },
+            LinkTargetPort {
+                anim_id: board2_id,
+                wait_idx: 0,
+                is_special: false,
+                poly_pts: vec![[55.0, 0.0, 30.0], [55.0, 0.0, 58.0]],
+            },
+        ],
+    };
+
+    let mut link_eng = TrafficLinkSimEngine::new(&link_cfg, &topo, anchor);
+    let mut injected = 0usize;
+    let mut b2_delivered = 0usize;
+
+    // Boarding 1 on nearby Corridor 0 is completely FULL; Boarding 2 on Corridor 1 is EMPTY
+    for step in 1..=350 {
+        let t = step as f64 * 0.1;
+        if injected < 4 && !link_eng.is_source_blocked(gate_id, 0) {
+            if link_eng.accept_from_source(gate_id, 0, car_entry(), 9.0, 0.0) {
+                injected += 1;
+            }
+        }
+        let avail = LinkTargetAvailability {
+            slots: vec![
+                LinkTargetSlot {
+                    anim_id: board1_id,
+                    wait_idx: 0,
+                    is_special: false,
+                    count: 6,
+                    free_m: 0.0,
+                },
+                LinkTargetSlot {
+                    anim_id: board2_id,
+                    wait_idx: 0,
+                    is_special: false,
+                    count: b2_delivered,
+                    free_m: 60.0 - (b2_delivered as f64 * 6.5),
+                },
+            ],
+            special_rules: vec![
+                (board1_id, Vec::new(), false),
+                (board2_id, Vec::new(), false),
+            ],
+        };
+        link_eng.advance_to(t, Some(&avail), &[]);
+        for d in link_eng.take_delivered_vehicles() {
+            if d.target_anim_id == board2_id {
+                b2_delivered += 1;
+            }
+        }
+    }
+
+    assert_eq!(injected, 4, "Gate exit should stay flowing via empty corridor");
+    assert_eq!(
+        b2_delivered, 4,
+        "Exiting gate vehicles should reroute to uncongested Corridor 1 (Boarding 2) instead of piling up into full Boarding 1, got b2_delivered={b2_delivered}"
     );
 }
