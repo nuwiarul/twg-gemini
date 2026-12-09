@@ -1512,6 +1512,8 @@ fn process_net_events_system(
                     twg_shared::traffic_boarding::is_traffic_boarding_anim(&a);
                 let is_traffic_link = twg_shared::traffic_link::is_traffic_link_anim(&a);
                 let is_traffic_port = twg_shared::traffic_port::is_traffic_port_anim(&a);
+                let is_traffic_corridor =
+                    twg_shared::traffic_corridor::is_traffic_corridor_anim(&a);
                 let is_shoot = twg_shared::shoot_anim::is_shoot_anim(&a);
                 let is_pointer = twg_shared::pointer_anim::is_pointer_arrow_anim(&a);
                 let is_model_action = twg_shared::model_action_anim::is_model_action_anim(&a);
@@ -1539,6 +1541,7 @@ fn process_net_events_system(
                     && !is_traffic_boarding
                     && !is_traffic_link
                     && !is_traffic_port
+                    && !is_traffic_corridor
                     && !is_shoot
                     && !is_pointer
                     && !is_model_action
@@ -1635,6 +1638,10 @@ fn process_net_events_system(
                 } else if is_traffic_port {
                     state.status_banner = Some(format!(
                         "Pelabuhan Terpadu '{anim_name}' dibuat — klik 'Preset Gilimanuk (4 MB + 3 LCM)' lalu gambar jalur Zona 1..4 di Inspector!"
+                    ));
+                } else if is_traffic_corridor {
+                    state.status_banner = Some(format!(
+                        "Rute Salip & Tahan '{anim_name}' dibuat — atur kecepatan acak, durasi Tahan/Lepas, dan sambungan Gate Pelabuhan di Inspector!"
                     ));
                 } else if is_shoot {
                     let kind_label = twg_shared::shoot_anim::shoot_anim_kind(
@@ -2414,6 +2421,24 @@ fn process_net_events_system(
                                 .get("trigger_elapsed_sec")
                                 .and_then(|v| v.as_f64());
                             playback.push_boarding_action(aid, act, trig);
+                        }
+                    }
+                    "traffic_corridor_action" => {
+                        if let Some(aid) = msg
+                            .payload
+                            .get("anim_id")
+                            .and_then(|v| v.as_str())
+                            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                            && let Some(act_val) = msg.payload.get("corridor_action")
+                            && let Ok(act) = serde_json::from_value::<
+                                twg_shared::traffic_corridor::CorridorLiveAction,
+                            >(act_val.clone())
+                        {
+                            let trig = msg
+                                .payload
+                                .get("trigger_elapsed_sec")
+                                .and_then(|v| v.as_f64());
+                            playback.push_corridor_action(aid, act, trig);
                         }
                     }
                     "traffic_port_action" => {

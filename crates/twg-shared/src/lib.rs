@@ -19,6 +19,7 @@ pub mod spawn_hide_anim;
 pub mod tactical_arrow_anim;
 pub mod traffic_anim;
 pub mod traffic_boarding;
+pub mod traffic_corridor;
 pub mod traffic_diversion;
 pub mod traffic_gate;
 pub mod traffic_link;

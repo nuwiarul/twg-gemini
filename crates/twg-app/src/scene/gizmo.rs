@@ -15,6 +15,9 @@ use twg_shared::{
     traffic_diversion::{
         is_traffic_diversion_anim, parse_traffic_diversion_config, write_traffic_diversion_config,
     },
+    traffic_corridor::{
+        is_traffic_corridor_anim, parse_traffic_corridor_config, write_traffic_corridor_config,
+    },
     traffic_queue::{
         is_traffic_queue_anim, parse_traffic_queue_config, write_traffic_queue_config,
     },
@@ -1204,11 +1207,14 @@ pub fn update_gizmo_drag(
                         || is_traffic_staging_anim(a)
                         || is_traffic_gate_anim(a)
                         || is_traffic_boarding_anim(a)
-                        || is_traffic_port_anim(a))
+                        || is_traffic_port_anim(a)
+                        || is_traffic_corridor_anim(a))
             })
             .and_then(|a| {
                 let pool = if is_traffic_port_anim(a) {
                     parse_traffic_port_config(a).vehicle_pool
+                } else if is_traffic_corridor_anim(a) {
+                    parse_traffic_corridor_config(a).vehicle_pool
                 } else if is_traffic_boarding_anim(a) {
                     parse_traffic_boarding_config(a).vehicle_pool
                 } else if is_traffic_gate_anim(a) {
@@ -1234,7 +1240,8 @@ pub fn update_gizmo_drag(
                     || is_traffic_staging_anim(a)
                     || is_traffic_gate_anim(a)
                     || is_traffic_boarding_anim(a)
-                    || is_traffic_port_anim(a))
+                    || is_traffic_port_anim(a)
+                    || is_traffic_corridor_anim(a))
         }) {
             let updated_entry = if is_traffic_port_anim(anim) {
                 let mut cfg = parse_traffic_port_config(anim);
@@ -1244,6 +1251,18 @@ pub fn update_gizmo_drag(
                         entry.length_m = ml;
                     }
                     write_traffic_port_config(anim, &cfg);
+                    true
+                } else {
+                    false
+                }
+            } else if is_traffic_corridor_anim(anim) {
+                let mut cfg = parse_traffic_corridor_config(anim);
+                if let Some(entry) = cfg.vehicle_pool.get_mut(pool_idx) {
+                    entry.scale = new_scale;
+                    if let Some(ml) = synced_len {
+                        entry.length_m = ml;
+                    }
+                    write_traffic_corridor_config(anim, &cfg);
                     true
                 } else {
                     false

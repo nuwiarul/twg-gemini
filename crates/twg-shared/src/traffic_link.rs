@@ -816,6 +816,14 @@ pub struct LinkDeliveredVehicle {
     pub overflow_s: f64,
 }
 
+/// Delivered vehicle from `UnloadMerge` ready to enter a downstream `traffic_corridor` animation.
+#[derive(Debug, Clone)]
+pub struct LinkUnloadHandoffVehicle {
+    pub entry: TrafficVehicleEntry,
+    pub speed: f64,
+    pub overflow_s: f64,
+}
+
 // ---------------------------------------------------------------------------
 // Deterministic 30 Hz Link Simulation Engine
 // ---------------------------------------------------------------------------
@@ -874,6 +882,9 @@ pub struct TrafficLinkSimEngine {
     targets: Vec<CompiledTargetLink>,
     vehicles: Vec<LinkVehicle>,
     pending_deliveries: Vec<LinkDeliveredVehicle>,
+    external_unload_sink: bool,
+    external_unload_sink_blocked: bool,
+    pending_unload_handoffs: Vec<LinkUnloadHandoffVehicle>,
     gate_hold_latched: HashMap<Uuid, bool>,
     total_transferred: u64,
     next_vehicle_id: u64,
@@ -940,6 +951,9 @@ impl TrafficLinkSimEngine {
             targets,
             vehicles: Vec::new(),
             pending_deliveries: Vec::new(),
+            external_unload_sink: false,
+            external_unload_sink_blocked: false,
+            pending_unload_handoffs: Vec::new(),
             gate_hold_latched: HashMap::new(),
             total_transferred: 0,
             next_vehicle_id: 1,
@@ -1215,6 +1229,18 @@ impl TrafficLinkSimEngine {
 
     pub fn take_delivered_vehicles(&mut self) -> Vec<LinkDeliveredVehicle> {
         std::mem::take(&mut self.pending_deliveries)
+    }
+
+    pub fn set_external_unload_sink(&mut self, enabled: bool, blocked: bool) {
+        self.external_unload_sink = enabled;
+        self.external_unload_sink_blocked = blocked;
+        if !enabled {
+            self.pending_unload_handoffs.clear();
+        }
+    }
+
+    pub fn take_unload_handoff_vehicles(&mut self) -> Vec<LinkUnloadHandoffVehicle> {
+        std::mem::take(&mut self.pending_unload_handoffs)
     }
 
     /// Exports all polylines & active vehicles of this link as priority lanes (used when
@@ -1912,7 +1938,13 @@ impl TrafficLinkSimEngine {
                 }
                 LinkVehicleStage::Corridor { corridor_idx } => match self.cfg.mode {
                     TrafficLinkMode::UnloadMerge => {
-                        if v.s >= lane_len {
+                        if self.external_unload_sink && self.external_unload_sink_blocked {
+                            let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
+                            if v.s > max_s {
+                                v.s = max_s;
+                                v.speed = 0.0;
+                            }
+                        } else if v.s >= lane_len {
                             to_remove.push((i, None));
                         }
                     }
@@ -1978,7 +2010,13 @@ impl TrafficLinkSimEngine {
                 .unwrap_or(0.0);
             let removed = self.vehicles.swap_remove(idx);
             self.total_transferred = self.total_transferred.saturating_add(1);
-            if let Some(ti) = delivered_target
+            if self.cfg.mode == TrafficLinkMode::UnloadMerge && self.external_unload_sink {
+                self.pending_unload_handoffs.push(LinkUnloadHandoffVehicle {
+                    entry: removed.entry,
+                    speed: removed.speed,
+                    overflow_s: (removed.s - lane_len).max(0.0),
+                });
+            } else if let Some(ti) = delivered_target
                 && let Some(t) = self.targets.get(ti)
             {
                 deliveries_rev.push(LinkDeliveredVehicle {
@@ -2118,7 +2156,9 @@ impl TrafficLinkSimEngine {
             let sample = poly.sample(extrap_s);
             let yaw_deg = sample.fx.atan2(sample.fz).to_degrees() + v.entry.rot_y_offset_deg;
             let fade_scale = match (self.cfg.mode, v.stage) {
-                (TrafficLinkMode::UnloadMerge, LinkVehicleStage::Corridor { .. }) => {
+                (TrafficLinkMode::UnloadMerge, LinkVehicleStage::Corridor { .. })
+                    if !self.external_unload_sink =>
+                {
                     let rem = poly.total_len - extrap_s;
                     (rem / 2.2).clamp(0.0, 1.0) as f32
                 }

@@ -27,6 +27,7 @@ use twg_shared::{
         TrafficLinkMode, is_traffic_link_anim, parse_traffic_link_config,
         preview_auto_link_bridges,
     },
+    traffic_corridor::{is_traffic_corridor_anim, parse_traffic_corridor_config},
     traffic_port::{
         PortBerthCategory, PortLaneRef, is_traffic_port_anim, parse_traffic_port_config,
         preview_port_unload_connections,
@@ -1264,6 +1265,100 @@ pub fn draw_lines_and_routes_system(
                 }
                 continue;
             }
+            if is_traffic_corridor_anim(anim) {
+                let cfg = parse_traffic_corridor_config(anim);
+                let is_selected =
+                    matches!(state.selected, SelectedEntity::Anim(id) if id == anim.id);
+                let editing_encoded = if route_edit.is_editing(anim.id) {
+                    route_edit.traffic_lane_idx
+                } else {
+                    None
+                };
+                let is_hovered = matches!(
+                    gizmo_state.hovered_entity,
+                    Some(SelectedEntity::Anim(id)) if id == anim.id
+                );
+                let base_col = Color::srgb(0.14, 0.86, 0.98);
+                for (i, l) in cfg.lanes.iter().enumerate() {
+                    if l.geom.len() < 2 {
+                        continue;
+                    }
+                    let is_ed = editing_encoded == Some(i);
+                    let col = if !l.enabled {
+                        Color::srgba(0.42, 0.48, 0.56, 0.35)
+                    } else if is_ed {
+                        Color::srgb(0.24, 0.95, 0.72)
+                    } else if is_selected {
+                        base_col
+                    } else if is_hovered {
+                        Color::srgb(0.99, 0.88, 0.45)
+                    } else {
+                        base_col.with_alpha(0.78)
+                    };
+                    let pts: Vec<Vec3> = l
+                        .geom
+                        .iter()
+                        .map(|p| {
+                            Vec3::from_array(
+                                state
+                                    .geo_anchor
+                                    .lng_lat_alt_to_local(p[0], p[1], p[2].max(0.48)),
+                            )
+                        })
+                        .collect();
+                    for w in pts.windows(2) {
+                        gizmos.line(w[0], w[1], col);
+                        let seg = w[1] - w[0];
+                        let seg_len = Vec2::new(seg.x, seg.z).length();
+                        if seg_len >= 4.0 {
+                            let fwd = Vec3::new(seg.x, 0.0, seg.z).normalize_or_zero();
+                            let right = Vec3::new(-fwd.z, 0.0, fwd.x);
+                            let arrow_count = ((seg_len / 20.0).floor() as usize).clamp(1, 10);
+                            for k in 0..arrow_count {
+                                let t = (k as f32 + 0.5) / arrow_count as f32;
+                                let tip = w[0].lerp(w[1], t) + fwd * 0.85;
+                                let wing_back = tip - fwd * 1.8;
+                                gizmos.line(tip, wing_back + right * 0.9, col);
+                                gizmos.line(tip, wing_back - right * 0.9, col);
+                            }
+                        }
+                    }
+                    // Visual link line to connected Gate Tiket Pelabuhan approach start
+                    if let Some(gid) = cfg.target_gate_id
+                        && let Some(end_w) = pts.last().copied()
+                        && let Some(gate_anim) = state
+                            .anims
+                            .iter()
+                            .find(|a| a.id == gid && is_traffic_gate_anim(a))
+                    {
+                        let gcfg = parse_traffic_gate_config(gate_anim);
+                        if let Some(app_start) = gcfg
+                            .approach_lanes
+                            .iter()
+                            .find(|al| al.enabled && al.is_valid())
+                            .and_then(|al| al.geom.first())
+                            .or_else(|| {
+                                gcfg.buffer_lanes
+                                    .iter()
+                                    .find(|bl| bl.enabled && bl.is_valid())
+                                    .and_then(|bl| bl.geom.first())
+                            })
+                        {
+                            let dst = Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(
+                                app_start[0],
+                                app_start[1],
+                                app_start[2].max(0.55),
+                            ));
+                            gizmos.line(
+                                end_w,
+                                dst,
+                                Color::srgba(0.98, 0.62, 0.16, if is_selected { 0.9 } else { 0.45 }),
+                            );
+                        }
+                    }
+                }
+                continue;
+            }
             if is_traffic_link_anim(anim) {
                 let cfg = parse_traffic_link_config(anim);
                 let is_selected =
@@ -1855,6 +1950,7 @@ pub fn draw_lines_and_routes_system(
             | ToolMode::DrawTrafficBoardingLane
             | ToolMode::DrawTrafficLinkLane
             | ToolMode::DrawTrafficPortLane
+            | ToolMode::DrawTrafficCorridorLane
             | ToolMode::DrawWaterPolygon
             | ToolMode::DrawTacticalArrow
             | ToolMode::DrawTornadoPath
@@ -1908,6 +2004,8 @@ pub fn draw_lines_and_routes_system(
                 Some((_, DrawingBoardingKind::Unload)) => Color::srgb(0.68, 0.36, 0.98),
                 _ => Color::srgb(0.24, 0.54, 0.98),
             }
+        } else if state.tool_mode == ToolMode::DrawTrafficCorridorLane {
+            Color::srgb(0.14, 0.86, 0.98)
         } else if state.tool_mode == ToolMode::DrawTrafficLinkLane {
             match state.new_traffic_link_mode {
                 TrafficLinkMode::UnloadMerge => Color::srgb(0.86, 0.32, 0.96),

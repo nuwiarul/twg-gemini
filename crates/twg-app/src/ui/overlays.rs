@@ -558,6 +558,10 @@ pub fn draw_projected_labels(
                 state.new_traffic_link_mode.label(),
                 state.draft_points_lnglat.len()
             ),
+            ToolMode::DrawTrafficCorridorLane => format!(
+                "Gambar Rute Salip & Tahan ({} titik) — Min 2 titik, Enter selesai, Backspace undo, Esc batal",
+                state.draft_points_lnglat.len()
+            ),
             ToolMode::PickRouteMarker
             | ToolMode::PickShootMarker
             | ToolMode::PickPointerMarker

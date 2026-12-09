@@ -34,6 +34,7 @@ use twg_shared::{
         BoardingTargetMode, is_traffic_boarding_anim, parse_traffic_boarding_config,
     },
     traffic_link::{TrafficLinkMode, is_traffic_link_anim, parse_traffic_link_config},
+    traffic_corridor::{is_traffic_corridor_anim, parse_traffic_corridor_config},
     traffic_port::{is_traffic_port_anim, parse_traffic_port_config},
 };
 use uuid::Uuid;
@@ -6029,6 +6030,39 @@ fn draw_route_create_card(ui: &mut egui::Ui, state: &mut AppState, editable: boo
                     }
                 });
                 ui.add_space(4.0);
+                let cor_btn = egui::Button::new(
+                    egui::RichText::new("+ Rute Salip & Tahan (Tahan / Lancar)")
+                        .size(10.5)
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                )
+                .fill(egui::Color32::from_rgb(2, 132, 199))
+                .min_size(egui::vec2(ui.available_width(), 24.0));
+                if ui
+                    .add_enabled(editable, cor_btn)
+                    .on_hover_text(
+                        "Rute dengan kecepatan acak (bisa saling menyalip), tombol live Tahan/Lancar (tahan beberapa detik lalu lepas), bisa disambung dari Penghubung Bongkar Kapal dan ke titik awal Spawn Gate Tiket Pelabuhan",
+                    )
+                    .clicked()
+                {
+                    let c_idx = state
+                        .anims
+                        .iter()
+                        .filter(|a| is_traffic_corridor_anim(a))
+                        .count()
+                        + 1;
+                    state.tool_mode = ToolMode::DrawTrafficCorridorLane;
+                    state.drawing_corridor_target = None;
+                    state.new_traffic_corridor_name = format!("Rute Salip & Tahan {c_idx}");
+                    state.draft_points_lnglat.clear();
+                    state.route_target_marker_id = None;
+                    state.picking_marker_for_anim_id = None;
+                    state.status_banner = Some(
+                        "Rute Salip & Tahan: Gambar garis jalur (min 2 titik), tekan Enter selesai."
+                            .into(),
+                    );
+                }
+                ui.add_space(4.0);
                 let port_btn = egui::Button::new(
                     egui::RichText::new("+ Pelabuhan Terpadu (Gilimanuk)")
                         .size(11.0)
@@ -6241,6 +6275,9 @@ fn draw_ordered_animation_list(
                     }
                     AnimCategory::Route if is_traffic_port_anim(a) => {
                         ("PELABUHAN TERPADU", egui::Color32::from_rgb(15, 118, 110))
+                    }
+                    AnimCategory::Route if is_traffic_corridor_anim(a) => {
+                        ("RUTE SALIP & TAHAN", egui::Color32::from_rgb(2, 132, 199))
                     }
                     AnimCategory::Route if is_multi => {
                         if parse_multi_route_config(a).formation == RouteFormationKind::Patwal {
@@ -6738,6 +6775,22 @@ fn draw_ordered_animation_list(
                                     cfg.corridor_lanes.len()
                                 ),
                             }
+                        } else if is_traffic_corridor_anim(a) {
+                            let cfg = parse_traffic_corridor_config(a);
+                            let dst = if cfg.target_gate_id.is_some() {
+                                " -> Gate Pelabuhan"
+                            } else {
+                                ""
+                            };
+                            format!(
+                                "{} Jalur  •  {:.0}-{:.0} m/s  •  Tahan {:.0}s / Lepas {:.0}s{}",
+                                cfg.lanes.len(),
+                                cfg.min_speed_mps,
+                                cfg.max_speed_mps,
+                                cfg.hold_duration_sec,
+                                cfg.release_duration_sec,
+                                dst
+                            )
                         } else if is_traffic_port_anim(a) {
                             let cfg = parse_traffic_port_config(a);
                             let mb_cnt = cfg

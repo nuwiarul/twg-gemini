@@ -152,6 +152,7 @@ pub fn marker_has_route_anim(marker_id: Uuid, anims: &[Anim]) -> bool {
             && !twg_shared::traffic_boarding::is_traffic_boarding_anim(a)
             && !twg_shared::traffic_link::is_traffic_link_anim(a)
             && !twg_shared::traffic_port::is_traffic_port_anim(a)
+            && !twg_shared::traffic_corridor::is_traffic_corridor_anim(a)
             && a.geom.len() >= 2
             && anim_bound_marker_ids(a).contains(&marker_id)
     })
@@ -177,6 +178,7 @@ fn target_route_state(marker_id: Uuid, anims: &[Anim], playback: &PlaybackState)
             || twg_shared::traffic_boarding::is_traffic_boarding_anim(a)
             || twg_shared::traffic_link::is_traffic_link_anim(a)
             || twg_shared::traffic_port::is_traffic_port_anim(a)
+            || twg_shared::traffic_corridor::is_traffic_corridor_anim(a)
             || a.geom.len() < 2
         {
             continue;

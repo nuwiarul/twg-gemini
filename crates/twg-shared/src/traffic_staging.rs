@@ -491,6 +491,9 @@ pub struct TrafficStagingConfig {
     /// Deterministic PRNG seed so Operator and Layar Besar produce identical trajectories.
     #[serde(default = "default_seed")]
     pub seed: u64,
+    /// Optional downstream `Gate Tiket Pelabuhan` (`traffic_gate`) animation ID to feed at the end of exit lanes.
+    #[serde(default)]
+    pub target_gate_id: Option<Uuid>,
 }
 
 fn default_exit_pause_sec() -> f64 {
@@ -567,6 +570,7 @@ impl Default for TrafficStagingConfig {
             max_vehicles_per_bypass_lane: 0,
             prefill_initial: true,
             seed: default_seed(),
+            target_gate_id: None,
         }
     }
 }
@@ -725,6 +729,7 @@ impl TrafficStagingConfig {
             } else {
                 self.seed
             },
+            target_gate_id: self.target_gate_id.filter(|id| !id.is_nil()),
         }
     }
 
@@ -913,6 +918,7 @@ impl TrafficStagingConfig {
         self.max_vehicles_per_bypass_lane.hash(&mut h);
         self.prefill_initial.hash(&mut h);
         self.seed.hash(&mut h);
+        self.target_gate_id.hash(&mut h);
 
         for list in [
             &self.stage_12_lanes,
@@ -1695,6 +1701,13 @@ struct CompiledMergeBridge {
     bridge_poly: Option<CompiledPoly>,
 }
 
+#[derive(Debug, Clone)]
+pub struct ExternalStagingExitVehicle {
+    pub entry: TrafficVehicleEntry,
+    pub speed: f64,
+    pub overflow_s: f64,
+}
+
 /// Deterministic fixed-timestep (30 Hz) engine for `Antrean Berantai` (`traffic_staging`).
 #[derive(Debug, Clone)]
 pub struct TrafficStagingSimEngine {
@@ -1734,6 +1747,9 @@ pub struct TrafficStagingSimEngine {
     total_exited_pink: u64,
     spawn_blocked_backpressure: bool,
     spawn_paused: bool,
+    external_exit_sink: bool,
+    external_exit_sink_blocked: bool,
+    pending_exit_handoffs: Vec<ExternalStagingExitVehicle>,
     applied_events: Vec<(f64, StagingLiveAction)>,
     next_event_cursor: usize,
 
@@ -1960,6 +1976,9 @@ impl TrafficStagingSimEngine {
             total_exited_pink: 0,
             spawn_blocked_backpressure: false,
             spawn_paused: false,
+            external_exit_sink: false,
+            external_exit_sink_blocked: false,
+            pending_exit_handoffs: Vec::new(),
             applied_events: Vec::new(),
             next_event_cursor: 0,
             next_vehicle_id: 1,
@@ -1970,6 +1989,18 @@ impl TrafficStagingSimEngine {
             engine.seed_prefill();
         }
         engine
+    }
+
+    pub fn set_external_exit_sink(&mut self, enabled: bool, blocked: bool) {
+        self.external_exit_sink = enabled;
+        self.external_exit_sink_blocked = blocked;
+        if !enabled {
+            self.pending_exit_handoffs.clear();
+        }
+    }
+
+    pub fn take_exited_vehicles(&mut self) -> Vec<ExternalStagingExitVehicle> {
+        std::mem::take(&mut self.pending_exit_handoffs)
     }
 
     fn is_ready(&self) -> bool {
@@ -2006,6 +2037,7 @@ impl TrafficStagingSimEngine {
         self.total_exited_pink = 0;
         self.spawn_blocked_backpressure = false;
         self.spawn_paused = false;
+        self.pending_exit_handoffs.clear();
         self.applied_events.clear();
         self.next_event_cursor = 0;
         self.rng = SplitMix64::new(self.cfg.seed);
@@ -4395,12 +4427,15 @@ impl TrafficStagingSimEngine {
                 | VehicleStage::Stage45 { .. }
                 | VehicleStage::Stage56 { .. } => true,
                 VehicleStage::Stage67 { .. } => {
-                    !self.pink_free_flow
-                        && (!gate_is_open || self.cfg.exit_vehicle_dwell_sec > 0.05)
+                    (self.external_exit_sink && self.external_exit_sink_blocked)
+                        || (!self.pink_free_flow
+                            && (!gate_is_open || self.cfg.exit_vehicle_dwell_sec > 0.05))
                 }
                 VehicleStage::Bypass { .. } => {
-                    !self.green_free_flow
-                        && (!green_gate_is_open || self.cfg.green_exit_vehicle_dwell_sec > 0.05)
+                    (self.external_exit_sink && self.external_exit_sink_blocked)
+                        || (!self.green_free_flow
+                            && (!green_gate_is_open
+                                || self.cfg.green_exit_vehicle_dwell_sec > 0.05))
                 }
                 _ => false,
             };
@@ -4587,11 +4622,19 @@ impl TrafficStagingSimEngine {
                 }
                 VehicleStage::Bypass { .. } => {
                     let front_bumper = v.s + 0.5 * v.length_m;
+                    let blocked = self.external_exit_sink && self.external_exit_sink_blocked;
+                    let mut should_exit = false;
+                    let mut exit_overflow = 0.0_f64;
                     if self.green_free_flow {
-                        if front_bumper >= lane_len {
-                            v.is_despawning = true;
-                            v.despawning_progress = 0.0;
-                            exited_green_now += 1;
+                        if !blocked && front_bumper >= lane_len {
+                            should_exit = true;
+                            exit_overflow = (front_bumper - lane_len).max(0.0);
+                        } else if blocked {
+                            let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
+                            if v.s > max_s {
+                                v.s = max_s;
+                                v.speed = 0.0;
+                            }
                         }
                     } else if let ExitGatePhase::Draining {
                         exited_in_batch,
@@ -4604,18 +4647,24 @@ impl TrafficStagingSimEngine {
                                 if v.s >= max_s {
                                     v.s = max_s;
                                     v.speed = 0.0;
-                                    *dwell_timer_sec += dt;
-                                    if *dwell_timer_sec >= self.cfg.green_exit_vehicle_dwell_sec {
-                                        *dwell_timer_sec = 0.0;
-                                        v.is_despawning = true;
-                                        v.despawning_progress = 0.0;
-                                        exited_green_now += 1;
+                                    if !blocked {
+                                        *dwell_timer_sec += dt;
+                                        if *dwell_timer_sec >= self.cfg.green_exit_vehicle_dwell_sec
+                                        {
+                                            *dwell_timer_sec = 0.0;
+                                            should_exit = true;
+                                        }
                                     }
                                 }
-                            } else if front_bumper >= lane_len {
-                                v.is_despawning = true;
-                                v.despawning_progress = 0.0;
-                                exited_green_now += 1;
+                            } else if !blocked && front_bumper >= lane_len {
+                                should_exit = true;
+                                exit_overflow = (front_bumper - lane_len).max(0.0);
+                            } else if blocked {
+                                let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
+                                if v.s > max_s {
+                                    v.s = max_s;
+                                    v.speed = 0.0;
+                                }
                             }
                         } else {
                             let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
@@ -4631,14 +4680,38 @@ impl TrafficStagingSimEngine {
                             v.speed = 0.0;
                         }
                     }
+                    if should_exit {
+                        if self.external_exit_sink {
+                            if let Some(entry) = self.cfg.vehicle_pool.get(v.pool_idx).cloned() {
+                                self.pending_exit_handoffs.push(ExternalStagingExitVehicle {
+                                    entry,
+                                    speed: v.speed.max(self.cfg.cruise_speed_mps * 0.6),
+                                    overflow_s: exit_overflow,
+                                });
+                            }
+                            to_remove.push(i);
+                        } else {
+                            v.is_despawning = true;
+                            v.despawning_progress = 0.0;
+                        }
+                        exited_green_now += 1;
+                    }
                 }
                 VehicleStage::Stage67 { .. } => {
                     let front_bumper = v.s + 0.5 * v.length_m;
+                    let blocked = self.external_exit_sink && self.external_exit_sink_blocked;
+                    let mut should_exit = false;
+                    let mut exit_overflow = 0.0_f64;
                     if self.pink_free_flow {
-                        if front_bumper >= lane_len {
-                            v.is_despawning = true;
-                            v.despawning_progress = 0.0;
-                            exited_pink_now += 1;
+                        if !blocked && front_bumper >= lane_len {
+                            should_exit = true;
+                            exit_overflow = (front_bumper - lane_len).max(0.0);
+                        } else if blocked {
+                            let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
+                            if v.s > max_s {
+                                v.s = max_s;
+                                v.speed = 0.0;
+                            }
                         }
                     } else if let ExitGatePhase::Draining {
                         exited_in_batch,
@@ -4652,19 +4725,24 @@ impl TrafficStagingSimEngine {
                                 if v.s >= max_s {
                                     v.s = max_s;
                                     v.speed = 0.0;
-                                    *dwell_timer_sec += dt;
-                                    if *dwell_timer_sec >= self.cfg.exit_vehicle_dwell_sec {
-                                        *dwell_timer_sec = 0.0;
-                                        v.is_despawning = true;
-                                        v.despawning_progress = 0.0;
-                                        exited_pink_now += 1;
+                                    if !blocked {
+                                        *dwell_timer_sec += dt;
+                                        if *dwell_timer_sec >= self.cfg.exit_vehicle_dwell_sec {
+                                            *dwell_timer_sec = 0.0;
+                                            should_exit = true;
+                                        }
                                     }
                                 }
-                            } else if front_bumper >= lane_len {
+                            } else if !blocked && front_bumper >= lane_len {
                                 // Smooth continuous exit & despawn at Point 7 / Pink end!
-                                v.is_despawning = true;
-                                v.despawning_progress = 0.0;
-                                exited_pink_now += 1;
+                                should_exit = true;
+                                exit_overflow = (front_bumper - lane_len).max(0.0);
+                            } else if blocked {
+                                let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
+                                if v.s > max_s {
+                                    v.s = max_s;
+                                    v.speed = 0.0;
+                                }
                             }
                         } else {
                             // Batch quota already hit this tick -> stop cleanly at Point 7
@@ -4681,6 +4759,22 @@ impl TrafficStagingSimEngine {
                             v.s = max_s;
                             v.speed = 0.0;
                         }
+                    }
+                    if should_exit {
+                        if self.external_exit_sink {
+                            if let Some(entry) = self.cfg.vehicle_pool.get(v.pool_idx).cloned() {
+                                self.pending_exit_handoffs.push(ExternalStagingExitVehicle {
+                                    entry,
+                                    speed: v.speed.max(self.cfg.cruise_speed_mps * 0.6),
+                                    overflow_s: exit_overflow,
+                                });
+                            }
+                            to_remove.push(i);
+                        } else {
+                            v.is_despawning = true;
+                            v.despawning_progress = 0.0;
+                        }
+                        exited_pink_now += 1;
                     }
                 }
                 _ => {

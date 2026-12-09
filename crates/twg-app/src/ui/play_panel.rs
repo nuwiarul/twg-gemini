@@ -37,6 +37,10 @@ use twg_shared::{
     traffic_port::{
         PortAlertStatus, PortLiveAction, is_traffic_port_anim, parse_traffic_port_config,
     },
+    traffic_corridor::{
+        CorridorFlowMode, CorridorLiveAction, is_traffic_corridor_anim,
+        parse_traffic_corridor_config,
+    },
 };
 use uuid::Uuid;
 
@@ -56,7 +60,7 @@ use crate::{
         spinner::{SpinnerConfig, numeric_spinner_f32_w},
         topbar::{
             broadcast_tactical_anim_cmd, broadcast_tactical_boarding_action_cmd,
-            broadcast_tactical_diversion_toggle_cmd, broadcast_tactical_gate_action_cmd,
+            broadcast_tactical_corridor_action_cmd, broadcast_tactical_diversion_toggle_cmd, broadcast_tactical_gate_action_cmd,
             broadcast_tactical_port_action_cmd, broadcast_tactical_queue_clear_cmd,
             broadcast_tactical_queue_manual_cmd,
             broadcast_tactical_staging_action_cmd, broadcast_tactical_water_sink_cmd,
@@ -533,6 +537,7 @@ pub fn draw_play_animation_panel(
             let mut action_queue_clear: Option<Uuid> = None;
             let mut action_queue_manual: Option<(Uuid, QueueManualAction)> = None;
             let mut action_diversion_toggle: Option<(Uuid, bool)> = None;
+            let mut action_corridor_live: Option<(Uuid, CorridorLiveAction)> = None;
             let mut action_staging_live: Option<(Uuid, StagingLiveAction)> = None;
             let mut action_gate_live: Option<(Uuid, GateLiveAction)> = None;
             let mut action_boarding_live: Option<(Uuid, BoardingLiveAction)> = None;
@@ -934,6 +939,7 @@ pub fn draw_play_animation_panel(
                         let is_traffic_boarding = is_traffic_boarding_anim(anim);
                         let is_traffic_link = is_traffic_link_anim(anim);
                         let is_traffic_port = is_traffic_port_anim(anim);
+                        let is_traffic_corridor = is_traffic_corridor_anim(anim);
                         let is_pointer = is_pointer_arrow_anim(anim);
                         let is_spawn_hide = is_spawn_hide_anim(anim);
                         let is_group = is_group_anim(anim);
@@ -970,6 +976,16 @@ pub fn draw_play_animation_panel(
                         };
                         let td_live = if is_traffic_diversion {
                             state.traffic_diversion_live_status.get(&anim.id).cloned()
+                        } else {
+                            None
+                        };
+                        let tc_cfg = if is_traffic_corridor {
+                            Some(parse_traffic_corridor_config(anim))
+                        } else {
+                            None
+                        };
+                        let tc_live = if is_traffic_corridor {
+                            state.traffic_corridor_live_status.get(&anim.id).cloned()
                         } else {
                             None
                         };
@@ -1386,6 +1402,42 @@ pub fn draw_play_animation_panel(
                                             egui::Color32::from_rgb(16, 185, 129),
                                         )
                                     }
+                                } else if is_traffic_corridor {
+                                    let mode = tc_live
+                                        .as_ref()
+                                        .map(|s| s.flow_mode)
+                                        .unwrap_or_else(|| {
+                                            tc_cfg
+                                                .as_ref()
+                                                .map(|c| c.initial_flow_mode)
+                                                .unwrap_or_default()
+                                        });
+                                    let holding_now =
+                                        tc_live.as_ref().is_some_and(|s| s.is_holding_now);
+                                    if mode == CorridorFlowMode::Hold {
+                                        if holding_now {
+                                            (
+                                                "TAHAN (STOP)",
+                                                egui::Color32::from_rgb(127, 29, 29),
+                                                egui::Color32::from_rgb(252, 165, 165),
+                                                egui::Color32::from_rgb(239, 68, 68),
+                                            )
+                                        } else {
+                                            (
+                                                "TAHAN (LEPAS)",
+                                                egui::Color32::from_rgb(120, 53, 15),
+                                                egui::Color32::from_rgb(253, 230, 138),
+                                                egui::Color32::from_rgb(245, 158, 11),
+                                            )
+                                        }
+                                    } else {
+                                        (
+                                            "LANCAR",
+                                            egui::Color32::from_rgb(6, 78, 59),
+                                            egui::Color32::from_rgb(110, 231, 183),
+                                            egui::Color32::from_rgb(16, 185, 129),
+                                        )
+                                    }
                                 } else if is_traffic_boarding {
                                     let is_unloading =
                                         tb_live.as_ref().is_some_and(|s| s.is_unloading);
@@ -1682,6 +1734,8 @@ pub fn draw_play_animation_panel(
                                         }
                                     } else if is_traffic_port {
                                         ("[PELABUHAN TERPADU]", egui::Color32::from_rgb(45, 212, 191))
+                                    } else if is_traffic_corridor {
+                                        ("[RUTE SALIP & TAHAN]", egui::Color32::from_rgb(56, 189, 248))
                                     } else if is_multi {
                                         if parse_multi_route_config(anim).formation
                                             == RouteFormationKind::Patwal
@@ -2560,6 +2614,100 @@ pub fn draw_play_animation_panel(
                                                 }
                                                 ui.add_space(4.0);
                                             }
+                                        } else if is_traffic_corridor {
+                                            let cur_mode = tc_live
+                                                .as_ref()
+                                                .map(|s| s.flow_mode)
+                                                .unwrap_or_else(|| {
+                                                    tc_cfg
+                                                        .as_ref()
+                                                        .map(|c| c.initial_flow_mode)
+                                                        .unwrap_or_default()
+                                                });
+                                            ui.horizontal(|ui| {
+                                                let gap = ui.spacing().item_spacing.x;
+                                                let w = ((ui.available_width() - gap) * 0.5)
+                                                    .floor()
+                                                    .max(60.0);
+                                                let is_hold = cur_mode == CorridorFlowMode::Hold;
+                                                let hold_btn = egui::Button::new(
+                                                    egui::RichText::new("TAHAN")
+                                                        .size(11.5)
+                                                        .strong()
+                                                        .color(egui::Color32::WHITE),
+                                                )
+                                                .fill(if is_hold {
+                                                    egui::Color32::from_rgb(220, 38, 38)
+                                                } else {
+                                                    egui::Color32::from_rgb(51, 65, 85)
+                                                })
+                                                .min_size(egui::vec2(w, 28.0));
+                                                if ui
+                                                    .add(hold_btn)
+                                                    .on_hover_text(
+                                                        "Tahan kendaraan di ujung garis selama durasi Tahan lalu lepas/pindah ke Gate sesuai setting",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action_corridor_live = Some((
+                                                        anim.id,
+                                                        CorridorLiveAction::SetFlowMode {
+                                                            mode: CorridorFlowMode::Hold,
+                                                        },
+                                                    ));
+                                                }
+                                                let smooth_btn = egui::Button::new(
+                                                    egui::RichText::new("LANCAR")
+                                                        .size(11.5)
+                                                        .strong()
+                                                        .color(egui::Color32::WHITE),
+                                                )
+                                                .fill(if !is_hold {
+                                                    egui::Color32::from_rgb(5, 150, 105)
+                                                } else {
+                                                    egui::Color32::from_rgb(51, 65, 85)
+                                                })
+                                                .min_size(egui::vec2(w, 28.0));
+                                                if ui
+                                                    .add(smooth_btn)
+                                                    .on_hover_text(
+                                                        "Lepas terus kendaraan tanpa ditahan (pindah ke Gate Pelabuhan jika tersambung, atau hilang di ujung)",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action_corridor_live = Some((
+                                                        anim.id,
+                                                        CorridorLiveAction::SetFlowMode {
+                                                            mode: CorridorFlowMode::Smooth,
+                                                        },
+                                                    ));
+                                                }
+                                            });
+                                            if let Some(st) = &tc_live {
+                                                let phase_txt = if st.flow_mode == CorridorFlowMode::Hold {
+                                                    if st.is_holding_now {
+                                                        format!("Ditahan ({:.1}s)", st.phase_remaining_sec)
+                                                    } else {
+                                                        format!("Dilepas ({:.1}s)", st.phase_remaining_sec)
+                                                    }
+                                                } else {
+                                                    "Mengalir Lancar".to_string()
+                                                };
+                                                let dst_txt = if st.external_exit_sink {
+                                                    " -> Gate Pelabuhan"
+                                                } else {
+                                                    ""
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "{phase_txt}  •  Aktif: {}  •  Keluar: {}{dst_txt}",
+                                                        st.active_vehicles, st.total_exited
+                                                    ))
+                                                    .size(10.0)
+                                                    .color(egui::Color32::from_rgb(148, 163, 184)),
+                                                );
+                                            }
+                                            ui.add_space(4.0);
                                         } else if is_traffic_diversion {
                                             let is_div = td_live
                                                 .as_ref()
@@ -3875,6 +4023,10 @@ pub fn draw_play_animation_panel(
                 if let Some(trig_sec) = playback.push_diversion_toggle(aid, is_div, None) {
                     broadcast_tactical_diversion_toggle_cmd(state, ws, aid, is_div, trig_sec);
                 }
+            } else if let Some((aid, act)) = action_corridor_live {
+                if let Some(trig_sec) = playback.push_corridor_action(aid, act, None) {
+                    broadcast_tactical_corridor_action_cmd(state, ws, aid, act, trig_sec);
+                }
             } else if let Some((aid, act)) = action_staging_live {
                 if let Some(trig_sec) = playback.push_staging_action(aid, act, None) {
                     broadcast_tactical_staging_action_cmd(state, ws, aid, act, trig_sec);
@@ -4360,6 +4512,15 @@ fn anim_matches_play_search(
             " penghubung hubung bongkar kapal gate tiket boarding keluar pelabuhan link corridor ",
         );
         haystack.push_str(cfg.mode.label());
+    } else if is_traffic_corridor_anim(anim) {
+        let cfg = parse_traffic_corridor_config(anim);
+        haystack.push_str(
+            " rute salip tahan lancar kecepatan acak menyalip gate pelabuhan bongkar corridor ",
+        );
+        for v in &cfg.vehicle_pool {
+            haystack.push(' ');
+            haystack.push_str(&v.name);
+        }
     } else if is_traffic_port_anim(anim) {
         let cfg = parse_traffic_port_config(anim);
         haystack.push_str(

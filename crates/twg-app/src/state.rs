@@ -1206,6 +1206,7 @@ pub enum ToolMode {
     DrawTrafficBoardingLane,
     DrawTrafficLinkLane,
     DrawTrafficPortLane,
+    DrawTrafficCorridorLane,
     PlaceTrafficLight,
     PlaceBillboard,
     DrawWaterPolygon,
@@ -1253,6 +1254,7 @@ impl ToolMode {
             Self::DrawTrafficBoardingLane => "Draw Masuk Kapal / Gedung",
             Self::DrawTrafficLinkLane => "Draw Penghubung Jalur",
             Self::DrawTrafficPortLane => "Draw Pelabuhan Terpadu",
+            Self::DrawTrafficCorridorLane => "Draw Rute Salip & Tahan",
             Self::PlaceTrafficLight => "Pasang Lampu Merah",
             Self::PlaceBillboard => "Pasang Billboard",
             Self::DrawWaterPolygon => "Gambar Area Air",
@@ -1555,6 +1557,8 @@ pub struct AnimRuntimeTrack {
     pub boarding_events: Vec<(f64, twg_shared::traffic_boarding::BoardingLiveAction)>,
     /// Deterministic live actions `(elapsed_sec, PortLiveAction)` for `Pelabuhan Terpadu`.
     pub port_events: Vec<(f64, twg_shared::traffic_port::PortLiveAction)>,
+    /// Deterministic live actions `(elapsed_sec, CorridorLiveAction)` for `Rute Salip & Tahan`.
+    pub corridor_events: Vec<(f64, twg_shared::traffic_corridor::CorridorLiveAction)>,
 }
 
 impl AnimRuntimeTrack {
@@ -1726,6 +1730,7 @@ impl PlaybackState {
         entry.staging_events.clear();
         entry.gate_events.clear();
         entry.boarding_events.clear();
+        entry.corridor_events.clear();
         self.clear_water_sinks_for_anim(anim_id);
         self.active_anim_id = Some(anim_id);
         self.playing = true;
@@ -1790,6 +1795,7 @@ impl PlaybackState {
         entry.staging_events.clear();
         entry.gate_events.clear();
         entry.boarding_events.clear();
+        entry.corridor_events.clear();
         self.clear_water_sinks_for_anim(anim_id);
         self.playing = self
             .tracks
@@ -1930,6 +1936,29 @@ impl PlaybackState {
         Some(trig)
     }
 
+    /// Records a live `Rute Salip & Tahan` action (`Lancar` / `Tahan`).
+    pub fn push_corridor_action(
+        &mut self,
+        anim_id: Uuid,
+        action: twg_shared::traffic_corridor::CorridorLiveAction,
+        explicit_elapsed_sec: Option<f64>,
+    ) -> Option<f64> {
+        let entry = self.tracks.get_mut(&anim_id)?;
+        if !matches!(entry.status, AnimRunStatus::Playing | AnimRunStatus::Paused) {
+            return None;
+        }
+        let trig = explicit_elapsed_sec.unwrap_or(entry.distance_m).max(0.0);
+        entry.corridor_events.push((trig, action));
+        entry.corridor_events.sort_by(|a, b| {
+            a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        if entry.status == AnimRunStatus::Paused {
+            entry.status = AnimRunStatus::Playing;
+            self.playing = true;
+        }
+        Some(trig)
+    }
+
     /// Records a live `Masuk Kapal / Gedung` action (Force Depart Vessel / Release Building Slots).
     pub fn push_boarding_action(
         &mut self,
@@ -2024,6 +2053,8 @@ impl PlaybackState {
                 twg_shared::traffic_link::parse_traffic_link_config(a).has_playable_setup()
             } else if twg_shared::traffic_port::is_traffic_port_anim(a) {
                 twg_shared::traffic_port::parse_traffic_port_config(a).has_playable_setup()
+            } else if twg_shared::traffic_corridor::is_traffic_corridor_anim(a) {
+                twg_shared::traffic_corridor::parse_traffic_corridor_config(a).has_playable_setup()
             } else if twg_shared::shoot_anim::is_shoot_anim(a)
                 || twg_shared::pointer_anim::is_pointer_arrow_anim(a)
             {
@@ -2324,6 +2355,11 @@ pub struct AppState {
     pub drawing_link_target: Option<Uuid>,
     pub new_traffic_link_name: String,
     pub new_traffic_link_mode: twg_shared::traffic_link::TrafficLinkMode,
+    /// Target when `tool_mode == DrawTrafficCorridorLane`:
+    /// - `None`: create a new `traffic_corridor` animation
+    /// - `Some(anim_id)`: append another lane to existing `traffic_corridor` anim
+    pub drawing_corridor_target: Option<Uuid>,
+    pub new_traffic_corridor_name: String,
     /// Idle Plot-Editor vessel calibration preview `(anim_id, vessel_pool_idx)` at the docking berth.
     pub boarding_vessel_preview: Option<(Uuid, usize)>,
     pub boarding_vessel_search: String,
@@ -2356,6 +2392,9 @@ pub struct AppState {
     /// Live runtime status snapshots for active `traffic_port` animations.
     pub traffic_port_live_status:
         HashMap<Uuid, twg_shared::traffic_port::TrafficPortLiveStatus>,
+    /// Live runtime status snapshots for active `traffic_corridor` animations.
+    pub traffic_corridor_live_status:
+        HashMap<Uuid, twg_shared::traffic_corridor::TrafficCorridorLiveStatus>,
     pub traffic_pool_search: String,
     pub traffic_pool_category_filter: Option<String>,
     pub traffic_reverse_offset_m: f64,
@@ -2755,6 +2794,8 @@ impl AppState {
             drawing_link_target: None,
             new_traffic_link_name: "Penghubung Bongkar 1".to_string(),
             new_traffic_link_mode: twg_shared::traffic_link::TrafficLinkMode::UnloadMerge,
+            drawing_corridor_target: None,
+            new_traffic_corridor_name: "Rute Salip & Tahan 1".to_string(),
             boarding_vessel_preview: None,
             boarding_vessel_search: String::new(),
             drawing_port_target: None,
@@ -2769,6 +2810,7 @@ impl AppState {
             traffic_boarding_live_status: HashMap::new(),
             traffic_link_live_status: HashMap::new(),
             traffic_port_live_status: HashMap::new(),
+            traffic_corridor_live_status: HashMap::new(),
             audio_asset_search: String::new(),
             audio_status: HashMap::new(),
             scenario_audio_enabled: crate::settings::load_audio_output(),
@@ -3045,6 +3087,8 @@ impl AppState {
                         "Pengalihan Arus"
                     } else if twg_shared::traffic_staging::is_traffic_staging_anim(a) {
                         "Antrean Berantai"
+                    } else if twg_shared::traffic_corridor::is_traffic_corridor_anim(a) {
+                        "Rute Salip & Tahan"
                     } else if twg_shared::traffic_gate::is_traffic_gate_anim(a) {
                         "Gate Tiket"
                     } else if twg_shared::traffic_boarding::is_traffic_boarding_anim(a) {

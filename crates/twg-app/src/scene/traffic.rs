@@ -25,6 +25,10 @@ use twg_shared::{
         TrafficBoardingSimEngine, is_traffic_boarding_anim, parse_traffic_boarding_config,
         resolve_idle_boarding_vessel_pose,
     },
+    traffic_corridor::{
+        TrafficCorridorLiveStatus, TrafficCorridorSimEngine, is_traffic_corridor_anim,
+        parse_traffic_corridor_config,
+    },
     traffic_link::{
         LinkTargetAvailability, LinkTargetSlot, PriorityLaneSnapshot, TrafficLinkConfig,
         TrafficLinkLiveStatus, TrafficLinkMode, TrafficLinkSimEngine, build_link_topology,
@@ -147,7 +151,8 @@ pub fn resolve_traffic_scale_preview_poses(state: &AppState) -> Vec<TrafficScale
                 || is_traffic_staging_anim(a)
                 || is_traffic_gate_anim(a)
                 || is_traffic_boarding_anim(a)
-                || is_traffic_port_anim(a))
+                || is_traffic_port_anim(a)
+                || is_traffic_corridor_anim(a))
     }) else {
         return Vec::new();
     };
@@ -506,6 +511,11 @@ struct ActiveTrafficPortSim {
     engine: TrafficPortRuntime,
 }
 
+struct ActiveTrafficCorridorSim {
+    config_sig: u64,
+    engine: TrafficCorridorSimEngine,
+}
+
 /// Shared procedural 3D meshes & materials for animated `Gate Tiket` Boom Barriers (*Palang Pintu*).
 struct GateBarrierAssets {
     plinth_mesh: Handle<Mesh>,
@@ -544,6 +554,7 @@ pub struct TrafficVisualPool {
     boarding_sims: HashMap<Uuid, ActiveTrafficBoardingSim>,
     link_sims: HashMap<Uuid, ActiveTrafficLinkSim>,
     port_sims: HashMap<Uuid, ActiveTrafficPortSim>,
+    corridor_sims: HashMap<Uuid, ActiveTrafficCorridorSim>,
     scene_handles: HashMap<String, Handle<WorldAsset>>,
     fallback_body_mesh: Option<Handle<Mesh>>,
     fallback_cabin_mesh: Option<Handle<Mesh>>,
@@ -1108,12 +1119,14 @@ pub fn traffic_visual_system(
         pool.diversion_sims.clear();
         pool.staging_sims.clear();
         pool.gate_sims.clear();
+        pool.corridor_sims.clear();
         pool.clear_all_traffic_lights(&mut commands);
         pool.clear_all_gate_barriers(&mut commands);
         state.traffic_queue_live_status.clear();
         state.traffic_diversion_live_status.clear();
         state.traffic_staging_live_status.clear();
         state.traffic_gate_live_status.clear();
+        state.traffic_corridor_live_status.clear();
         state.traffic_signal_live_status.clear();
         for slot in &mut pool.slots {
             slot.in_use_by = None;
@@ -1182,6 +1195,7 @@ pub fn traffic_visual_system(
         pool.gate_sims.clear();
         pool.boarding_sims.clear();
         pool.link_sims.clear();
+        pool.corridor_sims.clear();
         state.traffic_queue_live_status.clear();
         state.traffic_diversion_live_status.clear();
         state.traffic_staging_live_status.clear();
@@ -1189,6 +1203,7 @@ pub fn traffic_visual_system(
         state.traffic_boarding_live_status.clear();
         state.traffic_link_live_status.clear();
         state.traffic_port_live_status.clear();
+        state.traffic_corridor_live_status.clear();
         state.traffic_signal_live_status.clear();
         for slot in &mut pool.slots {
             slot.in_use_by = None;
@@ -1240,6 +1255,7 @@ pub fn traffic_visual_system(
     let mut active_boarding_anim_ids: HashSet<Uuid> = HashSet::new();
     let mut active_link_anim_ids: HashSet<Uuid> = HashSet::new();
     let mut active_port_anim_ids: HashSet<Uuid> = HashSet::new();
+    let mut active_corridor_anim_ids: HashSet<Uuid> = HashSet::new();
     let mut completed_queue_anim_ids: Vec<Uuid> = Vec::new();
     let mut live_queue_statuses: HashMap<Uuid, twg_shared::traffic_queue::TrafficQueueLiveStatus> =
         HashMap::new();
@@ -1262,6 +1278,7 @@ pub fn traffic_visual_system(
         Uuid,
         twg_shared::traffic_port::TrafficPortLiveStatus,
     > = HashMap::new();
+    let mut live_corridor_statuses: HashMap<Uuid, TrafficCorridorLiveStatus> = HashMap::new();
     let mut active_poses: Vec<(Uuid, TrafficVehiclePose)> = Vec::new();
 
     if let Some((aid, pose)) = idle_vessel_preview {
@@ -1293,6 +1310,8 @@ pub fn traffic_visual_system(
     let mut boarding_fed_by_gate: HashSet<Uuid> = HashSet::new();
     let mut boarding_unload_link: HashMap<Uuid, Uuid> = HashMap::new();
     let mut gate_exit_link: HashMap<Uuid, Uuid> = HashMap::new();
+    let mut corridor_fed_by_unload: HashMap<Uuid, f64> = HashMap::new();
+    let mut gate_fed_by_upstream: HashMap<Uuid, f64> = HashMap::new();
 
     for anim in &state.anims {
         if !is_traffic_link_anim(anim) || state.hidden_entity_ids.contains(&anim.id) {
@@ -1341,6 +1360,18 @@ pub fn traffic_visual_system(
                 for &sid in &cfg.source_anim_ids {
                     boarding_unload_link.insert(sid, anim.id);
                 }
+                for &tid in &cfg.target_anim_ids {
+                    if state
+                        .anims
+                        .iter()
+                        .any(|a| a.id == tid && is_traffic_corridor_anim(a))
+                    {
+                        corridor_fed_by_unload
+                            .entry(tid)
+                            .and_modify(|cur| *cur = cur.max(sim_t))
+                            .or_insert(sim_t);
+                    }
+                }
             }
             TrafficLinkMode::GateToBoarding => {
                 for &sid in &cfg.source_anim_ids {
@@ -1353,6 +1384,61 @@ pub fn traffic_visual_system(
         }
         active_links.push((anim.id, cfg, sim_t));
     }
+
+    // Discover active upstream animations (`traffic_staging` and `traffic_corridor`) that feed a
+    // `traffic_gate` animation's approach/spawn lanes!
+    for anim in &state.anims {
+        if state.hidden_entity_ids.contains(&anim.id) {
+            continue;
+        }
+        if let Some(ref scope) = preview_scope
+            && !scope.contains(&anim.id)
+        {
+            continue;
+        }
+        let active_t: Option<f64> = playback
+            .tracks
+            .get(&anim.id)
+            .filter(|tr| matches!(tr.status, AnimRunStatus::Playing | AnimRunStatus::Paused))
+            .map(|tr| tr.distance_m)
+            .or_else(|| {
+                if is_traffic_corridor_anim(anim) {
+                    corridor_fed_by_unload.get(&anim.id).copied()
+                } else {
+                    None
+                }
+            });
+        let Some(up_t) = active_t else {
+            continue;
+        };
+        let target_gid = if is_traffic_staging_anim(anim) {
+            parse_traffic_staging_config(anim).target_gate_id
+        } else if is_traffic_corridor_anim(anim) {
+            parse_traffic_corridor_config(anim).target_gate_id
+        } else {
+            None
+        };
+        if let Some(gid) = target_gid
+            && state
+                .anims
+                .iter()
+                .any(|a| a.id == gid && is_traffic_gate_anim(a) && !state.hidden_entity_ids.contains(&a.id))
+        {
+            gate_fed_by_upstream
+                .entry(gid)
+                .and_modify(|cur| *cur = cur.max(up_t))
+                .or_insert(up_t);
+        }
+    }
+
+    let mut upstream_to_gate_transfers: Vec<(
+        Uuid,
+        twg_shared::traffic_anim::TrafficVehicleEntry,
+        f64,
+        f64,
+    )> = Vec::new();
+    let mut active_gate_ids_in_frame: Vec<Uuid> = Vec::new();
+    let mut active_corridor_ids_in_frame: Vec<Uuid> = Vec::new();
 
     let mut gate_exits_to_transfer: Vec<(Uuid, Uuid, twg_shared::traffic_gate::ExternalGateExitVehicle)> =
         Vec::new();
@@ -1372,13 +1458,15 @@ pub fn traffic_visual_system(
         let is_gate = is_traffic_gate_anim(anim);
         let is_boarding = is_traffic_boarding_anim(anim);
         let is_port = is_traffic_port_anim(anim);
+        let is_corridor = is_traffic_corridor_anim(anim);
         if (!is_flow
             && !is_queue
             && !is_diversion
             && !is_staging
             && !is_gate
             && !is_boarding
-            && !is_port)
+            && !is_port
+            && !is_corridor)
             || state.hidden_entity_ids.contains(&anim.id)
         {
             continue;
@@ -1389,15 +1477,27 @@ pub fn traffic_visual_system(
             continue;
         }
 
-        let Some(track) = playback.tracks.get(&anim.id) else {
-            continue;
+        let track_opt = playback.tracks.get(&anim.id).filter(|tr| {
+            matches!(
+                tr.status,
+                AnimRunStatus::Playing | AnimRunStatus::Paused | AnimRunStatus::Finished
+            )
+        });
+        let auto_t = if track_opt.is_none() {
+            if is_gate {
+                gate_fed_by_upstream.get(&anim.id).copied()
+            } else if is_corridor {
+                corridor_fed_by_unload.get(&anim.id).copied()
+            } else {
+                None
+            }
+        } else {
+            None
         };
-        if !matches!(
-            track.status,
-            AnimRunStatus::Playing | AnimRunStatus::Paused | AnimRunStatus::Finished
-        ) {
+        if track_opt.is_none() && auto_t.is_none() {
             continue;
         }
+        let track_distance_m = track_opt.map(|tr| tr.distance_m).or(auto_t).unwrap_or(0.0);
 
         if is_flow {
             let cfg = parse_traffic_anim_config(anim);
@@ -1419,7 +1519,7 @@ pub fn traffic_visual_system(
                 sim.engine = TrafficSimEngine::new(&cfg, state.geo_anchor);
             }
 
-            sim.engine.advance_to(track.distance_m);
+            sim.engine.advance_to(track_distance_m);
             if is_signal {
                 live_signal_statuses.insert(anim.id, sim.engine.live_signal_status());
             }
@@ -1446,6 +1546,9 @@ pub fn traffic_visual_system(
                 sim.engine = TrafficQueueSimEngine::new(&cfg, state.geo_anchor);
             }
 
+            let Some(track) = track_opt else {
+                continue;
+            };
             sim.engine.advance_to_with_manual(
                 track.distance_m,
                 track.queue_clearance_at_sec,
@@ -1479,6 +1582,9 @@ pub fn traffic_visual_system(
                 sim.engine = TrafficDiversionSimEngine::new(&cfg, state.geo_anchor);
             }
 
+            let Some(track) = track_opt else {
+                continue;
+            };
             sim.engine
                 .advance_to(track.distance_m, &track.diversion_events);
             live_diversion_statuses.insert(anim.id, sim.engine.live_status());
@@ -1490,6 +1596,21 @@ pub fn traffic_visual_system(
             if !cfg.has_playable_setup() {
                 continue;
             }
+
+            let Some(track) = track_opt else {
+                continue;
+            };
+            let target_gate = cfg.target_gate_id.filter(|gid| {
+                state
+                    .anims
+                    .iter()
+                    .any(|a| a.id == *gid && is_traffic_gate_anim(a) && !state.hidden_entity_ids.contains(&a.id))
+            });
+            let gate_blocked = target_gate.is_some_and(|gid| {
+                pool.gate_sims
+                    .get(&gid)
+                    .is_some_and(|gs| !gs.engine.has_external_approach_space(5.0))
+            });
 
             active_staging_anim_ids.insert(anim.id);
             let sig = cfg.config_signature(state.geo_anchor);
@@ -1505,8 +1626,18 @@ pub fn traffic_visual_system(
                 sim.engine = TrafficStagingSimEngine::new(&cfg, state.geo_anchor);
             }
 
+            if target_gate.is_some() {
+                sim.engine.set_external_exit_sink(true, gate_blocked);
+            } else {
+                sim.engine.set_external_exit_sink(false, false);
+            }
             sim.engine
                 .advance_to_with_events(track.distance_m, &track.staging_events);
+            if let Some(gid) = target_gate {
+                for ex in sim.engine.take_exited_vehicles() {
+                    upstream_to_gate_transfers.push((gid, ex.entry, ex.speed, ex.overflow_s));
+                }
+            }
             live_staging_statuses.insert(anim.id, sim.engine.live_status());
             for pose in sim.engine.active_poses() {
                 active_poses.push((anim.id, pose));
@@ -1560,18 +1691,70 @@ pub fn traffic_visual_system(
             } else {
                 sim.engine.set_external_exit_sink(false, Vec::new(), false);
             }
+            sim.engine
+                .set_external_spawn_feed(gate_fed_by_upstream.contains_key(&anim.id));
 
-            sim.engine.advance_to(track.distance_m, &track.gate_events);
+            let gate_events: &[(f64, twg_shared::traffic_gate::GateLiveAction)] =
+                track_opt.map(|tr| tr.gate_events.as_slice()).unwrap_or(&[]);
+            sim.engine.advance_to(track_distance_m, gate_events);
             if let Some((link_id, _, _)) = gate_exit_sink_state {
                 for ex in sim.engine.take_exited_vehicles() {
                     gate_exits_to_transfer.push((link_id, anim.id, ex));
                 }
             }
-            live_gate_statuses.insert(anim.id, sim.engine.live_status());
-            live_gate_barriers.insert(anim.id, sim.engine.barrier_poses());
-            for pose in sim.engine.active_poses() {
-                active_poses.push((anim.id, pose));
+            active_gate_ids_in_frame.push(anim.id);
+        } else if is_corridor {
+            let cfg = parse_traffic_corridor_config(anim);
+            if !cfg.has_playable_setup() && !corridor_fed_by_unload.contains_key(&anim.id) {
+                continue;
             }
+            if !cfg.lanes.iter().any(|l| l.enabled && l.geom.len() >= 2) {
+                continue;
+            }
+
+            let target_gate = cfg.target_gate_id.filter(|gid| {
+                state
+                    .anims
+                    .iter()
+                    .any(|a| a.id == *gid && is_traffic_gate_anim(a) && !state.hidden_entity_ids.contains(&a.id))
+            });
+            let gate_blocked = target_gate.is_some_and(|gid| {
+                pool.gate_sims
+                    .get(&gid)
+                    .is_some_and(|gs| !gs.engine.has_external_approach_space(5.0))
+            });
+
+            active_corridor_anim_ids.insert(anim.id);
+            let sig = cfg.config_signature(state.geo_anchor);
+            let sim = pool
+                .corridor_sims
+                .entry(anim.id)
+                .or_insert_with(|| ActiveTrafficCorridorSim {
+                    config_sig: sig,
+                    engine: TrafficCorridorSimEngine::new(&cfg, state.geo_anchor),
+                });
+            if sim.config_sig != sig {
+                sim.config_sig = sig;
+                sim.engine = TrafficCorridorSimEngine::new(&cfg, state.geo_anchor);
+            }
+
+            sim.engine
+                .set_external_spawn_feed(corridor_fed_by_unload.contains_key(&anim.id));
+            if target_gate.is_some() {
+                sim.engine.set_external_exit_sink(true, gate_blocked);
+            } else {
+                sim.engine.set_external_exit_sink(false, false);
+            }
+
+            let cor_events: &[(f64, twg_shared::traffic_corridor::CorridorLiveAction)] =
+                track_opt.map(|tr| tr.corridor_events.as_slice()).unwrap_or(&[]);
+            sim.engine.advance_to(track_distance_m, cor_events);
+            if let Some(gid) = target_gate {
+                for ex in sim.engine.take_exited_vehicles() {
+                    upstream_to_gate_transfers.push((gid, ex.entry, ex.speed, ex.overflow_s));
+                }
+            }
+            active_corridor_ids_in_frame.push(anim.id);
         } else if is_boarding {
             let cfg = parse_traffic_boarding_config(anim);
             if !cfg.has_playable_setup() {
@@ -1612,6 +1795,9 @@ pub fn traffic_visual_system(
                 sim.engine.set_external_unload_sink(false, false);
             }
 
+            let Some(track) = track_opt else {
+                continue;
+            };
             sim.engine
                 .advance_to(track.distance_m, &track.boarding_events);
             if let Some((link_id, _)) = boarding_unload_sink_state {
@@ -1636,6 +1822,9 @@ pub fn traffic_visual_system(
                     applied_events: 0,
                     engine: TrafficPortRuntime::new(&cfg, state.geo_anchor),
                 });
+            let Some(track) = track_opt else {
+                continue;
+            };
             let needs_reset = sim.config_sig != sig
                 || track.distance_m + 0.05 < sim.engine.sim_time()
                 || track.port_events.len() < sim.applied_events;
@@ -1657,7 +1846,7 @@ pub fn traffic_visual_system(
                     break;
                 }
             }
-            sim.engine.advance_to(track.distance_m);
+            sim.engine.advance_to(track_distance_m);
             live_port_statuses.insert(anim.id, sim.engine.live_status());
             live_gate_barriers.insert(anim.id, sim.engine.sample_barrier_poses());
             for pose in sim.engine.sample_poses() {
@@ -1682,11 +1871,69 @@ pub fn traffic_visual_system(
         if cfg.mode != TrafficLinkMode::UnloadMerge {
             continue;
         }
-        if let Some(ls) = pool.link_sims.get_mut(link_id) {
+        let target_corridors: Vec<Uuid> = cfg
+            .target_anim_ids
+            .iter()
+            .copied()
+            .filter(|tid| pool.corridor_sims.contains_key(tid))
+            .collect();
+        let unload_blocked = if target_corridors.is_empty() {
+            false
+        } else {
+            !target_corridors.iter().any(|tid| {
+                pool.corridor_sims
+                    .get(tid)
+                    .is_some_and(|cs| cs.engine.has_external_spawn_space(5.0))
+            })
+        };
+        let handoffs = if let Some(ls) = pool.link_sims.get_mut(link_id) {
+            ls.engine
+                .set_external_unload_sink(!target_corridors.is_empty(), unload_blocked);
             ls.engine.advance_to(*sim_t, None, &[]);
             live_link_statuses.insert(*link_id, ls.engine.live_status());
             for pose in ls.engine.active_poses() {
                 active_poses.push((*link_id, pose));
+            }
+            ls.engine.take_unload_handoff_vehicles()
+        } else {
+            Vec::new()
+        };
+        for uh in handoffs {
+            for &tid in &target_corridors {
+                if let Some(cs) = pool.corridor_sims.get_mut(&tid)
+                    && cs
+                        .engine
+                        .accept_external_vehicle(&uh.entry, uh.speed, uh.overflow_s)
+                {
+                    break;
+                }
+            }
+        }
+    }
+
+    // Post-pass A2: Inject vehicles transferred from `traffic_staging` and `traffic_corridor`
+    // into connected `Gate Tiket Pelabuhan` (`traffic_gate`) approach/spawn lanes, then emit
+    // corridor & gate poses with zero 1-frame flicker!
+    for (gid, entry, speed, overflow_s) in upstream_to_gate_transfers {
+        if let Some(gs) = pool.gate_sims.get_mut(&gid) {
+            gs.engine
+                .accept_external_approach_vehicle(&entry, speed, overflow_s);
+        }
+    }
+    for cid in active_corridor_ids_in_frame {
+        if let Some(cs) = pool.corridor_sims.get(&cid) {
+            live_corridor_statuses.insert(cid, cs.engine.live_status());
+            for pose in cs.engine.active_poses() {
+                active_poses.push((cid, pose));
+            }
+        }
+    }
+    for gid in active_gate_ids_in_frame {
+        if let Some(gs) = pool.gate_sims.get(&gid) {
+            live_gate_statuses.insert(gid, gs.engine.live_status());
+            live_gate_barriers.insert(gid, gs.engine.barrier_poses());
+            for pose in gs.engine.active_poses() {
+                active_poses.push((gid, pose));
             }
         }
     }
@@ -1794,6 +2041,7 @@ pub fn traffic_visual_system(
     state.traffic_boarding_live_status = live_boarding_statuses;
     state.traffic_link_live_status = live_link_statuses;
     state.traffic_port_live_status = live_port_statuses;
+    state.traffic_corridor_live_status = live_corridor_statuses;
     state.traffic_signal_live_status = live_signal_statuses.clone();
 
     sync_procedural_traffic_lights(
@@ -1833,6 +2081,8 @@ pub fn traffic_visual_system(
         .retain(|id, _| active_link_anim_ids.contains(id));
     pool.port_sims
         .retain(|id, _| active_port_anim_ids.contains(id));
+    pool.corridor_sims
+        .retain(|id, _| active_corridor_anim_ids.contains(id));
 
     let wanted_keys: HashMap<(Uuid, u64), &str> = active_poses
         .iter()

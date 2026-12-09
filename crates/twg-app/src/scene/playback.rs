@@ -25,6 +25,7 @@ use twg_shared::{
     traffic_boarding::{is_traffic_boarding_anim, parse_traffic_boarding_config},
     traffic_link::{is_traffic_link_anim, parse_traffic_link_config},
     traffic_port::{is_traffic_port_anim, parse_traffic_port_config},
+    traffic_corridor::{is_traffic_corridor_anim, parse_traffic_corridor_config},
 };
 use uuid::Uuid;
 
@@ -607,6 +608,26 @@ pub fn playback_system(
 
             if track.status == AnimRunStatus::Playing {
                 if !cfg.has_playable_setup() {
+                    track.status = AnimRunStatus::Stopped;
+                } else {
+                    track.distance_m += step_dt;
+                }
+            }
+            continue;
+        }
+
+        // Rute Salip & Tahan (`traffic_corridor`) tracks elapsed seconds continuously
+        if is_traffic_corridor_anim(anim) {
+            let cfg = parse_traffic_corridor_config(anim);
+            let track = playback.tracks.entry(anim.id).or_default();
+            track.total_length_m = 0.0;
+
+            if track.status == AnimRunStatus::Playing {
+                let has_lane = cfg
+                    .lanes
+                    .iter()
+                    .any(|l| l.enabled && l.geom.len() >= 2 && l.total_length_m() >= 1.5);
+                if !has_lane {
                     track.status = AnimRunStatus::Stopped;
                 } else {
                     track.distance_m += step_dt;

@@ -285,6 +285,12 @@ pub fn anim_primary_focus_lnglat(
             return Some((p[0], p[1]));
         }
     }
+    if twg_shared::traffic_corridor::is_traffic_corridor_anim(anim) {
+        let cfg = twg_shared::traffic_corridor::parse_traffic_corridor_config(anim);
+        if let Some(p) = cfg.primary_anchor_lnglat() {
+            return Some((p[0], p[1]));
+        }
+    }
     if twg_shared::traffic_port::is_traffic_port_anim(anim) {
         let cfg = twg_shared::traffic_port::parse_traffic_port_config(anim);
         if let Some(geom) = cfg.all_geoms().first()

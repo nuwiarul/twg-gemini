@@ -1415,6 +1415,7 @@ pub struct TrafficGateSimEngine {
     external_exit_blocked_ports: Vec<bool>,
     external_gate_hold: bool,
     pending_exit_handoffs: Vec<ExternalGateExitVehicle>,
+    external_spawn_feed: bool,
 
     rng: SplitMix64,
     next_vehicle_id: u64,
@@ -1588,6 +1589,7 @@ impl TrafficGateSimEngine {
             external_exit_blocked_ports: Vec::new(),
             external_gate_hold: false,
             pending_exit_handoffs: Vec::new(),
+            external_spawn_feed: false,
             next_vehicle_id: 1,
             sim_time: 0.0,
             render_alpha_sec: 0.0,
@@ -1621,6 +1623,148 @@ impl TrafficGateSimEngine {
 
     pub fn take_exited_vehicles(&mut self) -> Vec<ExternalGateExitVehicle> {
         std::mem::take(&mut self.pending_exit_handoffs)
+    }
+
+    pub fn set_external_spawn_feed(&mut self, enabled: bool) {
+        if enabled && !self.external_spawn_feed && self.sim_time == 0.0 {
+            self.vehicles.retain(|v| {
+                !matches!(
+                    v.stage,
+                    GateVehicleStage::Approach { .. }
+                        | GateVehicleStage::BridgeApproachToBuffer { .. }
+                        | GateVehicleStage::BridgeApproachToConnector { .. }
+                        | GateVehicleStage::BridgeApproachToBooth { .. }
+                )
+            });
+        }
+        self.external_spawn_feed = enabled;
+    }
+
+    pub fn is_external_spawn_feed(&self) -> bool {
+        self.external_spawn_feed
+    }
+
+    /// Returns `true` if at least one `approach_lane` (or fallback buffer/booth if no approach
+    /// lanes exist) has enough physical space at its start to accept a vehicle of `length_m`.
+    pub fn has_external_approach_space(&self, length_m: f64) -> bool {
+        let len = length_m.clamp(1.2, 24.0);
+        if !self.approach_lanes.is_empty() {
+            return (0..self.approach_lanes.len())
+                .any(|ai| self.approach_has_spawn_space(ai, len));
+        }
+        if !self.buffer_lanes.is_empty() {
+            let gap = self.cfg.min_safe_gap_m;
+            return (0..self.buffer_lanes.len()).any(|bi| {
+                let mut min_rear = self.buffer_lanes[bi].poly.total_len;
+                for v in &self.vehicles {
+                    if v.stage == (GateVehicleStage::Buffer { buf_idx: bi }) {
+                        let r = v.s - 0.5 * v.length_m;
+                        if r < min_rear {
+                            min_rear = r;
+                        }
+                    }
+                }
+                min_rear >= len + gap
+            });
+        }
+        false
+    }
+
+    /// Injects an externally arriving vehicle into the start of the best available `approach_lane`
+    /// (Garis Oranye / Jalur Spawn), or falls back to `buffer_lanes` if no approach lanes exist.
+    pub fn accept_external_approach_vehicle(
+        &mut self,
+        entry: &TrafficVehicleEntry,
+        speed: f64,
+        overflow_s: f64,
+    ) -> bool {
+        let len = entry.length_m.clamp(1.2, 24.0);
+        let gap = self.cfg.min_safe_gap_m;
+        let pool_idx = if let Some(idx) = self
+            .cfg
+            .vehicle_pool
+            .iter()
+            .position(|e| e.model_path == entry.model_path)
+        {
+            idx
+        } else {
+            self.cfg.vehicle_pool.push(entry.sanitized());
+            self.cfg.vehicle_pool.len() - 1
+        };
+
+        if !self.approach_lanes.is_empty() {
+            // Pick the approach lane with the largest clear rear distance at its start.
+            let mut best: Option<(usize, f64)> = None;
+            for ai in 0..self.approach_lanes.len() {
+                if !self.approach_has_spawn_space(ai, len) {
+                    continue;
+                }
+                let lane_len = self.approach_lanes[ai].poly.total_len;
+                let mut min_rear = lane_len;
+                for v in &self.vehicles {
+                    if v.stage == (GateVehicleStage::Approach { lane_idx: ai }) {
+                        min_rear = min_rear.min(v.s - 0.5 * v.length_m);
+                    }
+                }
+                if best.is_none_or(|(_, b_rear)| min_rear > b_rear) {
+                    best = Some((ai, min_rear));
+                }
+            }
+            if let Some((ai, min_rear)) = best {
+                let lane_len = self.approach_lanes[ai].poly.total_len;
+                let init_s = (0.5 * len + overflow_s.max(0.0))
+                    .min((min_rear - gap - 0.5 * len).max(0.5 * len))
+                    .min(lane_len * 0.5);
+                let id = self.next_vehicle_id;
+                self.next_vehicle_id += 1;
+                self.vehicles.push(GateVehicle {
+                    id,
+                    pool_idx,
+                    stage: GateVehicleStage::Approach { lane_idx: ai },
+                    s: init_s,
+                    speed: speed.clamp(1.0, self.cfg.approach_speed_mps.max(1.0)),
+                    length_m: len,
+                    cleared_gate: false,
+                });
+                return true;
+            }
+            return false;
+        }
+
+        if !self.buffer_lanes.is_empty() {
+            let mut best: Option<(usize, f64)> = None;
+            for bi in 0..self.buffer_lanes.len() {
+                let lane_len = self.buffer_lanes[bi].poly.total_len;
+                let mut min_rear = lane_len;
+                for v in &self.vehicles {
+                    if v.stage == (GateVehicleStage::Buffer { buf_idx: bi }) {
+                        min_rear = min_rear.min(v.s - 0.5 * v.length_m);
+                    }
+                }
+                if min_rear >= len + gap && best.is_none_or(|(_, b_rear)| min_rear > b_rear) {
+                    best = Some((bi, min_rear));
+                }
+            }
+            if let Some((bi, min_rear)) = best {
+                let lane_len = self.buffer_lanes[bi].poly.total_len;
+                let init_s = (0.5 * len + overflow_s.max(0.0))
+                    .min((min_rear - gap - 0.5 * len).max(0.5 * len))
+                    .min(lane_len * 0.5);
+                let id = self.next_vehicle_id;
+                self.next_vehicle_id += 1;
+                self.vehicles.push(GateVehicle {
+                    id,
+                    pool_idx,
+                    stage: GateVehicleStage::Buffer { buf_idx: bi },
+                    s: init_s,
+                    speed: speed.clamp(1.0, self.cfg.approach_speed_mps.max(1.0)),
+                    length_m: len,
+                    cleared_gate: false,
+                });
+                return true;
+            }
+        }
+        false
     }
 
     fn is_ready(&self) -> bool {
@@ -3896,7 +4040,7 @@ impl TrafficGateSimEngine {
     }
 
     fn try_spawn_vehicles(&mut self, dt: f64) {
-        if self.spawn_paused {
+        if self.external_spawn_feed || self.spawn_paused {
             self.spawn_blocked_backpressure = false;
             return;
         }
