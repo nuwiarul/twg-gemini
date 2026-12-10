@@ -55,10 +55,29 @@ impl CorridorFlowMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum CorridorLiveAction {
-    SetFlowMode { mode: CorridorFlowMode },
+    SetFlowMode {
+        mode: CorridorFlowMode,
+    },
+    SetSpawnPaused {
+        paused: bool,
+    },
+    SetSpawnInterval {
+        interval_sec: f64,
+    },
+    SetSpeedRange {
+        min_speed_mps: f64,
+        max_speed_mps: f64,
+    },
+    SetAllowOvertaking {
+        allow: bool,
+    },
+}
+
+fn default_junction_batch_size() -> u32 {
+    3
 }
 
 fn default_min_speed_mps() -> f64 {
@@ -128,6 +147,13 @@ pub struct TrafficCorridorConfig {
     /// Optional downstream `Gate Tiket Pelabuhan` (`traffic_gate`) animation IDs.
     #[serde(default)]
     pub target_gate_ids: Vec<Uuid>,
+    /// Optional downstream `Rute Salip & Tahan` (`traffic_corridor`) animation IDs to merge into
+    /// at the nearest point along the target corridor (start, mid-corridor T-junction, or end).
+    #[serde(default)]
+    pub target_corridor_ids: Vec<Uuid>,
+    /// Alternating turn batch size at a corridor-to-corridor T-junction (default 3 vehicles per arm).
+    #[serde(default = "default_junction_batch_size")]
+    pub junction_batch_size: u32,
     #[serde(default = "default_seed")]
     pub seed: u64,
 }
@@ -150,6 +176,8 @@ impl Default for TrafficCorridorConfig {
             release_duration_sec: default_release_duration_sec(),
             target_gate_id: None,
             target_gate_ids: Vec::new(),
+            target_corridor_ids: Vec::new(),
+            junction_batch_size: default_junction_batch_size(),
             seed: default_seed(),
         }
     }
@@ -178,6 +206,12 @@ impl TrafficCorridorConfig {
             && !gate_ids.contains(&gid)
         {
             gate_ids.push(gid);
+        }
+        let mut corridor_ids = Vec::new();
+        for &id in &self.target_corridor_ids {
+            if !id.is_nil() && !corridor_ids.contains(&id) {
+                corridor_ids.push(id);
+            }
         }
         Self {
             lanes: self
@@ -220,6 +254,8 @@ impl TrafficCorridorConfig {
             },
             target_gate_id: None,
             target_gate_ids: gate_ids,
+            target_corridor_ids: corridor_ids,
+            junction_batch_size: self.junction_batch_size.clamp(1, 20),
             seed: if self.seed == 0 {
                 default_seed()
             } else {
@@ -257,6 +293,8 @@ impl TrafficCorridorConfig {
         self.release_duration_sec.to_bits().hash(&mut h);
         self.target_gate_id.hash(&mut h);
         self.target_gate_ids.hash(&mut h);
+        self.target_corridor_ids.hash(&mut h);
+        self.junction_batch_size.hash(&mut h);
         self.seed.hash(&mut h);
         self.lanes.len().hash(&mut h);
         for l in &self.lanes {
@@ -319,10 +357,16 @@ pub struct TrafficCorridorLiveStatus {
     pub flow_mode: CorridorFlowMode,
     pub is_holding_now: bool,
     pub phase_remaining_sec: f64,
+    pub spawn_paused: bool,
+    pub allow_overtaking: bool,
+    pub spawn_interval_sec: f64,
+    pub min_speed_mps: f64,
+    pub max_speed_mps: f64,
     pub active_vehicles: usize,
     pub total_exited: u64,
     pub external_spawn_feed: bool,
     pub external_exit_sink: bool,
+    pub has_corridor_targets: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -331,6 +375,41 @@ pub struct ExternalCorridorExitVehicle {
     pub entry: TrafficVehicleEntry,
     pub speed: f64,
     pub overflow_s: f64,
+}
+
+/// Vehicle exiting the end of a feeder `traffic_corridor` to merge into another `traffic_corridor`
+/// at its nearest point `(target_lane_idx, join_s)`.
+#[derive(Debug, Clone)]
+pub struct CorridorToCorridorHandoff {
+    pub target_corridor_id: Uuid,
+    pub target_lane_idx: usize,
+    pub join_s: f64,
+    pub entry: TrafficVehicleEntry,
+    pub speed: f64,
+    pub overflow_s: f64,
+    pub from_end_local: [f64; 3],
+}
+
+/// Per-frame snapshot of a downstream `traffic_corridor` target as seen by a feeder corridor.
+#[derive(Debug, Clone)]
+pub struct CorridorExternalTargetState {
+    pub target_corridor_id: Uuid,
+    pub target_lane_idx: usize,
+    pub join_s: f64,
+    pub can_enter_now: bool,
+    pub max_accept_len_m: f64,
+    pub from_end_local: [f64; 3],
+}
+
+/// Incoming feeder attachment point registered on a target `traffic_corridor` for T-junction
+/// alternating turn arbitration.
+#[derive(Debug, Clone)]
+pub struct CorridorIncomingFeederSpec {
+    pub feeder_anim_id: Uuid,
+    pub target_lane_idx: usize,
+    pub join_s: f64,
+    pub batch_size: u32,
+    pub feeder_waiting: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -442,14 +521,97 @@ impl CompiledPoly {
             fz: dz / horiz,
         }
     }
+
+    fn end_pt(&self) -> [f64; 3] {
+        *self.pts.last().unwrap()
+    }
+
+    fn closest_point_xz(&self, pt: [f64; 3]) -> (f64, f64) {
+        let mut best_s = 0.0_f64;
+        let mut best_d2 = f64::INFINITY;
+        for i in 0..self.pts.len().saturating_sub(1) {
+            let a = self.pts[i];
+            let b = self.pts[i + 1];
+            let abx = b[0] - a[0];
+            let abz = b[2] - a[2];
+            let seg_sq = abx * abx + abz * abz;
+            let t = if seg_sq > 1e-8 {
+                (((pt[0] - a[0]) * abx + (pt[2] - a[2]) * abz) / seg_sq).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let px = a[0] + abx * t;
+            let pz = a[2] + abz * t;
+            let d2 = (pt[0] - px).powi(2) + (pt[2] - pz).powi(2);
+            if d2 < best_d2 {
+                best_d2 = d2;
+                let seg_len = self.cum_s[i + 1] - self.cum_s[i];
+                best_s = self.cum_s[i] + t * seg_len;
+            }
+        }
+        (best_s, best_d2.sqrt())
+    }
+}
+
+/// Computes visual connector pairs `(feeder_end_local, nearest_point_on_target_local)`
+/// for rendering corridor-to-corridor T-junction links in the 3D editor & Play map.
+pub fn preview_corridor_to_corridor_connections(
+    from_cfg: &TrafficCorridorConfig,
+    to_cfg: &TrafficCorridorConfig,
+    anchor: GeoAnchor,
+) -> Vec<([f64; 3], [f64; 3])> {
+    let to_polys: Vec<CompiledPoly> = to_cfg
+        .lanes
+        .iter()
+        .filter(|l| l.enabled)
+        .filter_map(|l| CompiledPoly::from_geo(&l.geom, anchor))
+        .collect();
+    if to_polys.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for l in from_cfg.lanes.iter().filter(|l| l.enabled) {
+        let Some(from_poly) = CompiledPoly::from_geo(&l.geom, anchor) else {
+            continue;
+        };
+        let end_pt = from_poly.end_pt();
+        let mut best: Option<([f64; 3], f64)> = None;
+        for tp in &to_polys {
+            let (s, dist) = tp.closest_point_xz(end_pt);
+            let join_s = s.clamp(0.0, (tp.total_len - 2.5).max(0.0));
+            let jp = tp.sample(join_s).pos;
+            if best.is_none_or(|(_, bd)| dist < bd) {
+                best = Some((jp, dist));
+            }
+        }
+        if let Some((jp, _)) = best {
+            out.push((end_pt, jp));
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone)]
+struct CorridorJunctionState {
+    target_lane_idx: usize,
+    join_s: f64,
+    batch_size: u32,
+    feeder_ids: Vec<Uuid>,
+    feeder_waiting: Vec<bool>,
+    /// 0 = Main corridor upstream (`s < join_s`), 1..=feeder_ids.len() = Feeder arm (idx - 1)
+    active_arm: usize,
+    /// Vehicles from `active_arm` that passed/merged past `join_s` during the current turn
+    passed_in_turn: u32,
+    /// Main-arm (and freshly merged feeder) vehicle IDs already counted for this junction
+    counted_ids: Vec<u64>,
+    /// Timer while the active arm appears empty so turn switches smoothly to a waiting arm
+    empty_arm_sec: f64,
 }
 
 #[derive(Debug, Clone)]
 struct CompiledCorridorLane {
     poly: CompiledPoly,
     max_vehicles_override: Option<u32>,
-    min_speed: f64,
-    max_speed: f64,
     allowed_indices: Vec<usize>,
     spawn_cooldown: f64,
 }
@@ -469,6 +631,9 @@ struct CorridorVehicle {
     is_yielding: bool,
     is_despawning: bool,
     despawn_progress: f64,
+    merge_offset: [f64; 3],
+    merge_blend_dist: f64,
+    merge_traveled: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -484,9 +649,17 @@ pub struct TrafficCorridorSimEngine {
     vehicles: Vec<CorridorVehicle>,
     flow_mode: CorridorFlowMode,
     hold_phase: HoldPhase,
+    spawn_paused: bool,
+    live_allow_overtaking: bool,
+    live_spawn_interval_sec: f64,
+    live_min_speed_mps: f64,
+    live_max_speed_mps: f64,
     external_spawn_feed: bool,
     external_gate_targets: Vec<GateExternalTargetState>,
+    external_corridor_targets: Vec<CorridorExternalTargetState>,
     pending_exit_handoffs: Vec<ExternalCorridorExitVehicle>,
+    pending_corridor_handoffs: Vec<CorridorToCorridorHandoff>,
+    incoming_junctions: Vec<CorridorJunctionState>,
     total_exited: u64,
     applied_events: Vec<(f64, CorridorLiveAction)>,
     next_event_cursor: usize,
@@ -507,14 +680,6 @@ impl TrafficCorridorSimEngine {
             let Some(poly) = CompiledPoly::from_geo(&l.geom, anchor) else {
                 continue;
             };
-            let min_s = l
-                .min_speed_override
-                .unwrap_or(clean.min_speed_mps)
-                .clamp(1.0, 50.0);
-            let max_s = l
-                .max_speed_override
-                .unwrap_or(clean.max_speed_mps)
-                .clamp(min_s, 60.0);
             let allowed_indices: Vec<usize> = if l.allowed_model_paths.is_empty() {
                 (0..clean.vehicle_pool.len()).collect()
             } else {
@@ -534,13 +699,15 @@ impl TrafficCorridorSimEngine {
             lanes.push(CompiledCorridorLane {
                 poly,
                 max_vehicles_override: l.max_vehicles_override.map(|v| v.clamp(1, 200)),
-                min_speed: min_s,
-                max_speed: max_s,
                 allowed_indices,
                 spawn_cooldown: 0.2 * i as f64,
             });
         }
         let initial_mode = clean.initial_flow_mode;
+        let init_allow_overtaking = clean.allow_overtaking;
+        let init_spawn_interval = clean.spawn_interval_sec;
+        let init_min_speed = clean.min_speed_mps;
+        let init_max_speed = clean.max_speed_mps;
         Self {
             rng: SplitMix64::new(clean.seed),
             cfg: clean,
@@ -551,9 +718,17 @@ impl TrafficCorridorSimEngine {
                 front_arrived: false,
                 timer_sec: 0.0,
             },
+            spawn_paused: false,
+            live_allow_overtaking: init_allow_overtaking,
+            live_spawn_interval_sec: init_spawn_interval,
+            live_min_speed_mps: init_min_speed,
+            live_max_speed_mps: init_max_speed,
             external_spawn_feed: false,
             external_gate_targets: Vec::new(),
+            external_corridor_targets: Vec::new(),
             pending_exit_handoffs: Vec::new(),
+            pending_corridor_handoffs: Vec::new(),
+            incoming_junctions: Vec::new(),
             total_exited: 0,
             applied_events: Vec::new(),
             next_event_cursor: 0,
@@ -570,7 +745,19 @@ impl TrafficCorridorSimEngine {
             front_arrived: false,
             timer_sec: 0.0,
         };
+        self.spawn_paused = false;
+        self.live_allow_overtaking = self.cfg.allow_overtaking;
+        self.live_spawn_interval_sec = self.cfg.spawn_interval_sec;
+        self.live_min_speed_mps = self.cfg.min_speed_mps;
+        self.live_max_speed_mps = self.cfg.max_speed_mps;
         self.pending_exit_handoffs.clear();
+        self.pending_corridor_handoffs.clear();
+        for j in &mut self.incoming_junctions {
+            j.active_arm = 0;
+            j.passed_in_turn = 0;
+            j.counted_ids.clear();
+            j.empty_arm_sec = 0.0;
+        }
         self.total_exited = 0;
         self.applied_events.clear();
         self.next_event_cursor = 0;
@@ -594,8 +781,321 @@ impl TrafficCorridorSimEngine {
         }
     }
 
+    pub fn set_external_corridor_targets(&mut self, targets: Vec<CorridorExternalTargetState>) {
+        self.external_corridor_targets = targets;
+        if self.external_corridor_targets.is_empty() {
+            self.pending_corridor_handoffs.clear();
+        }
+    }
+
     pub fn take_exited_vehicles(&mut self) -> Vec<ExternalCorridorExitVehicle> {
         std::mem::take(&mut self.pending_exit_handoffs)
+    }
+
+    pub fn take_corridor_handoffs(&mut self) -> Vec<CorridorToCorridorHandoff> {
+        std::mem::take(&mut self.pending_corridor_handoffs)
+    }
+
+    pub fn lane_count(&self) -> usize {
+        self.lanes.len()
+    }
+
+    pub fn end_point_local(&self, lane_idx: usize) -> Option<[f64; 3]> {
+        self.lanes.get(lane_idx).map(|l| l.poly.end_pt())
+    }
+
+    /// Projects a local point onto the nearest point across all compiled lanes of this corridor.
+    /// Returns `(target_lane_idx, clamped_join_s, join_point_local, distance_xz_m)`.
+    pub fn nearest_point_on_corridor(
+        &self,
+        pt_local: [f64; 3],
+    ) -> Option<(usize, f64, [f64; 3], f64)> {
+        let mut best: Option<(usize, f64, [f64; 3], f64)> = None;
+        for (li, lane) in self.lanes.iter().enumerate() {
+            let (raw_s, dist) = lane.poly.closest_point_xz(pt_local);
+            let join_s = raw_s.clamp(0.0, (lane.poly.total_len - 5.5).max(0.0));
+            let jp = lane.poly.sample(join_s).pos;
+            if best.is_none_or(|(_, _, _, bd)| dist < bd) {
+                best = Some((li, join_s, jp, dist));
+            }
+        }
+        best
+    }
+
+    /// Returns `true` when this corridor has a vehicle near its exit ready to merge into a
+    /// downstream corridor (and is not currently blocked by its own `Hold` phase).
+    pub fn has_vehicle_waiting_for_exit(&self) -> bool {
+        if self.is_hold_blocking_exit() {
+            return false;
+        }
+        self.vehicles.iter().any(|v| {
+            if v.is_despawning {
+                return false;
+            }
+            let Some(lane) = self.lanes.get(v.lane_idx) else {
+                return false;
+            };
+            (v.s + 0.5 * v.length_m) >= (lane.poly.total_len - 18.0).max(0.0)
+        })
+    }
+
+    /// Length of the frontmost vehicle nearing the exit (used for physical clearance checks).
+    pub fn front_exit_vehicle_len(&self) -> f64 {
+        let mut best_rem = f64::INFINITY;
+        let mut best_len = 4.5_f64;
+        for v in &self.vehicles {
+            if v.is_despawning {
+                continue;
+            }
+            let Some(lane) = self.lanes.get(v.lane_idx) else {
+                continue;
+            };
+            let rem = (lane.poly.total_len - (v.s + 0.5 * v.length_m)).max(0.0);
+            if rem < best_rem {
+                best_rem = rem;
+                best_len = v.length_m;
+            }
+        }
+        best_len
+    }
+
+    /// Registers / updates all incoming feeder corridors attached to this target corridor,
+    /// preserving live alternating-turn state across frames.
+    pub fn sync_incoming_feeders(&mut self, feeders: &[CorridorIncomingFeederSpec]) {
+        let mut grouped: Vec<(usize, f64, u32, Vec<Uuid>, Vec<bool>)> = Vec::new();
+        for f in feeders {
+            if f.target_lane_idx >= self.lanes.len() {
+                continue;
+            }
+            if let Some(g) = grouped
+                .iter_mut()
+                .find(|g| g.0 == f.target_lane_idx && (g.1 - f.join_s).abs() <= 6.0)
+            {
+                if !g.3.contains(&f.feeder_anim_id) {
+                    g.3.push(f.feeder_anim_id);
+                    g.4.push(f.feeder_waiting);
+                }
+                g.2 = g.2.max(f.batch_size.clamp(1, 20));
+            } else {
+                grouped.push((
+                    f.target_lane_idx,
+                    f.join_s,
+                    f.batch_size.clamp(1, 20),
+                    vec![f.feeder_anim_id],
+                    vec![f.feeder_waiting],
+                ));
+            }
+        }
+
+        let prev = std::mem::take(&mut self.incoming_junctions);
+        for (target_lane_idx, join_s, batch_size, feeder_ids, feeder_waiting) in grouped {
+            if let Some(old) = prev.iter().find(|p| {
+                p.target_lane_idx == target_lane_idx
+                    && (p.join_s - join_s).abs() <= 6.0
+                    && p.feeder_ids == feeder_ids
+            }) {
+                self.incoming_junctions.push(CorridorJunctionState {
+                    target_lane_idx,
+                    join_s,
+                    batch_size,
+                    feeder_ids,
+                    feeder_waiting,
+                    active_arm: old.active_arm.min(old.feeder_ids.len()),
+                    passed_in_turn: old.passed_in_turn,
+                    counted_ids: old.counted_ids.clone(),
+                    empty_arm_sec: old.empty_arm_sec,
+                });
+            } else {
+                self.incoming_junctions.push(CorridorJunctionState {
+                    target_lane_idx,
+                    join_s,
+                    batch_size,
+                    feeder_ids,
+                    feeder_waiting,
+                    active_arm: 0,
+                    passed_in_turn: 0,
+                    counted_ids: Vec::new(),
+                    empty_arm_sec: 0.0,
+                });
+            }
+        }
+    }
+
+    fn is_main_arm_waiting_for_junction(&self, j_idx: usize) -> bool {
+        let Some(j) = self.incoming_junctions.get(j_idx) else {
+            return false;
+        };
+        if j.join_s < 4.0 {
+            !self.external_spawn_feed
+                && !self.spawn_paused
+                && !self.cfg.vehicle_pool.is_empty()
+        } else {
+            self.vehicles.iter().any(|v| {
+                v.lane_idx == j.target_lane_idx
+                    && !v.is_despawning
+                    && !j.counted_ids.contains(&v.id)
+                    && v.s >= (j.join_s - 26.0).max(0.0)
+                    && (v.s + 0.5 * v.length_m) <= j.join_s + 0.5
+            })
+        }
+    }
+
+    fn join_point_clear_for_len(&self, lane_idx: usize, join_s: f64, veh_len: f64) -> bool {
+        let Some(lane) = self.lanes.get(lane_idx) else {
+            return false;
+        };
+        let gap = self.cfg.min_safe_gap_m;
+        // Merging vehicle spawns with its REAR bumper at `join_s` (occupying `[join_s, join_s + veh_len]`),
+        // cleanly ahead of Main-arm vehicles waiting behind `stop_line = join_s - 2.6m`!
+        let center_s = (join_s + 0.5 * veh_len)
+            .clamp(0.5 * veh_len, (lane.poly.total_len - 0.5 * veh_len).max(0.5 * veh_len));
+        for v in &self.vehicles {
+            if v.lane_idx != lane_idx || v.is_despawning {
+                continue;
+            }
+            if v.lateral_offset.abs() >= 1.35 {
+                continue;
+            }
+            let v_front = v.s + 0.5 * v.length_m;
+            // A Main-arm vehicle stopped safely behind the junction stop line (`<= join_s - 1.2`)
+            // does NOT block the merge box `[join_s, join_s + veh_len]`.
+            if v_front <= join_s - 1.2 && v.speed < 0.8 {
+                continue;
+            }
+            let min_center = 0.5 * (v.length_m + veh_len) + gap * 0.85;
+            if (v.s - center_s).abs() < min_center {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Returns `true` if the T-junction currently gives the turn to `feeder_anim_id` AND
+    /// the physical merge point `(target_lane_idx, join_s)` is clear of vehicles.
+    pub fn feeder_can_merge_now(
+        &self,
+        feeder_anim_id: Uuid,
+        target_lane_idx: usize,
+        join_s: f64,
+        veh_len: f64,
+    ) -> bool {
+        let len = veh_len.clamp(1.2, 24.0);
+        let turn_ok = match self.incoming_junctions.iter().find(|j| {
+            j.target_lane_idx == target_lane_idx
+                && (j.join_s - join_s).abs() <= 6.0
+                && j.feeder_ids.contains(&feeder_anim_id)
+        }) {
+            Some(j) => {
+                let arm_idx = j
+                    .feeder_ids
+                    .iter()
+                    .position(|id| *id == feeder_anim_id)
+                    .map(|idx| idx + 1)
+                    .unwrap_or(0);
+                j.active_arm == arm_idx
+            }
+            None => true,
+        };
+        turn_ok && self.join_point_clear_for_len(target_lane_idx, join_s, len)
+    }
+
+    /// Accepts a vehicle handed off from a feeder `traffic_corridor` at `(target_lane_idx, join_s)`
+    /// and updates the junction's batch-of-N turn counter.
+    #[allow(clippy::too_many_arguments)]
+    pub fn accept_from_feeder_corridor(
+        &mut self,
+        feeder_anim_id: Uuid,
+        target_lane_idx: usize,
+        join_s: f64,
+        entry: &TrafficVehicleEntry,
+        speed: f64,
+        overflow_s: f64,
+        from_end_local: [f64; 3],
+    ) -> bool {
+        let len = entry.length_m.clamp(1.2, 24.0);
+        if !self.join_point_clear_for_len(target_lane_idx, join_s, len) {
+            return false;
+        }
+        let Some(lane) = self.lanes.get(target_lane_idx) else {
+            return false;
+        };
+        let min_s = 0.5 * len;
+        let max_s = (lane.poly.total_len - 0.5 * len).max(min_s);
+        let init_s = (join_s + 0.5 * len + overflow_s.clamp(0.0, 1.5)).clamp(min_s, max_s);
+        let join_sample = lane.poly.sample(init_s);
+        let dx = from_end_local[0] - join_sample.pos[0];
+        let dy = from_end_local[1] - join_sample.pos[1];
+        let dz = from_end_local[2] - join_sample.pos[2];
+        let dist = (dx * dx + dz * dz).sqrt();
+        let (merge_offset, merge_blend_dist) = if dist > 0.5 {
+            ([dx, dy, dz], dist.clamp(3.0, 14.0))
+        } else {
+            ([0.0; 3], 0.0)
+        };
+        let desired_speed = self
+            .rng
+            .range_f64(self.live_min_speed_mps, self.live_max_speed_mps);
+        let id = self.next_vehicle_id;
+        self.next_vehicle_id += 1;
+        self.vehicles.push(CorridorVehicle {
+            id,
+            lane_idx: target_lane_idx,
+            entry: entry.sanitized(),
+            s: init_s,
+            speed: speed.clamp(1.0, self.live_max_speed_mps.max(speed)),
+            desired_speed,
+            length_m: len,
+            lateral_offset: 0.0,
+            target_lateral_offset: 0.0,
+            is_overtaking: false,
+            is_yielding: false,
+            is_despawning: false,
+            despawn_progress: 0.0,
+            merge_offset,
+            merge_blend_dist,
+            merge_traveled: 0.0,
+        });
+
+        // Update junction turn counter & switch arm immediately if batch completed
+        if let Some(j_idx) = self.incoming_junctions.iter().position(|j| {
+            j.target_lane_idx == target_lane_idx
+                && (j.join_s - join_s).abs() <= 6.0
+                && j.feeder_ids.contains(&feeder_anim_id)
+        }) {
+            let main_waiting = self.is_main_arm_waiting_for_junction(j_idx);
+            let j = &mut self.incoming_junctions[j_idx];
+            if !j.counted_ids.contains(&id) {
+                j.counted_ids.push(id);
+            }
+            let arm_idx = j
+                .feeder_ids
+                .iter()
+                .position(|fid| *fid == feeder_anim_id)
+                .map(|idx| idx + 1)
+                .unwrap_or(0);
+            if j.active_arm == arm_idx {
+                j.passed_in_turn = j.passed_in_turn.saturating_add(1);
+                j.empty_arm_sec = 0.0;
+                if j.passed_in_turn >= j.batch_size {
+                    let total_arms = 1 + j.feeder_ids.len();
+                    let next_arm = (1..total_arms)
+                        .map(|off| (j.active_arm + off) % total_arms)
+                        .find(|&a| {
+                            if a == 0 {
+                                main_waiting
+                            } else {
+                                j.feeder_waiting.get(a - 1).copied().unwrap_or(false)
+                            }
+                        });
+                    if let Some(na) = next_arm {
+                        j.active_arm = na;
+                    }
+                    j.passed_in_turn = 0;
+                    j.empty_arm_sec = 0.0;
+                }
+            }
+        }
+        true
     }
 
     pub fn has_external_spawn_space(&self, length_m: f64) -> bool {
@@ -625,7 +1125,9 @@ impl TrafficCorridorSimEngine {
             return false;
         };
         let lane = &self.lanes[li];
-        let desired_speed = self.rng.range_f64(lane.min_speed, lane.max_speed);
+        let desired_speed = self
+            .rng
+            .range_f64(self.live_min_speed_mps, self.live_max_speed_mps);
         let init_s = (0.5 * len + overflow_s.max(0.0))
             .min((min_rear - gap - 0.5 * len).max(0.5 * len))
             .min(lane.poly.total_len * 0.5);
@@ -636,7 +1138,7 @@ impl TrafficCorridorSimEngine {
             lane_idx: li,
             entry: entry.sanitized(),
             s: init_s,
-            speed: speed.clamp(1.0, lane.max_speed.max(speed)),
+            speed: speed.clamp(1.0, self.live_max_speed_mps.max(speed)),
             desired_speed,
             length_m: len,
             lateral_offset: 0.0,
@@ -645,6 +1147,9 @@ impl TrafficCorridorSimEngine {
             is_yielding: false,
             is_despawning: false,
             despawn_progress: 0.0,
+            merge_offset: [0.0; 3],
+            merge_blend_dist: 0.0,
+            merge_traveled: 0.0,
         });
         true
     }
@@ -697,6 +1202,40 @@ impl TrafficCorridorSimEngine {
                         };
                     }
                 }
+            }
+            CorridorLiveAction::SetSpawnPaused { paused } => {
+                self.spawn_paused = paused;
+            }
+            CorridorLiveAction::SetSpawnInterval { interval_sec } => {
+                if interval_sec.is_finite() {
+                    let clamped = interval_sec.clamp(0.25, 30.0);
+                    self.live_spawn_interval_sec = clamped;
+                    for lane in &mut self.lanes {
+                        if lane.spawn_cooldown > clamped {
+                            lane.spawn_cooldown = clamped;
+                        }
+                    }
+                }
+            }
+            CorridorLiveAction::SetSpeedRange {
+                min_speed_mps,
+                max_speed_mps,
+            } => {
+                let min_s = if min_speed_mps.is_finite() {
+                    min_speed_mps.clamp(1.0, 50.0)
+                } else {
+                    self.live_min_speed_mps
+                };
+                let max_s = if max_speed_mps.is_finite() {
+                    max_speed_mps.clamp(min_s, 60.0)
+                } else {
+                    self.live_max_speed_mps.max(min_s)
+                };
+                self.live_min_speed_mps = min_s;
+                self.live_max_speed_mps = max_s;
+            }
+            CorridorLiveAction::SetAllowOvertaking { allow } => {
+                self.live_allow_overtaking = allow;
             }
         }
     }
@@ -766,12 +1305,21 @@ impl TrafficCorridorSimEngine {
     }
 
     fn try_spawn(&mut self, dt: f64) {
-        if self.external_spawn_feed || self.cfg.vehicle_pool.is_empty() {
+        if self.external_spawn_feed || self.spawn_paused || self.cfg.vehicle_pool.is_empty() {
             return;
         }
         for li in 0..self.lanes.len() {
             self.lanes[li].spawn_cooldown = (self.lanes[li].spawn_cooldown - dt).max(0.0);
             if self.lanes[li].spawn_cooldown > 0.0 {
+                continue;
+            }
+            // If a feeder corridor merges right at the START (`join_s < 4.0`) of this lane and
+            // it is currently a feeder's turn, hold Main spawning until the feeder's turn ends!
+            let start_j_blocks = self
+                .incoming_junctions
+                .iter()
+                .any(|j| j.target_lane_idx == li && j.join_s < 4.0 && j.active_arm != 0);
+            if start_j_blocks {
                 continue;
             }
             let Some(entry) = self.pick_entry(li) else {
@@ -781,9 +1329,11 @@ impl TrafficCorridorSimEngine {
             if !self.lane_has_spawn_space(li, len) {
                 continue;
             }
-            let lane = &self.lanes[li];
-            let desired_speed = self.rng.range_f64(lane.min_speed, lane.max_speed);
-            let init_s = (0.5 * len).min(lane.poly.total_len * 0.5);
+            let lane_len = self.lanes[li].poly.total_len;
+            let desired_speed = self
+                .rng
+                .range_f64(self.live_min_speed_mps, self.live_max_speed_mps);
+            let init_s = (0.5 * len).min(lane_len * 0.5);
             let id = self.next_vehicle_id;
             self.next_vehicle_id += 1;
             self.vehicles.push(CorridorVehicle {
@@ -800,9 +1350,104 @@ impl TrafficCorridorSimEngine {
                 is_yielding: false,
                 is_despawning: false,
                 despawn_progress: 0.0,
+                merge_offset: [0.0; 3],
+                merge_blend_dist: 0.0,
+                merge_traveled: 0.0,
             });
             let jitter = self.rng.range_f64(0.75, 1.3);
-            self.lanes[li].spawn_cooldown = self.cfg.spawn_interval_sec * jitter;
+            self.lanes[li].spawn_cooldown = self.live_spawn_interval_sec * jitter;
+
+            // Count Main-arm spawns toward start-of-lane junction batch turn
+            for j in &mut self.incoming_junctions {
+                if j.target_lane_idx == li && j.join_s < 4.0 && j.active_arm == 0 {
+                    if !j.counted_ids.contains(&id) {
+                        j.counted_ids.push(id);
+                    }
+                    j.passed_in_turn = j.passed_in_turn.saturating_add(1);
+                    j.empty_arm_sec = 0.0;
+                    if j.passed_in_turn >= j.batch_size {
+                        let total_arms = 1 + j.feeder_ids.len();
+                        let next_arm = (1..total_arms)
+                            .map(|off| (j.active_arm + off) % total_arms)
+                            .find(|&a| {
+                                a >= 1 && j.feeder_waiting.get(a - 1).copied().unwrap_or(false)
+                            });
+                        if let Some(na) = next_arm {
+                            j.active_arm = na;
+                        }
+                        j.passed_in_turn = 0;
+                    }
+                }
+            }
+        }
+    }
+
+    fn update_incoming_junctions(&mut self, dt: f64) {
+        if self.incoming_junctions.is_empty() {
+            return;
+        }
+        let n_j = self.incoming_junctions.len();
+        for j_idx in 0..n_j {
+            let main_waiting = self.is_main_arm_waiting_for_junction(j_idx);
+            let lane_idx = self.incoming_junctions[j_idx].target_lane_idx;
+            let join_s = self.incoming_junctions[j_idx].join_s;
+
+            // Prune despawned IDs
+            let vehicles = &self.vehicles;
+            let j = &mut self.incoming_junctions[j_idx];
+            j.counted_ids
+                .retain(|id| vehicles.iter().any(|v| v.id == *id && !v.is_despawning));
+
+            // Count Main-arm vehicles crossing `join_s` during Main's turn (for mid-corridor junctions)
+            if j.active_arm == 0 && join_s >= 4.0 {
+                for v in vehicles {
+                    if v.lane_idx == lane_idx
+                        && !v.is_despawning
+                        && v.s >= join_s - 0.4
+                        && v.s <= join_s + 6.0
+                        && !j.counted_ids.contains(&v.id)
+                    {
+                        j.counted_ids.push(v.id);
+                        j.passed_in_turn = j.passed_in_turn.saturating_add(1);
+                        j.empty_arm_sec = 0.0;
+                    }
+                }
+            }
+
+            let total_arms = 1 + j.feeder_ids.len();
+            let arm_waiting = |arm: usize, fw: &[bool]| -> bool {
+                if arm == 0 {
+                    main_waiting
+                } else {
+                    fw.get(arm - 1).copied().unwrap_or(false)
+                }
+            };
+            let next_waiting = (1..total_arms)
+                .map(|off| (j.active_arm + off) % total_arms)
+                .find(|&a| arm_waiting(a, &j.feeder_waiting));
+
+            if j.passed_in_turn >= j.batch_size {
+                if let Some(na) = next_waiting {
+                    j.active_arm = na;
+                }
+                j.passed_in_turn = 0;
+                j.empty_arm_sec = 0.0;
+            } else if !arm_waiting(j.active_arm, &j.feeder_waiting) {
+                if let Some(na) = next_waiting {
+                    j.empty_arm_sec += dt;
+                    if j.empty_arm_sec >= 0.35 {
+                        j.active_arm = na;
+                        j.passed_in_turn = 0;
+                        j.empty_arm_sec = 0.0;
+                    }
+                } else {
+                    j.empty_arm_sec = 0.0;
+                }
+            } else {
+                // Active arm has waiting vehicles (including during a jam!): keep its turn
+                // until its batch of `batch_size` clears!
+                j.empty_arm_sec = 0.0;
+            }
         }
     }
 
@@ -869,17 +1514,28 @@ impl TrafficCorridorSimEngine {
 
     fn step_one(&mut self, dt: f64) {
         self.update_hold_phase(dt);
+        self.update_incoming_junctions(dt);
         self.try_spawn(dt);
 
         let hold_phase_blocks = self.is_hold_blocking_exit();
+        let has_corridor_targets = !self.external_corridor_targets.is_empty();
         let has_gate_targets = !self.external_gate_targets.is_empty();
         let gap = self.cfg.min_safe_gap_m;
         let lat_sign = self.cfg.overtake_side.lateral_sign();
         let overtake_lat = self.cfg.overtake_offset_m * lat_sign;
 
+        // Per-vehicle optional mid-corridor junction stop line (when Main yields to Feeder)
+        let mut junction_stop_center_s: Vec<Option<f64>> = vec![None; self.vehicles.len()];
+
         // Per-lane overtaking & car-following decision
         for li in 0..self.lanes.len() {
             let lane_len = self.lanes[li].poly.total_len;
+            let active_yield_junctions: Vec<f64> = self
+                .incoming_junctions
+                .iter()
+                .filter(|j| j.target_lane_idx == li && j.active_arm != 0 && j.join_s >= 4.0)
+                .map(|j| j.join_s)
+                .collect();
             let mut order: Vec<usize> = self
                 .vehicles
                 .iter()
@@ -894,19 +1550,57 @@ impl TrafficCorridorSimEngine {
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
 
+            // Dynamic tail of any stopped/crawling main-lane queue on this lane so vehicles
+            // approaching a jam (from Hold, T-junction, or full Gate) stay cleanly in single file.
+            let rearmost_stopped_main_s: Option<f64> = order
+                .iter()
+                .filter_map(|&oid| {
+                    let o = &self.vehicles[oid];
+                    if o.lateral_offset.abs() < self.cfg.overtake_offset_m * 0.45
+                        && (o.speed < 2.2 || o.is_yielding)
+                    {
+                        Some((o.s - 0.5 * o.length_m).max(0.0))
+                    } else {
+                        None
+                    }
+                })
+                .reduce(f64::min);
+
             for pos_in_lane in 0..order.len() {
                 let idx = order[pos_in_lane];
                 let v_s = self.vehicles[idx].s;
                 let v_len = self.vehicles[idx].length_m;
                 let v_des = self.vehicles[idx].desired_speed;
                 let v_lat = self.vehicles[idx].lateral_offset;
-                let gate_blocks_v = has_gate_targets
+                let corridor_blocks_v = has_corridor_targets
+                    && !self
+                        .external_corridor_targets
+                        .iter()
+                        .any(|ct| ct.can_enter_now && v_len <= ct.max_accept_len_m);
+                let gate_blocks_v = !has_corridor_targets
+                    && has_gate_targets
                     && check_external_gate_route(
                         &self.external_gate_targets,
                         &self.vehicles[idx].entry.model_path,
                         v_len,
                     ) == GateExternalRouteDecision::HoldBackpressure;
-                let must_hold = hold_phase_blocks || gate_blocks_v;
+                let must_hold = hold_phase_blocks || corridor_blocks_v || gate_blocks_v;
+
+                // Check nearest active T-junction ahead where Main must yield to Feeder
+                let mut nearest_j_stop_line: Option<f64> = None;
+                for &js in &active_yield_junctions {
+                    let stop_line = (js - 2.6).max(0.0);
+                    // Only stop if front bumper has NOT already entered the junction box!
+                    if (v_s + 0.5 * v_len) <= js - 0.8
+                        && nearest_j_stop_line.is_none_or(|cur| stop_line < cur)
+                    {
+                        nearest_j_stop_line = Some(stop_line);
+                    }
+                }
+                if let Some(sl) = nearest_j_stop_line {
+                    junction_stop_center_s[idx] = Some((sl - 0.5 * v_len).max(0.0));
+                }
+
                 let mut v_target_lat = 0.0_f64;
                 let mut overtaking_now = false;
 
@@ -928,30 +1622,111 @@ impl TrafficCorridorSimEngine {
                     }
                 }
 
-                // Overtake logic: if catching a slower vehicle in main lane and overtake lane is clear
-                let near_end_hold = must_hold && v_s >= (lane_len - 16.0).max(0.0);
-                if self.cfg.allow_overtaking && !near_end_hold {
-                    if self.vehicles[idx].is_overtaking {
-                        // Keep overtaking until safely ahead of any main-lane vehicle nearby
-                        let blocked_main = order.iter().any(|&other_idx| {
-                            if other_idx == idx {
-                                return false;
+                // Realistic queue-aware overtaking logic:
+                // 1. Any vehicle already in the overtake lane merges back cleanly once main lane clears.
+                //    If a stopped queue or Hold point suddenly forms ahead while overtaking, it eases
+                //    off the throttle behind the queue tail so it tucks cleanly back into single file
+                //    instead of parking on the shoulder beside stopped cars!
+                // 2. Starting a NEW overtake requires:
+                //    - live `allow_overtaking` enabled,
+                //    - leader moving normally (`speed >= 2.5 m/s` and not yielding/queuing),
+                //    - enough road & free re-entry pocket ahead of the leader to FINISH the pass
+                //      before reaching the next car, stopped queue tail, hold line, or T-junction.
+                let stop_boundary = match (must_hold, nearest_j_stop_line) {
+                    (true, Some(sl)) => sl.min(lane_len),
+                    (false, Some(sl)) => sl,
+                    _ => lane_len,
+                };
+                let effective_stop_s = match (must_hold || nearest_j_stop_line.is_some(), rearmost_stopped_main_s) {
+                    (true, Some(qt)) => qt.min(stop_boundary),
+                    (true, None) => stop_boundary,
+                    (false, Some(qt)) => qt,
+                    (false, None) => lane_len,
+                };
+                let near_end_hold = must_hold && v_s >= (effective_stop_s - 20.0).max(0.0);
+                let near_junction_hold = nearest_j_stop_line
+                    .is_some_and(|sl| v_s >= (sl - 20.0).max(0.0) && v_s <= sl + 1.0);
+                let mut abort_overtake_cap_v: Option<f64> = None;
+                let mut abort_overtake_stop_s: Option<f64> = None;
+
+                if self.vehicles[idx].is_overtaking {
+                    let mut blocked_main = false;
+                    let mut beside_moving_speed: Option<f64> = None;
+                    for &other_idx in &order {
+                        if other_idx == idx {
+                            continue;
+                        }
+                        let o = &self.vehicles[other_idx];
+                        if o.lateral_offset.abs() >= self.cfg.overtake_offset_m * 0.45 {
+                            continue;
+                        }
+                        let dist = o.s - v_s;
+                        if dist > -(0.5 * v_len + 0.5 * o.length_m + gap * 1.2)
+                            && dist < (0.5 * v_len + 0.5 * o.length_m + gap * 1.6)
+                        {
+                            blocked_main = true;
+                            if o.speed > 0.8 {
+                                beside_moving_speed = Some(
+                                    beside_moving_speed
+                                        .map_or(o.speed, |cur| cur.min(o.speed)),
+                                );
+                            }
+                        }
+                    }
+                    let jam_ahead = rearmost_stopped_main_s
+                        .is_some_and(|qt| qt >= v_s - 2.0 && qt - v_s < 32.0)
+                        || ((must_hold || nearest_j_stop_line.is_some())
+                            && (effective_stop_s - v_s) < 28.0);
+                    if blocked_main {
+                        v_target_lat = overtake_lat;
+                        overtaking_now = true;
+                        if jam_ahead || !self.live_allow_overtaking {
+                            // Ease back slightly so the car beside us opens a merge-back gap
+                            if let Some(bs) = beside_moving_speed {
+                                abort_overtake_cap_v = Some((bs - 2.5).max(0.5));
+                            }
+                        }
+                    }
+                    // Never race past the tail of a stopped main-lane queue on the shoulder!
+                    if let Some(qt) = rearmost_stopped_main_s
+                        && qt > v_s + 0.5 * v_len
+                    {
+                        abort_overtake_stop_s = Some((qt - gap).max(0.0));
+                    }
+                } else if self.live_allow_overtaking
+                    && !near_end_hold
+                    && !near_junction_hold
+                    && let Some((lead_idx, lead_gap)) = main_lane_leader
+                {
+                    let lead = &self.vehicles[lead_idx];
+                    let lead_moving_freely = lead.speed >= 2.5 && !lead.is_yielding;
+                    if lead_moving_freely && lead_gap < 14.0 && v_des > lead.desired_speed + 0.8 {
+                        let lead_front = lead.s + 0.5 * lead.length_m;
+                        // Find free merge-back pocket directly ahead of `lead` on main lane
+                        let mut next_main_rear = effective_stop_s;
+                        for &other_idx in &order[..pos_in_lane] {
+                            if other_idx == lead_idx {
+                                continue;
                             }
                             let o = &self.vehicles[other_idx];
-                            if o.lateral_offset.abs() >= self.cfg.overtake_offset_m * 0.45 {
-                                return false;
+                            if o.lateral_offset.abs() < self.cfg.overtake_offset_m * 0.45
+                                && o.s > lead.s
+                            {
+                                next_main_rear = next_main_rear.min(o.s - 0.5 * o.length_m);
                             }
-                            let dist = o.s - v_s;
-                            dist > -(0.5 * v_len + 0.5 * o.length_m + gap * 1.2)
-                                && dist < (0.5 * v_len + 0.5 * o.length_m + gap * 1.6)
-                        });
-                        if blocked_main {
-                            v_target_lat = overtake_lat;
-                            overtaking_now = true;
                         }
-                    } else if let Some((lead_idx, lead_gap)) = main_lane_leader {
-                        let lead = &self.vehicles[lead_idx];
-                        if lead_gap < 14.0 && v_des > lead.desired_speed + 0.8 {
+                        let required_pocket = v_len + gap * 2.0;
+                        let has_reentry_pocket = (next_main_rear - lead_front) >= required_pocket;
+                        // Estimate where our car will finish passing `lead` so we never start an
+                        // overtake that runs straight into the Hold point or stopped queue tail!
+                        let dv = (v_des - lead.speed.min(lead.desired_speed)).max(0.8);
+                        let pass_time =
+                            (lead_gap.max(0.0) + v_len + lead.length_m + gap * 1.5) / dv;
+                        let est_finish_front = v_s + 0.5 * v_len + v_des * pass_time;
+                        let enough_room_to_finish =
+                            est_finish_front + gap * 2.0 <= effective_stop_s;
+
+                        if has_reentry_pocket && enough_room_to_finish {
                             // Check if overtake band is clear around us and ahead
                             let pass_clear = order.iter().all(|&other_idx| {
                                 if other_idx == idx {
@@ -980,7 +1755,25 @@ impl TrafficCorridorSimEngine {
 
                 // Compute target speed from car-following + end-of-lane hold
                 let mut target_v = v_des;
+                if let Some(cap_v) = abort_overtake_cap_v {
+                    target_v = target_v.min(cap_v);
+                }
                 let mut yielding = false;
+                if let Some(stop_q) = abort_overtake_stop_s {
+                    let dist_to_q = stop_q - (v_s + 0.5 * v_len);
+                    if dist_to_q <= 0.08 {
+                        target_v = 0.0;
+                        yielding = true;
+                    } else {
+                        let stop_v = (2.0 * 4.2 * dist_to_q).sqrt();
+                        if stop_v < target_v {
+                            target_v = stop_v;
+                            if dist_to_q < 4.0 {
+                                yielding = true;
+                            }
+                        }
+                    }
+                }
                 if let Some((lead_idx, bumper_gap)) = same_band_leader {
                     let lead_speed = self.vehicles[lead_idx].speed;
                     let safe_dist = bumper_gap - gap;
@@ -1011,6 +1804,21 @@ impl TrafficCorridorSimEngine {
                         }
                     }
                 }
+                if let Some(stop_line) = nearest_j_stop_line {
+                    let dist_to_stop = stop_line - (v_s + 0.5 * v_len);
+                    if dist_to_stop <= 0.08 {
+                        target_v = 0.0;
+                        yielding = true;
+                    } else {
+                        let stop_v = (2.0 * 4.5 * dist_to_stop).sqrt();
+                        if stop_v < target_v {
+                            target_v = stop_v;
+                            if dist_to_stop < 4.5 {
+                                yielding = true;
+                            }
+                        }
+                    }
+                }
 
                 let cur_v = self.vehicles[idx].speed;
                 let next_v = if target_v > cur_v {
@@ -1033,7 +1841,17 @@ impl TrafficCorridorSimEngine {
                 }
                 continue;
             }
-            v.s += v.speed * dt;
+            let ds = v.speed * dt;
+            v.s += ds;
+            if v.merge_blend_dist > 0.1 && v.merge_traveled < v.merge_blend_dist {
+                v.merge_traveled = (v.merge_traveled + ds).min(v.merge_blend_dist);
+            }
+            if let Some(max_j_s) = junction_stop_center_s[i]
+                && v.s > max_j_s
+            {
+                v.s = max_j_s;
+                v.speed = 0.0;
+            }
             let lat_diff = v.target_lateral_offset - v.lateral_offset;
             let max_lat_step = 2.8 * dt;
             if lat_diff.abs() <= max_lat_step {
@@ -1050,7 +1868,34 @@ impl TrafficCorridorSimEngine {
                     v.speed = 0.0;
                 }
             } else if v.s + 0.5 * v.length_m >= lane_len {
-                if has_gate_targets {
+                if has_corridor_targets {
+                    if let Some(ct) = self
+                        .external_corridor_targets
+                        .iter_mut()
+                        .find(|ct| ct.can_enter_now && v.length_m <= ct.max_accept_len_m)
+                    {
+                        let overflow = (v.s + 0.5 * v.length_m - lane_len).max(0.0);
+                        self.pending_corridor_handoffs.push(CorridorToCorridorHandoff {
+                            target_corridor_id: ct.target_corridor_id,
+                            target_lane_idx: ct.target_lane_idx,
+                            join_s: ct.join_s,
+                            entry: v.entry.clone(),
+                            speed: v.speed.max(self.live_min_speed_mps * 0.6),
+                            overflow_s: overflow,
+                            from_end_local: ct.from_end_local,
+                        });
+                        // Only release at most 1 vehicle per tick into the junction so headway & turn counts stay exact
+                        ct.can_enter_now = false;
+                        self.total_exited = self.total_exited.saturating_add(1);
+                        to_remove.push(i);
+                    } else {
+                        let max_s = (lane_len - 0.5 * v.length_m).max(0.0);
+                        if v.s > max_s {
+                            v.s = max_s;
+                        }
+                        v.speed = 0.0;
+                    }
+                } else if has_gate_targets {
                     match reserve_external_gate_route(
                         &mut self.external_gate_targets,
                         &v.entry.model_path,
@@ -1061,7 +1906,7 @@ impl TrafficCorridorSimEngine {
                             self.pending_exit_handoffs.push(ExternalCorridorExitVehicle {
                                 target_gate_id: gid,
                                 entry: v.entry.clone(),
-                                speed: v.speed.max(self.cfg.min_speed_mps * 0.6),
+                                speed: v.speed.max(self.live_min_speed_mps * 0.6),
                                 overflow_s: overflow,
                             });
                             self.total_exited = self.total_exited.saturating_add(1);
@@ -1155,10 +2000,16 @@ impl TrafficCorridorSimEngine {
             flow_mode: self.flow_mode,
             is_holding_now,
             phase_remaining_sec,
+            spawn_paused: self.spawn_paused,
+            allow_overtaking: self.live_allow_overtaking,
+            spawn_interval_sec: self.live_spawn_interval_sec,
+            min_speed_mps: self.live_min_speed_mps,
+            max_speed_mps: self.live_max_speed_mps,
             active_vehicles: self.vehicles.iter().filter(|v| !v.is_despawning).count(),
             total_exited: self.total_exited,
             external_spawn_feed: self.external_spawn_feed,
             external_exit_sink: !self.external_gate_targets.is_empty(),
+            has_corridor_targets: !self.external_corridor_targets.is_empty(),
         }
     }
 
@@ -1177,9 +2028,16 @@ impl TrafficCorridorSimEngine {
             let sample = lane.poly.sample(extrap_s);
             let right_x = -sample.fz;
             let right_z = sample.fx;
-            let x = (sample.pos[0] + right_x * v.lateral_offset) as f32;
-            let y = sample.pos[1] as f32;
-            let z = (sample.pos[2] + right_z * v.lateral_offset) as f32;
+            let merge_w = if v.merge_blend_dist > 0.1 {
+                let mt = ((v.merge_traveled + v.speed * alpha) / v.merge_blend_dist).clamp(0.0, 1.0);
+                let u = 1.0 - mt;
+                u * u * (1.0 + 2.0 * mt)
+            } else {
+                0.0
+            };
+            let x = (sample.pos[0] + right_x * v.lateral_offset + v.merge_offset[0] * merge_w) as f32;
+            let y = (sample.pos[1] + v.merge_offset[1] * merge_w) as f32;
+            let z = (sample.pos[2] + right_z * v.lateral_offset + v.merge_offset[2] * merge_w) as f32;
             let yaw_deg = sample.fx.atan2(sample.fz).to_degrees() + v.entry.rot_y_offset_deg;
             let fade_scale = if v.is_despawning {
                 (1.0 - v.despawn_progress).clamp(0.0, 1.0) as f32

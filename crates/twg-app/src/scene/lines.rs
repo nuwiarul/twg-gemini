@@ -27,7 +27,10 @@ use twg_shared::{
         TrafficLinkMode, is_traffic_link_anim, parse_traffic_link_config,
         preview_auto_link_bridges,
     },
-    traffic_corridor::{is_traffic_corridor_anim, parse_traffic_corridor_config},
+    traffic_corridor::{
+        is_traffic_corridor_anim, parse_traffic_corridor_config,
+        preview_corridor_to_corridor_connections,
+    },
     traffic_port::{
         PortBerthCategory, PortLaneRef, is_traffic_port_anim, parse_traffic_port_config,
         preview_port_unload_connections,
@@ -1362,6 +1365,79 @@ pub fn draw_lines_and_routes_system(
                             }
                         }
                     }
+                }
+
+                // Visual T-junction links to connected downstream `Rute Salip & Tahan` corridor(s)
+                for &tid in &cfg.target_corridor_ids {
+                    if tid == anim.id {
+                        continue;
+                    }
+                    if let Some(target_anim) = state
+                        .anims
+                        .iter()
+                        .find(|a| a.id == tid && is_traffic_corridor_anim(a))
+                    {
+                        let tcfg = parse_traffic_corridor_config(target_anim);
+                        let link_col = Color::srgba(
+                            0.18,
+                            0.88,
+                            0.98,
+                            if is_selected { 0.95 } else { 0.55 },
+                        );
+                        for (src_p, dst_p) in
+                            preview_corridor_to_corridor_connections(&cfg, &tcfg, state.geo_anchor)
+                        {
+                            let a_w = Vec3::new(src_p[0] as f32, (src_p[1] as f32).max(0.55), src_p[2] as f32);
+                            let b_w = Vec3::new(dst_p[0] as f32, (dst_p[1] as f32).max(0.55), dst_p[2] as f32);
+                            gizmos.line(a_w, b_w, link_col);
+                            let seg = b_w - a_w;
+                            let seg_len = Vec2::new(seg.x, seg.z).length();
+                            if seg_len >= 2.0 {
+                                let fwd = Vec3::new(seg.x, 0.0, seg.z).normalize_or_zero();
+                                let right = Vec3::new(-fwd.z, 0.0, fwd.x);
+                                let tip = a_w.lerp(b_w, 0.65) + fwd * 0.7;
+                                let wing = tip - fwd * 1.6;
+                                gizmos.line(tip, wing + right * 0.85, link_col);
+                                gizmos.line(tip, wing - right * 0.85, link_col);
+                            }
+                            // T-junction diamond marker right at nearest merge point
+                            let r = 1.35_f32;
+                            let p_n = b_w + Vec3::new(0.0, 0.12, r);
+                            let p_e = b_w + Vec3::new(r, 0.12, 0.0);
+                            let p_s = b_w + Vec3::new(0.0, 0.12, -r);
+                            let p_w = b_w + Vec3::new(-r, 0.12, 0.0);
+                            gizmos.line(p_n, p_e, link_col);
+                            gizmos.line(p_e, p_s, link_col);
+                            gizmos.line(p_s, p_w, link_col);
+                            gizmos.line(p_w, p_n, link_col);
+                        }
+                    }
+                }
+
+                // Scale preview footprints (cyan = active gizmo, amber = comparison slot)
+                for sp in resolve_traffic_scale_preview_poses(&state) {
+                    if sp.anim_id != anim.id {
+                        continue;
+                    }
+                    let yaw = sp.road_yaw_deg.to_radians();
+                    let fwd = Vec3::new(yaw.sin(), 0.0, yaw.cos());
+                    let right = Vec3::new(-fwd.z, 0.0, fwd.x);
+                    let half_l = (sp.visual_length_m * 0.5).max(0.75);
+                    let half_w = (sp.visual_width_m * 0.5).max(0.6);
+                    let base = Vec3::new(sp.world_pos.x, sp.world_pos.y + 0.14, sp.world_pos.z);
+                    let fl = base + fwd * half_l - right * half_w;
+                    let fr = base + fwd * half_l + right * half_w;
+                    let br = base - fwd * half_l + right * half_w;
+                    let bl = base - fwd * half_l - right * half_w;
+                    let box_col = if sp.is_active_gizmo {
+                        Color::srgb(0.22, 0.92, 0.98)
+                    } else {
+                        Color::srgb(0.98, 0.68, 0.16)
+                    };
+                    gizmos.line(fl, fr, box_col);
+                    gizmos.line(fr, br, box_col);
+                    gizmos.line(br, bl, box_col);
+                    gizmos.line(bl, fl, box_col);
                 }
                 continue;
             }

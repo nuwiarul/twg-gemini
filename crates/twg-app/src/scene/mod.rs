@@ -170,6 +170,10 @@ pub fn anim_primary_focus_lnglat(
             .and_then(|mid| markers.iter().find(|m| m.id == mid))
             .map(|m| (m.lng, m.lat));
     }
+    if twg_shared::camera_anim::is_camera_cinematic_anim(anim) {
+        let cfg = twg_shared::camera_anim::parse_camera_cinematic_config(anim);
+        return cfg.keyframes.first().map(|k| (k.lng, k.lat));
+    }
     if twg_shared::environment_anim::is_water_anim(anim) && !anim.geom.is_empty() {
         let n = anim.geom.len() as f64;
         let lng = anim.geom.iter().map(|p| p[0]).sum::<f64>() / n;

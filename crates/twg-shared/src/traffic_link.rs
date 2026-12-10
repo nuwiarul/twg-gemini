@@ -817,9 +817,23 @@ pub struct LinkTargetAvailability {
     pub slots: Vec<LinkTargetSlot>,
     /// `(boarding_anim_id, special_model_paths, has_both_special_and_regular_waiting)`
     pub special_rules: Vec<(Uuid, Vec<String>, bool)>,
+    /// `(boarding_anim_id, allowed_model_paths)` — empty vec means ALL vehicles allowed.
+    pub allowed_rules: Vec<(Uuid, Vec<String>)>,
 }
 
 impl LinkTargetAvailability {
+    pub fn model_is_allowed(&self, anim_id: Uuid, model_path: &str) -> bool {
+        let Some((_, paths)) = self.allowed_rules.iter().find(|(id, _)| *id == anim_id) else {
+            return true;
+        };
+        if paths.is_empty() {
+            return true;
+        }
+        paths
+            .iter()
+            .any(|p| crate::traffic_boarding::model_path_matches_filter(p, model_path))
+    }
+
     fn model_is_special(&self, anim_id: Uuid, model_path: &str) -> Option<bool> {
         let (_, paths, has_split) = self
             .special_rules
@@ -828,7 +842,11 @@ impl LinkTargetAvailability {
         if !has_split {
             return None;
         }
-        Some(paths.iter().any(|p| p.eq_ignore_ascii_case(model_path)))
+        Some(
+            paths
+                .iter()
+                .any(|p| crate::traffic_boarding::model_path_matches_filter(p, model_path)),
+        )
     }
 }
 
@@ -895,12 +913,63 @@ struct CompiledSourceLink {
     candidates: Vec<CompiledSourceCandidate>,
 }
 
+#[derive(Debug, Clone)]
+struct CorridorOpenTargetHint {
+    is_special: bool,
+    allowed_paths: Vec<String>,
+    special_paths: Vec<String>,
+    has_split: bool,
+    anim_load: usize,
+    is_open: bool,
+}
+
+impl CorridorOpenTargetHint {
+    fn accepts_model(&self, model_path: &str) -> bool {
+        if !self.allowed_paths.is_empty()
+            && !self
+                .allowed_paths
+                .iter()
+                .any(|p| crate::traffic_boarding::model_path_matches_filter(p, model_path))
+        {
+            return false;
+        }
+        if self.has_split {
+            let is_spec = self
+                .special_paths
+                .iter()
+                .any(|p| crate::traffic_boarding::model_path_matches_filter(p, model_path));
+            if self.is_special != is_spec {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct CorridorOpenHint {
-    has_open_regular: bool,
-    has_open_special: bool,
-    min_anim_load: usize,
+    targets: Vec<CorridorOpenTargetHint>,
     initialized: bool,
+}
+
+impl CorridorOpenHint {
+    fn accepts_model(&self, model_path: &str) -> bool {
+        if !self.initialized || self.targets.is_empty() {
+            return true;
+        }
+        self.targets.iter().any(|t| t.accepts_model(model_path))
+    }
+
+    fn open_load_for_model(&self, model_path: &str) -> Option<usize> {
+        if !self.initialized {
+            return Some(0);
+        }
+        self.targets
+            .iter()
+            .filter(|t| t.is_open && t.accepts_model(model_path))
+            .map(|t| t.anim_load)
+            .min()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1333,19 +1402,8 @@ impl TrafficLinkSimEngine {
             return false;
         };
         let len = entry.length_m.clamp(1.2, 24.0);
-        let is_motor_hint = {
-            let lower = format!(
-                "{} {}",
-                entry.name.to_lowercase(),
-                entry.model_path.to_lowercase()
-            );
-            lower.contains("motor")
-                || lower.contains("vespa")
-                || lower.contains("sepeda")
-                || lower.contains("bike")
-        };
 
-        let mut chosen: Option<(LinkVehicleStage, f64, bool, usize, usize, f64)> = None;
+        let mut chosen: Option<(LinkVehicleStage, f64, bool, bool, usize, usize, f64)> = None;
         for cand in &src.candidates {
             let Some((st, max_s_or_join)) = self.candidate_entry_free(si, cand, len) else {
                 continue;
@@ -1360,13 +1418,10 @@ impl TrafficLinkSimEngine {
                 _ => 0.0,
             };
             let hint = self.corridor_hints.get(ci).cloned().unwrap_or_default();
-            let has_open_target = if !hint.initialized {
-                true
-            } else if is_motor_hint {
-                hint.has_open_special || hint.has_open_regular
-            } else {
-                hint.has_open_regular || hint.has_open_special
-            };
+            let accepts_model = hint.accepts_model(&entry.model_path);
+            let open_load_opt = hint.open_load_for_model(&entry.model_path);
+            let has_open_target = open_load_opt.is_some();
+            let min_load = open_load_opt.unwrap_or(999);
             let queued_on_cor = self
                 .vehicles
                 .iter()
@@ -1378,14 +1433,16 @@ impl TrafficLinkSimEngine {
                 .count();
             let better = match chosen {
                 None => true,
-                Some((_, _, b_open, b_q, b_load, b_dist)) => {
+                Some((_, _, b_open, b_acc, b_q, b_load, b_dist)) => {
                     (has_open_target && !b_open)
                         || (has_open_target == b_open
-                            && (queued_on_cor < b_q
-                                || (queued_on_cor == b_q
-                                    && (hint.min_anim_load < b_load
-                                        || (hint.min_anim_load == b_load
-                                            && cand.dist_m < b_dist)))))
+                            && ((accepts_model && !b_acc)
+                                || (accepts_model == b_acc
+                                    && (queued_on_cor < b_q
+                                        || (queued_on_cor == b_q
+                                            && (min_load < b_load
+                                                || (min_load == b_load
+                                                    && cand.dist_m < b_dist)))))))
                 }
             };
             if better {
@@ -1393,13 +1450,14 @@ impl TrafficLinkSimEngine {
                     st,
                     init_s,
                     has_open_target,
+                    accepts_model,
                     queued_on_cor,
-                    hint.min_anim_load,
+                    min_load,
                     cand.dist_m,
                 ));
             }
         }
-        let Some((stage, init_s, _, _, _, _)) = chosen else {
+        let Some((stage, init_s, _, _, _, _, _)) = chosen else {
             return false;
         };
 
@@ -1570,6 +1628,9 @@ impl TrafficLinkSimEngine {
         let branch = t.exit_branches.get(corridor_idx)?.as_ref()?;
         // Only consider branches ahead of the vehicle (never force a backward U-turn!)
         if branch.branch_s + 1.5 < veh_s {
+            return None;
+        }
+        if !avail.model_is_allowed(t.anim_id, model_path) {
             return None;
         }
         if let Some(want_spec) = avail.model_is_special(t.anim_id, model_path)
@@ -1801,10 +1862,16 @@ impl TrafficLinkSimEngine {
         for s in &avail.slots {
             *anim_load.entry(s.anim_id).or_insert(0) += s.count;
         }
+        let mut multi_boarding = self.corridors.len() > 1;
+        if !multi_boarding {
+            let first_anim = self.targets.first().map(|tgt| tgt.anim_id);
+            multi_boarding =
+                first_anim.is_some_and(|fa| self.targets.iter().any(|tgt| tgt.anim_id != fa));
+        }
+        let allow_bridge_queue = !(self.cfg.allow_bidirectional_reroute && multi_boarding);
+        let _ = prio_compiled;
         for ci in 0..self.corridors.len() {
-            let mut open_reg = false;
-            let mut open_spec = false;
-            let mut min_load = usize::MAX;
+            let mut target_hints: Vec<CorridorOpenTargetHint> = Vec::new();
             for ti in 0..self.targets.len() {
                 let Some(br) = self.target_branch_for_corridor(ci, ti) else {
                     continue;
@@ -1829,23 +1896,41 @@ impl TrafficLinkSimEngine {
                             _ => {}
                         }
                     }
-                    let br_usable = br.bridge.as_ref().map(|b| (b.total_len - 2.0).max(0.0)).unwrap_or(0.0);
-                    let _ = prio_compiled;
-                    if (sl.free_m + br_usable) - inflight_m >= 2.2 + self.cfg.min_safe_gap_m {
-                        if t.is_special {
-                            open_spec = true;
-                        } else {
-                            open_reg = true;
-                        }
-                        let aload = anim_load.get(&t.anim_id).copied().unwrap_or(0);
-                        min_load = min_load.min(aload);
-                    }
+                    let br_usable = if allow_bridge_queue {
+                        br.bridge
+                            .as_ref()
+                            .map(|b| (b.total_len - 2.0).max(0.0))
+                            .unwrap_or(0.0)
+                    } else {
+                        0.0
+                    };
+                    let is_open = (sl.free_m + br_usable) - inflight_m
+                        >= 2.2 + self.cfg.min_safe_gap_m;
+                    let allowed_paths = avail
+                        .allowed_rules
+                        .iter()
+                        .find(|(id, _)| *id == t.anim_id)
+                        .map(|(_, p)| p.clone())
+                        .unwrap_or_default();
+                    let (special_paths, has_split) = avail
+                        .special_rules
+                        .iter()
+                        .find(|(id, _, _)| *id == t.anim_id)
+                        .map(|(_, p, s)| (p.clone(), *s))
+                        .unwrap_or_else(|| (Vec::new(), false));
+                    let aload = anim_load.get(&t.anim_id).copied().unwrap_or(0);
+                    target_hints.push(CorridorOpenTargetHint {
+                        is_special: t.is_special,
+                        allowed_paths,
+                        special_paths,
+                        has_split,
+                        anim_load: aload,
+                        is_open,
+                    });
                 }
             }
             if let Some(h) = self.corridor_hints.get_mut(ci) {
-                h.has_open_regular = open_reg;
-                h.has_open_special = open_spec;
-                h.min_anim_load = if min_load == usize::MAX { 999 } else { min_load };
+                h.targets = target_hints;
                 h.initialized = true;
             }
         }
@@ -1966,15 +2051,17 @@ impl TrafficLinkSimEngine {
                     if !any_waiting_ahead {
                         continue;
                     }
-                    if let Some(&rearmost_idx) = fwd_on_ci.first() {
-                        let rv = &self.vehicles[rearmost_idx];
-                        if rv.speed < 1.2 && chosen_targets[rearmost_idx].is_none() {
+                    // Check from rearmost forward vehicle toward front: the first stopped vehicle
+                    // that has an open compatible alternative Boarding U-turns into the return lane.
+                    for &cand_idx in &fwd_on_ci {
+                        let rv = &self.vehicles[cand_idx];
+                        if rv.speed < 1.2 && chosen_targets[cand_idx].is_none() {
                             if let Some(alt_cor) = self.find_alternative_open_target(
                                 ci,
                                 rv.s,
                                 &rv.entry.model_path,
                                 rv.length_m,
-                                rearmost_idx,
+                                cand_idx,
                                 av,
                                 &prio_compiled,
                             ) {
@@ -1987,17 +2074,21 @@ impl TrafficLinkSimEngine {
                                     (o.s - rv.s).abs() > (rv.length_m + o.length_m) * 0.5 + gap + 1.5
                                 });
                                 if rev_lane_clear {
-                                    self.vehicles[rearmost_idx].reversed = true;
-                                    self.vehicles[rearmost_idx].assigned_target = None;
-                                    self.vehicles[rearmost_idx].speed = 0.0;
-                                    self.vehicles[rearmost_idx].target_lateral_offset = 3.6;
-                                    self.vehicles[rearmost_idx].return_target_corridor = alt_cor;
-                                    waiting_slot_flags[rearmost_idx] = false;
-                                    next_target_lat[rearmost_idx] = 3.6;
+                                    self.vehicles[cand_idx].reversed = true;
+                                    self.vehicles[cand_idx].assigned_target = None;
+                                    self.vehicles[cand_idx].speed = 0.0;
+                                    self.vehicles[cand_idx].target_lateral_offset = 3.6;
+                                    self.vehicles[cand_idx].return_target_corridor = alt_cor;
+                                    waiting_slot_flags[cand_idx] = false;
+                                    next_target_lat[cand_idx] = 3.6;
                                     if let Some(cd) = self.uturn_cooldown.get_mut(ci) {
                                         *cd = 0.50;
                                     }
                                 }
+                                // Preserve strict back-to-front U-turn order among eligible vehicles:
+                                // if the rearmost eligible vehicle is momentarily waiting for `rev_lane_clear`,
+                                // do not let a vehicle further ahead cut in front of it!
+                                break;
                             }
                         }
                     }

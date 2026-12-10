@@ -1135,3 +1135,98 @@ fn empty_queue_depart_timeout_closes_ramp_and_departs_partially_loaded_ship() {
         eng.live_status()
     );
 }
+
+#[test]
+fn boarding_allowed_model_filter_restricts_standalone_spawn_and_external_entry() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let mut ship = BoardingVesselEntry::new("models/kapals/lcm.glb", "KMP LCM", 10);
+    ship.activity_mode = VesselActivityMode::LoadOnly;
+
+    let car = TrafficVehicleEntry {
+        model_path: "models/kendaraans/avanza.glb".into(),
+        name: "Avanza".into(),
+        scale: 1.0,
+        length_m: 4.5,
+        weight: 3.0,
+        rot_y_offset_deg: 0.0,
+    };
+    let motor = TrafficVehicleEntry {
+        model_path: "models/kendaraans/motor.glb".into(),
+        name: "Motor".into(),
+        scale: 1.0,
+        length_m: 2.2,
+        weight: 3.0,
+        rot_y_offset_deg: 0.0,
+    };
+    let big_truck = TrafficVehicleEntry {
+        model_path: "models/kendaraans/truk_tronton.glb".into(),
+        name: "Truk Tronton".into(),
+        scale: 1.0,
+        length_m: 10.5,
+        weight: 1.0,
+        rot_y_offset_deg: 0.0,
+    };
+
+    // Standalone LCM pier: only `truk_tronton.glb` is allowed into queue & boarding
+    let cfg = TrafficBoardingConfig {
+        target_mode: BoardingTargetMode::Vessel,
+        spawn_lanes: vec![BoardingLane::new(
+            "Spawn 1",
+            vec![pt(anchor, -120.0, 0.0), pt(anchor, -70.0, 0.0)],
+        )],
+        waiting_lanes: vec![BoardingLane::new(
+            "Biru 1",
+            vec![pt(anchor, -55.0, 0.0), pt(anchor, -10.0, 0.0)],
+        )],
+        entry_lanes: vec![BoardingLane::new(
+            "Merah 1",
+            vec![pt(anchor, -2.0, 0.0), pt(anchor, 12.0, 0.0)],
+        )],
+        vessel_arrival_geom: vec![pt(anchor, 20.0, -50.0), pt(anchor, 20.0, 0.0)],
+        vessel_departure_geom: vec![pt(anchor, 20.0, 0.0), pt(anchor, 20.0, 50.0)],
+        vehicle_pool: vec![car.clone(), motor.clone(), big_truck.clone()],
+        allowed_model_paths: vec!["models/kendaraans/truk_tronton.glb".into()],
+        vessel_pool: vec![ship],
+        vessel_start_docked: true,
+        vessel_ramp_delay_sec: 0.5,
+        prefill_waiting_queue: true,
+        ..Default::default()
+    };
+
+    let mut eng = TrafficBoardingSimEngine::new(&cfg, anchor);
+    let mut saw_trucks = false;
+    for step in 1..=80 {
+        eng.advance_to(step as f64 * 0.1, &[]);
+        for p in eng.active_poses() {
+            if p.model_path == "models/kapals/lcm.glb" {
+                continue;
+            }
+            saw_trucks = true;
+            assert_eq!(
+                p.model_path, "models/kendaraans/truk_tronton.glb",
+                "Disallowed vehicle '{}' entered standalone LCM boarding!",
+                p.model_path
+            );
+        }
+    }
+    assert!(saw_trucks, "Expected allowed trucks to populate LCM pier");
+
+    // External feed mode (e.g. from GateToBoarding): reject car & motor, accept big truck
+    let mut ext_cfg = cfg.clone();
+    ext_cfg.prefill_waiting_queue = false;
+    let mut ext_eng = TrafficBoardingSimEngine::new(&ext_cfg, anchor);
+    ext_eng.set_external_spawn_feed(true);
+
+    assert!(
+        !ext_eng.accept_external_waiting_vehicle(0, &car, 8.0, 0.0),
+        "LCM pier must reject sedan cars"
+    );
+    assert!(
+        !ext_eng.accept_external_waiting_vehicle(0, &motor, 8.0, 0.0),
+        "LCM pier must reject motorbikes"
+    );
+    assert!(
+        ext_eng.accept_external_waiting_vehicle(0, &big_truck, 8.0, 0.0),
+        "LCM pier must accept allowed heavy trucks"
+    );
+}

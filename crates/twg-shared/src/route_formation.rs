@@ -1216,6 +1216,9 @@ pub fn anim_is_playable(anim: &Anim, markers: &[Marker]) -> bool {
             .target_marker_id
             .is_some_and(|id| markers.iter().any(|m| m.id == id));
     }
+    if crate::camera_anim::is_camera_cinematic_anim(anim) {
+        return crate::camera_anim::parse_camera_cinematic_config(anim).has_playable_setup();
+    }
     if crate::environment_anim::is_water_anim(anim) {
         return anim.geom.len() >= 3;
     }

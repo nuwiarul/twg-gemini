@@ -1,7 +1,8 @@
 use twg_shared::geo::GeoAnchor;
 use twg_shared::traffic_anim::{TrafficLane, TrafficVehicleEntry};
 use twg_shared::traffic_corridor::{
-    CorridorFlowMode, CorridorLiveAction, TrafficCorridorConfig, TrafficCorridorSimEngine,
+    CorridorExternalTargetState, CorridorFlowMode, CorridorIncomingFeederSpec, CorridorLiveAction,
+    TrafficCorridorConfig, TrafficCorridorSimEngine,
 };
 use twg_shared::traffic_gate::{
     GateBoothLane, GatePresetKind, GateSimpleLane, TrafficGateConfig, TrafficGateSimEngine,
@@ -454,6 +455,336 @@ fn single_motor_only_gate_never_accepts_non_motor_vehicles_from_staging() {
         entered_motor_gate > 0,
         "Expected motorbikes to still enter motor-only Gate without being blocked by cars"
     );
+}
+
+fn vertical_line(x_m: f64, y0_m: f64, y1_m: f64) -> Vec<[f64; 3]> {
+    let deg_per_m = 1.0 / 111_000.0;
+    vec![
+        [114.435 + x_m * deg_per_m, -8.165 + y0_m * deg_per_m, 0.0],
+        [114.435 + x_m * deg_per_m, -8.165 + y1_m * deg_per_m, 0.0],
+    ]
+}
+
+#[test]
+fn corridor_t_junction_alternates_turns_in_batches_of_3_and_handles_empty_arm() {
+    let a = anchor();
+    let main_id = Uuid::new_v4();
+    let feeder_id = Uuid::new_v4();
+
+    let main_cfg = TrafficCorridorConfig {
+        lanes: vec![TrafficLane::new("Main", straight_line(0.0, 140.0, 0.0))],
+        vehicle_pool: vec![car_entry("main_car")],
+        min_speed_mps: 10.0,
+        max_speed_mps: 10.5,
+        allow_overtaking: false,
+        spawn_interval_sec: 0.9,
+        junction_batch_size: 3,
+        ..Default::default()
+    };
+    let feeder_cfg = TrafficCorridorConfig {
+        lanes: vec![TrafficLane::new("Feeder", vertical_line(70.0, -60.0, -2.0))],
+        vehicle_pool: vec![car_entry("feeder_car")],
+        min_speed_mps: 10.0,
+        max_speed_mps: 10.5,
+        allow_overtaking: false,
+        spawn_interval_sec: 0.9,
+        target_corridor_ids: vec![main_id],
+        junction_batch_size: 3,
+        ..Default::default()
+    };
+
+    let mut main_eng = TrafficCorridorSimEngine::new(&main_cfg, a);
+    let mut feeder_eng = TrafficCorridorSimEngine::new(&feeder_cfg, a);
+
+    let end_pt = feeder_eng.end_point_local(0).expect("feeder end");
+    let (target_li, join_s, _, _) = main_eng
+        .nearest_point_on_corridor(end_pt)
+        .expect("nearest point on main");
+    assert!(
+        join_s > 40.0 && join_s < 100.0,
+        "Expected mid-corridor T-junction near 70m, got join_s={join_s:.1}"
+    );
+
+    let mut feeder_merged = 0usize;
+    let mut main_events: Vec<(f64, CorridorLiveAction)> = Vec::new();
+    let mut paused_main = false;
+    let mut feeder_merged_after_main_empty = 0usize;
+
+    for step in 1..=350 {
+        let t = step as f64 * 0.1;
+        if step == 200 && !paused_main {
+            main_events.push((t, CorridorLiveAction::SetSpawnPaused { paused: true }));
+            paused_main = true;
+        }
+        let f_wait = feeder_eng.has_vehicle_waiting_for_exit();
+        let f_len = feeder_eng.front_exit_vehicle_len();
+        main_eng.sync_incoming_feeders(&[CorridorIncomingFeederSpec {
+            feeder_anim_id: feeder_id,
+            target_lane_idx: target_li,
+            join_s,
+            batch_size: 3,
+            feeder_waiting: f_wait,
+        }]);
+        let can_enter = main_eng.feeder_can_merge_now(feeder_id, target_li, join_s, f_len);
+        feeder_eng.set_external_corridor_targets(vec![CorridorExternalTargetState {
+            target_corridor_id: main_id,
+            target_lane_idx: target_li,
+            join_s,
+            can_enter_now: can_enter,
+            max_accept_len_m: if can_enter { f_len + 1.0 } else { 0.0 },
+            from_end_local: end_pt,
+        }]);
+
+        main_eng.advance_to(t, &main_events);
+        feeder_eng.advance_to(t, &[]);
+        for ch in feeder_eng.take_corridor_handoffs() {
+            assert!(main_eng.accept_from_feeder_corridor(
+                feeder_id,
+                ch.target_lane_idx,
+                ch.join_s,
+                &ch.entry,
+                ch.speed,
+                ch.overflow_s,
+                ch.from_end_local,
+            ));
+            feeder_merged += 1;
+            if step > 240 {
+                feeder_merged_after_main_empty += 1;
+            }
+        }
+    }
+
+    assert!(
+        feeder_merged >= 6,
+        "Feeder corridor must take turns merging into main T-junction, got feeder_merged={feeder_merged}"
+    );
+    assert!(
+        main_eng.live_status().total_exited >= 8,
+        "Main corridor must keep flowing & alternating with feeder, exited={}",
+        main_eng.live_status().total_exited
+    );
+    assert!(
+        feeder_merged_after_main_empty >= 3,
+        "When main arm empties out, feeder arm must automatically keep flowing, got {feeder_merged_after_main_empty}"
+    );
+}
+
+#[test]
+fn corridor_t_junction_under_jam_keeps_turn_order_and_never_overlaps() {
+    let a = anchor();
+    let main_id = Uuid::new_v4();
+    let feeder_id = Uuid::new_v4();
+
+    let main_cfg = TrafficCorridorConfig {
+        lanes: vec![TrafficLane::new("Main", straight_line(0.0, 120.0, 0.0))],
+        vehicle_pool: vec![car_entry("main_car")],
+        min_speed_mps: 9.0,
+        max_speed_mps: 9.5,
+        allow_overtaking: false,
+        spawn_interval_sec: 0.8,
+        initial_flow_mode: CorridorFlowMode::Hold,
+        hold_duration_sec: 3.0,
+        release_duration_sec: 2.5,
+        junction_batch_size: 3,
+        ..Default::default()
+    };
+    let feeder_cfg = TrafficCorridorConfig {
+        lanes: vec![TrafficLane::new("Feeder", vertical_line(60.0, -55.0, -2.0))],
+        vehicle_pool: vec![car_entry("feeder_car")],
+        min_speed_mps: 9.0,
+        max_speed_mps: 9.5,
+        allow_overtaking: false,
+        spawn_interval_sec: 0.8,
+        target_corridor_ids: vec![main_id],
+        junction_batch_size: 3,
+        ..Default::default()
+    };
+
+    let mut main_eng = TrafficCorridorSimEngine::new(&main_cfg, a);
+    let mut feeder_eng = TrafficCorridorSimEngine::new(&feeder_cfg, a);
+    let end_pt = feeder_eng.end_point_local(0).expect("feeder end");
+    let (target_li, join_s, _, _) = main_eng
+        .nearest_point_on_corridor(end_pt)
+        .expect("nearest point on main");
+
+    let mut feeder_merged = 0usize;
+    for step in 1..=350 {
+        let t = step as f64 * 0.1;
+        let f_wait = feeder_eng.has_vehicle_waiting_for_exit();
+        let f_len = feeder_eng.front_exit_vehicle_len();
+        main_eng.sync_incoming_feeders(&[CorridorIncomingFeederSpec {
+            feeder_anim_id: feeder_id,
+            target_lane_idx: target_li,
+            join_s,
+            batch_size: 3,
+            feeder_waiting: f_wait,
+        }]);
+        let can_enter = main_eng.feeder_can_merge_now(feeder_id, target_li, join_s, f_len);
+        feeder_eng.set_external_corridor_targets(vec![CorridorExternalTargetState {
+            target_corridor_id: main_id,
+            target_lane_idx: target_li,
+            join_s,
+            can_enter_now: can_enter,
+            max_accept_len_m: if can_enter { f_len + 1.0 } else { 0.0 },
+            from_end_local: end_pt,
+        }]);
+
+        main_eng.advance_to(t, &[]);
+        feeder_eng.advance_to(t, &[]);
+        for ch in feeder_eng.take_corridor_handoffs() {
+            if main_eng.accept_from_feeder_corridor(
+                feeder_id,
+                ch.target_lane_idx,
+                ch.join_s,
+                &ch.entry,
+                ch.speed,
+                ch.overflow_s,
+                ch.from_end_local,
+            ) {
+                feeder_merged += 1;
+            }
+        }
+        // Verify no two vehicles on Main corridor ever overlap physically
+        let poses = main_eng.active_poses();
+        for i in 0..poses.len() {
+            for j in (i + 1)..poses.len() {
+                if poses[i].fade_scale < 0.99 || poses[j].fade_scale < 0.99 {
+                    continue;
+                }
+                let dx = poses[i].x - poses[j].x;
+                let dz = poses[i].z - poses[j].z;
+                let dist = (dx * dx + dz * dz).sqrt();
+                assert!(
+                    dist > 3.5,
+                    "Vehicles overlapped at jammed T-junction at t={t:.1}s: dist={dist:.2}m"
+                );
+            }
+        }
+    }
+
+    assert!(
+        feeder_merged >= 3,
+        "Feeder must still merge fairly during jammed Hold/Release cycles, got feeder_merged={feeder_merged}"
+    );
+}
+
+#[test]
+fn corridor_live_play_controls_adjust_spawn_interval_speed_and_pause_drain() {
+    let cfg = TrafficCorridorConfig {
+        lanes: vec![TrafficLane::new("Lane 1", straight_line(0.0, 90.0, 0.0))],
+        vehicle_pool: vec![car_entry("avanza")],
+        min_speed_mps: 5.0,
+        max_speed_mps: 5.5,
+        allow_overtaking: false,
+        spawn_interval_sec: 4.0,
+        initial_flow_mode: CorridorFlowMode::Smooth,
+        ..Default::default()
+    };
+    let mut eng = TrafficCorridorSimEngine::new(&cfg, anchor());
+
+    // Phase 1: Live-accelerate spawn interval to 0.4s & speed to 13..14 m/s while holding at end
+    let mut events = vec![
+        (1.0, CorridorLiveAction::SetFlowMode { mode: CorridorFlowMode::Hold }),
+        (1.0, CorridorLiveAction::SetSpawnInterval { interval_sec: 0.4 }),
+        (
+            1.0,
+            CorridorLiveAction::SetSpeedRange {
+                min_speed_mps: 13.0,
+                max_speed_mps: 14.0,
+            },
+        ),
+    ];
+    for step in 1..=70 {
+        eng.advance_to(step as f64 * 0.1, &events);
+    }
+    let st_fast = eng.live_status();
+    assert!((st_fast.spawn_interval_sec - 0.4).abs() < 1e-6);
+    assert!((st_fast.min_speed_mps - 13.0).abs() < 1e-6);
+    assert!((st_fast.max_speed_mps - 14.0).abs() < 1e-6);
+    assert!(
+        st_fast.active_vehicles >= 5,
+        "Lowering live spawn interval to 0.4s should rapidly fill the corridor, got {}",
+        st_fast.active_vehicles
+    );
+
+    // Phase 2: Switch to Smooth + Pause Spawn (Kuras) -> corridor must drain to 0 vehicles
+    events.push((7.1, CorridorLiveAction::SetFlowMode { mode: CorridorFlowMode::Smooth }));
+    events.push((7.1, CorridorLiveAction::SetSpawnPaused { paused: true }));
+    for step in 71..=250 {
+        eng.advance_to(step as f64 * 0.1, &events);
+    }
+    let st_drained = eng.live_status();
+    assert!(st_drained.spawn_paused);
+    assert_eq!(
+        st_drained.active_vehicles, 0,
+        "Paused spawn (Kuras) + Smooth mode must drain corridor completely to 0 vehicles, got {}",
+        st_drained.active_vehicles
+    );
+}
+
+#[test]
+fn corridor_never_overtakes_stopped_hold_queue_and_respects_live_overtake_checkbox() {
+    let cfg = TrafficCorridorConfig {
+        lanes: vec![TrafficLane::new("Lane 1", straight_line(0.0, 120.0, 0.0))],
+        vehicle_pool: vec![car_entry("avanza")],
+        min_speed_mps: 5.0,
+        max_speed_mps: 16.0,
+        allow_overtaking: true,
+        spawn_interval_sec: 0.7,
+        initial_flow_mode: CorridorFlowMode::Hold,
+        hold_duration_sec: 40.0, // Keep held so a long stopped queue (> 40m) forms!
+        release_duration_sec: 5.0,
+        ..Default::default()
+    };
+    let mut eng = TrafficCorridorSimEngine::new(&cfg, anchor());
+
+    // Let a stopped queue of >= 6 vehicles form at the end of the corridor; once the queue is
+    // established (t >= 14.0s), approaching faster cars MUST NOT overtake the stopped queue!
+    for step in 1..=260 {
+        let t = step as f64 * 0.1;
+        eng.advance_to(t, &[]);
+        if step >= 160 {
+            for p in eng.active_poses() {
+                if p.speed_mps < 2.0 {
+                    assert!(
+                        p.z.abs() < 0.8,
+                        "Stopped queued vehicle should stay on main lane (not stuck on overtake shoulder!), got z={:.2} at t={t:.1}s",
+                        p.z
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        eng.live_status().active_vehicles >= 6,
+        "Expected long stopped queue of >= 6 vehicles, got {}",
+        eng.live_status().active_vehicles
+    );
+
+    // Live checkbox test: disable overtaking during free-flowing Smooth mode -> zero overtaking!
+    let smooth_cfg = TrafficCorridorConfig {
+        lanes: vec![TrafficLane::new("Lane 1", straight_line(0.0, 180.0, 0.0))],
+        vehicle_pool: vec![car_entry("avanza")],
+        min_speed_mps: 5.0,
+        max_speed_mps: 16.0,
+        allow_overtaking: true,
+        spawn_interval_sec: 0.9,
+        initial_flow_mode: CorridorFlowMode::Smooth,
+        ..Default::default()
+    };
+    let mut smooth_eng = TrafficCorridorSimEngine::new(&smooth_cfg, anchor());
+    let events = vec![(0.0, CorridorLiveAction::SetAllowOvertaking { allow: false })];
+    for step in 1..=200 {
+        smooth_eng.advance_to(step as f64 * 0.1, &events);
+        assert!(!smooth_eng.live_status().allow_overtaking);
+        for p in smooth_eng.active_poses() {
+            assert!(
+                p.z.abs() < 0.15,
+                "Expected zero overtaking when live 'Izinkan Menyalip' is unchecked, got z={:.2}",
+                p.z
+            );
+        }
+    }
 }
 
 

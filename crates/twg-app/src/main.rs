@@ -1496,6 +1496,7 @@ fn process_net_events_system(
                 let is_audio = twg_shared::audio_anim::is_audio_anim(&a);
                 let is_billboard = twg_shared::billboard_anim::is_billboard_anim(&a);
                 let is_camera = twg_shared::camera_anim::is_camera_anim(&a);
+                let is_camera_cinematic = twg_shared::camera_anim::is_camera_cinematic_anim(&a);
                 let is_environment = twg_shared::environment_anim::is_environment_anim(&a);
                 let is_particle = twg_shared::particle_anim::is_particle_anim(&a);
                 let is_traffic = twg_shared::traffic_anim::is_traffic_anim(&a);
@@ -1584,9 +1585,19 @@ fn process_net_events_system(
                         "Billboard / Videotron '{anim_name}' dipasang — pilih Gambar/Video di Inspector, atau geser/putar/skala via Gizmo (2: Move, 3: Rotate, 4: Scale)!"
                     ));
                 } else if is_camera {
-                    state.status_banner = Some(format!(
-                        "Animasi Kamera '{anim_name}' dibuat — atur posisi, zoom, pitch, bearing atau objek target di Inspector!"
-                    ));
+                    if is_camera_cinematic && state.cinematic_add_point_on_next_create {
+                        state.cinematic_add_point_on_next_create = false;
+                        state.cinematic_add_point_for_anim_id = Some(anim_id);
+                        state.tool_mode = ToolMode::AddCameraCinematicPoint;
+                        state.status_banner = Some(format!(
+                            "Camera Cinematic '{anim_name}' dibuat — Klik titik-titik jalur di peta 3D (Esc selesai)."
+                        ));
+                    } else {
+                        state.cinematic_add_point_on_next_create = false;
+                        state.status_banner = Some(format!(
+                            "Animasi Kamera '{anim_name}' dibuat — atur posisi, zoom, pitch, bearing atau titik jalur di Inspector!"
+                        ));
+                    }
                 } else if is_environment {
                     state.status_banner = Some(format!(
                         "Simulasi Lingkungan '{anim_name}' dibuat — atur ombak, ketinggian air, intensitas hujan, angin & petir di Inspector!"

@@ -180,6 +180,8 @@ pub fn playback_system(
                 | ToolMode::PickPointerMarker
                 | ToolMode::PickSpawnHideMarker
                 | ToolMode::PickCameraFollowMarker
+                | ToolMode::AddCameraCinematicPoint
+                | ToolMode::PickCameraCinematicPoi
                 | ToolMode::PickModelActionMarker
                 | ToolMode::PickDialogSpeaker
                 | ToolMode::PlaceParticle

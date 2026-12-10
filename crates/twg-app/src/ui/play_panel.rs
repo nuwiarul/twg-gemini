@@ -2683,6 +2683,189 @@ pub fn draw_play_animation_panel(
                                                     ));
                                                 }
                                             });
+                                            ui.add_space(4.0);
+                                            let mut spawn_paused = tc_live
+                                                .as_ref()
+                                                .is_some_and(|s| s.spawn_paused);
+                                            let pause_col = if spawn_paused {
+                                                egui::Color32::from_rgb(251, 146, 60)
+                                            } else {
+                                                egui::Color32::from_rgb(203, 213, 225)
+                                            };
+                                            if ui
+                                                .checkbox(
+                                                    &mut spawn_paused,
+                                                    egui::RichText::new("Stop Spawn Sementara (Kuras)")
+                                                        .size(10.5)
+                                                        .color(pause_col),
+                                                )
+                                                .on_hover_text(
+                                                    "Hentikan sementara spawn kendaraan baru untuk menguras antrean di jalur ini",
+                                                )
+                                                .changed()
+                                            {
+                                                action_corridor_live = Some((
+                                                    anim.id,
+                                                    CorridorLiveAction::SetSpawnPaused {
+                                                        paused: spawn_paused,
+                                                    },
+                                                ));
+                                            }
+                                            let mut allow_overtake = tc_live
+                                                .as_ref()
+                                                .map(|s| s.allow_overtaking)
+                                                .unwrap_or_else(|| {
+                                                    tc_cfg
+                                                        .as_ref()
+                                                        .map(|c| c.allow_overtaking)
+                                                        .unwrap_or(true)
+                                                });
+                                            let overtake_col = if allow_overtake {
+                                                egui::Color32::from_rgb(134, 239, 172)
+                                            } else {
+                                                egui::Color32::from_rgb(148, 163, 184)
+                                            };
+                                            if ui
+                                                .checkbox(
+                                                    &mut allow_overtake,
+                                                    egui::RichText::new("Izinkan Menyalip")
+                                                        .size(10.5)
+                                                        .color(overtake_col),
+                                                )
+                                                .on_hover_text(
+                                                    "Aktifkan/matikan izin menyalip saat Play (otomatis tetap antre rapi 1 baris saat mendekati ekor macet/tahan)",
+                                                )
+                                                .changed()
+                                            {
+                                                action_corridor_live = Some((
+                                                    anim.id,
+                                                    CorridorLiveAction::SetAllowOvertaking {
+                                                        allow: allow_overtake,
+                                                    },
+                                                ));
+                                            }
+                                            let mut live_int = tc_live
+                                                .as_ref()
+                                                .map(|s| s.spawn_interval_sec as f32)
+                                                .unwrap_or_else(|| {
+                                                    tc_cfg
+                                                        .as_ref()
+                                                        .map(|c| c.spawn_interval_sec as f32)
+                                                        .unwrap_or(1.6)
+                                                });
+                                            let prev_int = live_int;
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    egui::RichText::new("Interval Spawn:")
+                                                        .size(10.0)
+                                                        .color(egui::Color32::from_rgb(186, 230, 253)),
+                                                )
+                                                .on_hover_text(
+                                                    "Perkecil nilai (mis. 0.4 dtk) agar kendaraan cepat memenuhi antrean saat mode TAHAN",
+                                                );
+                                                numeric_spinner_f32_w(
+                                                    ui,
+                                                    ("pp_tc_int", anim.id),
+                                                    &mut live_int,
+                                                    92.0,
+                                                    SpinnerConfig {
+                                                        min: 0.25,
+                                                        max: 30.0,
+                                                        step: 0.2,
+                                                        drag_speed: 0.08,
+                                                        decimals: 2,
+                                                        suffix: " dtk",
+                                                        wrap_around: false,
+                                                    },
+                                                );
+                                            });
+                                            if (live_int - prev_int).abs() > 1e-4 {
+                                                action_corridor_live = Some((
+                                                    anim.id,
+                                                    CorridorLiveAction::SetSpawnInterval {
+                                                        interval_sec: live_int as f64,
+                                                    },
+                                                ));
+                                            }
+                                            let mut live_min = tc_live
+                                                .as_ref()
+                                                .map(|s| s.min_speed_mps as f32)
+                                                .unwrap_or_else(|| {
+                                                    tc_cfg
+                                                        .as_ref()
+                                                        .map(|c| c.min_speed_mps as f32)
+                                                        .unwrap_or(6.0)
+                                                });
+                                            let mut live_max = tc_live
+                                                .as_ref()
+                                                .map(|s| s.max_speed_mps as f32)
+                                                .unwrap_or_else(|| {
+                                                    tc_cfg
+                                                        .as_ref()
+                                                        .map(|c| c.max_speed_mps as f32)
+                                                        .unwrap_or(13.5)
+                                                });
+                                            let (prev_min, prev_max) = (live_min, live_max);
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    egui::RichText::new("Kec. Min:")
+                                                        .size(10.0)
+                                                        .color(egui::Color32::from_rgb(148, 163, 184)),
+                                                );
+                                                numeric_spinner_f32_w(
+                                                    ui,
+                                                    ("pp_tc_min", anim.id),
+                                                    &mut live_min,
+                                                    74.0,
+                                                    SpinnerConfig {
+                                                        min: 1.0,
+                                                        max: 50.0,
+                                                        step: 0.5,
+                                                        drag_speed: 0.15,
+                                                        decimals: 1,
+                                                        suffix: " m/s",
+                                                        wrap_around: false,
+                                                    },
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new("Max:")
+                                                        .size(10.0)
+                                                        .color(egui::Color32::from_rgb(148, 163, 184)),
+                                                );
+                                                numeric_spinner_f32_w(
+                                                    ui,
+                                                    ("pp_tc_max", anim.id),
+                                                    &mut live_max,
+                                                    74.0,
+                                                    SpinnerConfig {
+                                                        min: 1.0,
+                                                        max: 60.0,
+                                                        step: 0.5,
+                                                        drag_speed: 0.15,
+                                                        decimals: 1,
+                                                        suffix: " m/s",
+                                                        wrap_around: false,
+                                                    },
+                                                );
+                                            });
+                                            if (live_min - prev_min).abs() > 1e-4
+                                                || (live_max - prev_max).abs() > 1e-4
+                                            {
+                                                if live_max < live_min {
+                                                    if (live_min - prev_min).abs() > 1e-4 {
+                                                        live_max = live_min;
+                                                    } else {
+                                                        live_min = live_max;
+                                                    }
+                                                }
+                                                action_corridor_live = Some((
+                                                    anim.id,
+                                                    CorridorLiveAction::SetSpeedRange {
+                                                        min_speed_mps: live_min as f64,
+                                                        max_speed_mps: live_max as f64,
+                                                    },
+                                                ));
+                                            }
                                             if let Some(st) = &tc_live {
                                                 let phase_txt = if st.flow_mode == CorridorFlowMode::Hold {
                                                     if st.is_holding_now {
@@ -2693,14 +2876,21 @@ pub fn draw_play_animation_panel(
                                                 } else {
                                                     "Mengalir Lancar".to_string()
                                                 };
-                                                let dst_txt = if st.external_exit_sink {
+                                                let pause_txt = if st.spawn_paused {
+                                                    "  •  KURAS"
+                                                } else {
+                                                    ""
+                                                };
+                                                let dst_txt = if st.has_corridor_targets {
+                                                    " -> Koridor"
+                                                } else if st.external_exit_sink {
                                                     " -> Gate Pelabuhan"
                                                 } else {
                                                     ""
                                                 };
                                                 ui.label(
                                                     egui::RichText::new(format!(
-                                                        "{phase_txt}  •  Aktif: {}  •  Keluar: {}{dst_txt}",
+                                                        "{phase_txt}{pause_txt}  •  Aktif: {}  •  Keluar: {}{dst_txt}",
                                                         st.active_vehicles, st.total_exited
                                                     ))
                                                     .size(10.0)

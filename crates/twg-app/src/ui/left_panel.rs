@@ -2755,6 +2755,8 @@ fn draw_layers_tab(
                     };
                     let (tag_txt, tag_col) = if twg_shared::camera_anim::is_camera_static_anim(a) {
                         ("[STATIC]", egui::Color32::from_rgb(56, 189, 248))
+                    } else if twg_shared::camera_anim::is_camera_cinematic_anim(a) {
+                        ("[CINEMATIC]", egui::Color32::from_rgb(196, 181, 253))
                     } else {
                         ("[FOLLOW]", egui::Color32::from_rgb(52, 211, 153))
                     };
@@ -6300,6 +6302,8 @@ fn draw_ordered_animation_list(
                     AnimCategory::Camera => {
                         if twg_shared::camera_anim::is_camera_static_anim(a) {
                             ("STATIC CAM", egui::Color32::from_rgb(2, 132, 199))
+                        } else if twg_shared::camera_anim::is_camera_cinematic_anim(a) {
+                            ("CINEMATIC", egui::Color32::from_rgb(124, 58, 237))
                         } else {
                             ("FOLLOW CAM", egui::Color32::from_rgb(5, 150, 105))
                         }

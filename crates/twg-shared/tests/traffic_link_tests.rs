@@ -372,6 +372,7 @@ fn gate_to_boarding_yields_at_crossing_giving_priority_to_unload_lane() {
             free_m: 30.0,
         }],
         special_rules: vec![(board_id, Vec::new(), false)],
+        ..Default::default()
     };
 
     // Priority Unload / UnloadMerge lane runs West-East at x = 0..40, z = 0 (crosses x = 20 at prio_s = 20.0)
@@ -533,6 +534,7 @@ fn crossing_queue_across_multiple_blue_exit_bridges_never_overlaps() {
             },
         ],
         special_rules: vec![(board_id, Vec::new(), false)],
+        ..Default::default()
     };
 
     // Unload lane crosses right through the ExitBridge fan-out at x = 50!
@@ -635,6 +637,7 @@ fn gate_barrier_stays_closed_when_downstream_queue_is_full_until_cleared() {
             free_m: 0.0,
         }],
         special_rules: vec![(board_id, Vec::new(), false)],
+        ..Default::default()
     };
 
     let mut saw_hold_and_closed = false;
@@ -678,6 +681,7 @@ fn gate_barrier_stays_closed_when_downstream_queue_is_full_until_cleared() {
             free_m: 200.0,
         }],
         special_rules: vec![(board_id, Vec::new(), false)],
+        ..Default::default()
     };
 
     let mut saw_reopened = false;
@@ -913,6 +917,7 @@ fn two_boarding_targets_branch_from_nearest_corridor_point_without_detour() {
                 (board1_id, Vec::new(), false),
                 (board2_id, Vec::new(), false),
             ],
+            ..Default::default()
         };
         link_eng.advance_to(t, Some(&avail), &[]);
         for p in link_eng.active_poses() {
@@ -1019,6 +1024,7 @@ fn gate_to_boarding_regular_vehicles_bypass_stopped_special_motorbike() {
             },
         ],
         special_rules: vec![(board_id, vec!["motor.glb".into()], false)],
+        ..Default::default()
     };
 
     // Inject 1 motorbike first so it reaches and stops near the end of the corridor
@@ -1139,6 +1145,7 @@ fn gate_to_boarding_two_way_uturn_back_to_front_reroutes_to_empty_boarding() {
                 (board1_id, Vec::new(), false),
                 (board2_id, Vec::new(), false),
             ],
+            ..Default::default()
         };
         link_eng.advance_to(t, Some(&avail), &[]);
 
@@ -1262,6 +1269,7 @@ fn gate_to_boarding_source_reroutes_to_empty_corridor_when_primary_congested() {
                 (board1_id, Vec::new(), false),
                 (board2_id, Vec::new(), false),
             ],
+            ..Default::default()
         };
         link_eng.advance_to(t, Some(&avail), &[]);
         for d in link_eng.take_delivered_vehicles() {
@@ -1275,5 +1283,133 @@ fn gate_to_boarding_source_reroutes_to_empty_corridor_when_primary_congested() {
     assert_eq!(
         b2_delivered, 4,
         "Exiting gate vehicles should reroute to uncongested Corridor 1 (Boarding 2) instead of piling up into full Boarding 1, got b2_delivered={b2_delivered}"
+    );
+}
+
+#[test]
+fn gate_to_boarding_lcm_pier_filter_accepts_only_trucks_and_blocks_cars() {
+    let anchor = GeoAnchor::new(115.20, -8.74);
+    let gate_id = Uuid::new_v4();
+    let reg_board_id = Uuid::new_v4();
+    let lcm_board_id = Uuid::new_v4();
+
+    let big_truck = TrafficVehicleEntry {
+        model_path: "models/kendaraans/truk_tronton.glb".into(),
+        name: "Truk Tronton".into(),
+        scale: 1.0,
+        length_m: 10.0,
+        weight: 1.0,
+        rot_y_offset_deg: 0.0,
+    };
+
+    // Corridor 0 -> Dermaga Reguler (all vehicles, currently FULL)
+    // Corridor 1 -> Dermaga LCM (ONLY `truk_tronton.glb`, currently EMPTY)
+    let link_cfg = TrafficLinkConfig {
+        mode: TrafficLinkMode::GateToBoarding,
+        source_anim_ids: vec![gate_id],
+        target_anim_ids: vec![reg_board_id, lcm_board_id],
+        corridor_lanes: vec![
+            BoardingLane::new("Corridor Reg", vec![pt(anchor, 0.0, 0.0), pt(anchor, 55.0, 0.0)]),
+            BoardingLane::new(
+                "Corridor LCM",
+                vec![pt(anchor, 0.0, 22.0), pt(anchor, 55.0, 22.0)],
+            ),
+        ],
+        cruise_speed_mps: 10.0,
+        min_safe_gap_m: 2.0,
+        allow_bidirectional_reroute: true,
+        ..Default::default()
+    };
+
+    let topo = TrafficLinkTopology {
+        sources: vec![LinkSourcePort {
+            anim_id: gate_id,
+            port_idx: 0,
+            poly_pts: vec![[-16.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+        }],
+        targets: vec![
+            LinkTargetPort {
+                anim_id: reg_board_id,
+                wait_idx: 0,
+                is_special: false,
+                poly_pts: vec![[55.0, 0.0, -8.0], [55.0, 0.0, -35.0]],
+            },
+            LinkTargetPort {
+                anim_id: lcm_board_id,
+                wait_idx: 0,
+                is_special: false,
+                poly_pts: vec![[55.0, 0.0, 30.0], [55.0, 0.0, 58.0]],
+            },
+        ],
+    };
+
+    let mut link_eng = TrafficLinkSimEngine::new(&link_cfg, &topo, anchor);
+    let queue_to_inject = vec![car_entry(), big_truck.clone(), car_entry(), big_truck.clone()];
+    let mut next_idx = 0usize;
+    let mut lcm_trucks = 0usize;
+    let mut lcm_non_trucks = 0usize;
+
+    for step in 1..=450 {
+        let t = step as f64 * 0.1;
+        let avail = LinkTargetAvailability {
+            slots: vec![
+                // Dermaga Reguler is FULL
+                LinkTargetSlot {
+                    anim_id: reg_board_id,
+                    wait_idx: 0,
+                    is_special: false,
+                    count: 6,
+                    free_m: 0.0,
+                },
+                // Dermaga LCM has plenty of room
+                LinkTargetSlot {
+                    anim_id: lcm_board_id,
+                    wait_idx: 0,
+                    is_special: false,
+                    count: lcm_trucks,
+                    free_m: 80.0 - (lcm_trucks as f64 * 12.0),
+                },
+            ],
+            special_rules: vec![
+                (reg_board_id, Vec::new(), false),
+                (lcm_board_id, Vec::new(), false),
+            ],
+            allowed_rules: vec![
+                (reg_board_id, Vec::new()),
+                (lcm_board_id, vec!["models/kendaraans/truk_tronton.glb".into()]),
+            ],
+        };
+        if step >= 2 && next_idx < queue_to_inject.len() && !link_eng.is_source_blocked(gate_id, 0)
+        {
+            if link_eng.accept_from_source(
+                gate_id,
+                0,
+                queue_to_inject[next_idx].clone(),
+                9.0,
+                0.0,
+            ) {
+                next_idx += 1;
+            }
+        }
+        link_eng.advance_to(t, Some(&avail), &[]);
+        for d in link_eng.take_delivered_vehicles() {
+            if d.target_anim_id == lcm_board_id {
+                if d.entry.model_path == big_truck.model_path {
+                    lcm_trucks += 1;
+                } else {
+                    lcm_non_trucks += 1;
+                }
+            }
+        }
+    }
+
+    assert_eq!(next_idx, 4, "All 4 test vehicles should enter from gate");
+    assert_eq!(
+        lcm_non_trucks, 0,
+        "Non-truck vehicles must NEVER enter LCM pier even when Regular pier is full!"
+    );
+    assert_eq!(
+        lcm_trucks, 2,
+        "Both heavy trucks should route directly into the open LCM pier, got lcm_trucks={lcm_trucks}"
     );
 }

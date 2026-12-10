@@ -4445,6 +4445,7 @@ pub fn selection_gizmo_system(
                 | ToolMode::PickPointerMarker
                 | ToolMode::PickSpawnHideMarker
                 | ToolMode::PickCameraFollowMarker
+                | ToolMode::PickCameraCinematicPoi
                 | ToolMode::PickModelActionMarker
                 | ToolMode::PickDialogSpeaker
                 | ToolMode::PickVolcanoTerrain
@@ -5213,6 +5214,18 @@ pub fn map_interaction_system(
                 state.status_banner = Some("Pemilihan objek target Camera Follow dibatalkan.".into());
                 return;
             }
+            if state.tool_mode == ToolMode::AddCameraCinematicPoint {
+                state.cinematic_add_point_for_anim_id = None;
+                state.tool_mode = ToolMode::Select;
+                state.status_banner = Some("Mode tambah titik Camera Cinematic selesai.".into());
+                return;
+            }
+            if state.tool_mode == ToolMode::PickCameraCinematicPoi {
+                state.picking_camera_cinematic_poi_for_anim_id = None;
+                state.tool_mode = ToolMode::Select;
+                state.status_banner = Some("Pemilihan target POI Camera Cinematic dibatalkan.".into());
+                return;
+            }
             if state.tool_mode == ToolMode::PickVolcanoTerrain {
                 state.picking_volcano_terrain_for_anim_id = None;
                 state.picking_volcano_create_immediately = false;
@@ -5836,6 +5849,7 @@ pub fn map_interaction_system(
                     | ToolMode::PickPointerMarker
                     | ToolMode::PickSpawnHideMarker
                     | ToolMode::PickCameraFollowMarker
+                    | ToolMode::PickCameraCinematicPoi
                     | ToolMode::PickModelActionMarker
                     | ToolMode::PickDialogSpeaker
                     | ToolMode::PickVolcanoTerrain
@@ -5899,6 +5913,7 @@ pub fn map_interaction_system(
                     | ToolMode::PickPointerMarker
                     | ToolMode::PickSpawnHideMarker
                     | ToolMode::PickCameraFollowMarker
+                    | ToolMode::PickCameraCinematicPoi
                     | ToolMode::PickModelActionMarker
                     | ToolMode::PickDialogSpeaker
                     | ToolMode::PickTsunamiObject
@@ -7630,6 +7645,138 @@ pub fn map_interaction_system(
                         Some(marker_id),
                     );
                 }
+                state.tool_mode = ToolMode::Select;
+                gizmo_state.suppress_camera_pan = true;
+            }
+        }
+        ToolMode::AddCameraCinematicPoint => {
+            if playback.play_test_mode {
+                return;
+            }
+            if let Some(hit) = hit_opt
+                && let Some(anim_id) = state.cinematic_add_point_for_anim_id
+            {
+                let (lng, lat, _) = state.geo_anchor.local_to_lng_lat_alt([hit.x, 0.0, hit.z]);
+                if let Some(anim) = state.anims.iter_mut().find(|a| a.id == anim_id) {
+                    let mut cfg = twg_shared::camera_anim::parse_camera_cinematic_config(anim);
+                    let prev = cfg.keyframes.last().cloned();
+                    let kf = twg_shared::camera_anim::CameraCinematicKeyframe {
+                        lng: (lng * 1_000_000.0).round() / 1_000_000.0,
+                        lat: (lat * 1_000_000.0).round() / 1_000_000.0,
+                        target_altitude_m: prev.as_ref().map(|p| p.target_altitude_m).unwrap_or(0.0),
+                        distance_m: prev.as_ref().map(|p| p.distance_m).unwrap_or(200.0),
+                        pitch_deg: prev.as_ref().map(|p| p.pitch_deg).unwrap_or(48.0),
+                        bearing_deg: prev.as_ref().map(|p| p.bearing_deg).unwrap_or(0.0),
+                        duration_sec: prev.as_ref().map(|p| p.duration_sec).unwrap_or(4.0),
+                        ..Default::default()
+                    };
+                    cfg.keyframes.push(kf);
+                    let total_pts = cfg.keyframes.len();
+                    twg_shared::camera_anim::write_camera_cinematic_config(anim, &cfg);
+                    let updated = anim.clone();
+                    state.selected = SelectedEntity::Anim(anim_id);
+                    state.anim_edit = Some(updated.clone());
+                    state.marker_edit = None;
+                    state.building_edit = None;
+                    state.line_edit = None;
+                    state.text_edit = None;
+                    state.dirty_anim_ids.insert(anim_id);
+                    if !state.offline_preview
+                        && let Some(auth) = current_auth(&state)
+                    {
+                        api.send(ApiCommand::UpdateAnim {
+                            auth,
+                            id: anim_id,
+                            req: UpdateAnimRequest {
+                                marker_id: updated.marker_id,
+                                name: updated.name.clone(),
+                                anim_type: updated.anim_type,
+                                sort_order: updated.sort_order,
+                                speed: updated.speed,
+                                duration_sec: updated.duration_sec,
+                                replay: updated.replay,
+                                autoplay: updated.autoplay,
+                                geom: updated.geom,
+                                data: updated.data,
+                                allowed_user_ids: None,
+                            },
+                        });
+                    }
+                    state.status_banner = Some(format!(
+                        "Titik #{total_pts} ditambahkan ke '{}' — klik titik berikutnya atau Esc untuk selesai.",
+                        updated.name
+                    ));
+                    gizmo_state.suppress_camera_pan = true;
+                }
+            }
+        }
+        ToolMode::PickCameraCinematicPoi => {
+            if playback.play_test_mode {
+                return;
+            }
+            let picked_marker = match gizmo_state.hovered_entity {
+                Some(SelectedEntity::Marker(mid)) => state
+                    .markers
+                    .iter()
+                    .find(|m| m.id == mid)
+                    .map(|m| (m.id, m.name.clone())),
+                _ => None,
+            };
+            let ground_lnglat = hit_opt
+                .map(|hit| state.geo_anchor.local_to_lng_lat_alt([hit.x, 0.0, hit.z]));
+            if (picked_marker.is_some() || ground_lnglat.is_some())
+                && let Some(anim_id) = state.picking_camera_cinematic_poi_for_anim_id.take()
+                && let Some(anim) = state.anims.iter_mut().find(|a| a.id == anim_id)
+            {
+                let mut cfg = twg_shared::camera_anim::parse_camera_cinematic_config(anim);
+                let desc = if let Some((mid, mname)) = picked_marker {
+                    cfg.poi_marker_id = Some(mid);
+                    format!("objek '{mname}'")
+                } else if let Some((lng, lat, _)) = ground_lnglat {
+                    cfg.poi_marker_id = None;
+                    cfg.poi_lng = (lng * 1_000_000.0).round() / 1_000_000.0;
+                    cfg.poi_lat = (lat * 1_000_000.0).round() / 1_000_000.0;
+                    cfg.poi_alt_m = 0.0;
+                    format!("koordinat ({:.5}, {:.5})", cfg.poi_lat, cfg.poi_lng)
+                } else {
+                    String::new()
+                };
+                cfg.orientation_mode =
+                    twg_shared::camera_anim::CameraCinematicOrientationMode::LookAtPoint;
+                twg_shared::camera_anim::write_camera_cinematic_config(anim, &cfg);
+                let updated = anim.clone();
+                state.selected = SelectedEntity::Anim(anim_id);
+                state.anim_edit = Some(updated.clone());
+                state.marker_edit = None;
+                state.building_edit = None;
+                state.line_edit = None;
+                state.text_edit = None;
+                state.dirty_anim_ids.insert(anim_id);
+                if !state.offline_preview
+                    && let Some(auth) = current_auth(&state)
+                {
+                    api.send(ApiCommand::UpdateAnim {
+                        auth,
+                        id: anim_id,
+                        req: UpdateAnimRequest {
+                            marker_id: updated.marker_id,
+                            name: updated.name.clone(),
+                            anim_type: updated.anim_type,
+                            sort_order: updated.sort_order,
+                            speed: updated.speed,
+                            duration_sec: updated.duration_sec,
+                            replay: updated.replay,
+                            autoplay: updated.autoplay,
+                            geom: updated.geom,
+                            data: updated.data,
+                            allowed_user_ids: None,
+                        },
+                    });
+                }
+                state.status_banner = Some(format!(
+                    "Target POI Camera Cinematic '{}' diarahkan ke {desc}.",
+                    updated.name
+                ));
                 state.tool_mode = ToolMode::Select;
                 gizmo_state.suppress_camera_pan = true;
             }

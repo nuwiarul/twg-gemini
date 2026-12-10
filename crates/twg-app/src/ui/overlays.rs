@@ -569,6 +569,14 @@ pub fn draw_projected_labels(
             | ToolMode::PickCameraFollowMarker
             | ToolMode::PickModelActionMarker
             | ToolMode::PickDialogSpeaker => String::new(),
+            ToolMode::AddCameraCinematicPoint => {
+                "Mode Tambah Titik Camera Cinematic: Klik titik-titik jalur di peta 3D (Esc selesai)"
+                    .to_string()
+            }
+            ToolMode::PickCameraCinematicPoi => {
+                "Mode Pilih POI Camera Cinematic: Klik 1 Objek 3D atau titik di peta sebagai pusat fokus (Esc batal)"
+                    .to_string()
+            }
             ToolMode::PlaceParticle => format!(
                 "Mode Letakkan Partikel ({}): Klik lokasi di peta untuk menempatkan (Esc batal)",
                 state.new_particle_kind.label()

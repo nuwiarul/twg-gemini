@@ -611,6 +611,10 @@ pub struct TrafficBoardingConfig {
     /// 3D Vehicle Pool (reuses standard calibrated `TrafficVehicleEntry`).
     #[serde(default)]
     pub vehicle_pool: Vec<TrafficVehicleEntry>,
+    /// Allowed vehicle model paths that may enter this boarding animation's queue/boarding system.
+    /// Empty = allow ALL vehicles; non-empty = ONLY matching vehicles (e.g. heavy trucks for LCM pier).
+    #[serde(default)]
+    pub allowed_model_paths: Vec<String>,
     /// Vehicle model paths routed exclusively to `waiting_lanes` marked `is_special == true`
     /// (e.g. motorbikes) and loaded at the end of each ship/building quota.
     #[serde(default)]
@@ -686,6 +690,7 @@ impl Default for TrafficBoardingConfig {
             vessel_arrival_geom: Vec::new(),
             vessel_departure_geom: Vec::new(),
             vehicle_pool: Vec::new(),
+            allowed_model_paths: Vec::new(),
             special_model_paths: Vec::new(),
             vessel_pool: Vec::new(),
             vessel_order: VesselOrderMode::RoundRobin,
@@ -714,6 +719,23 @@ impl Default for TrafficBoardingConfig {
     }
 }
 
+/// Matches a vehicle model path against a filter entry (case-insensitive full path match,
+/// or filename match when `filter` contains no path separator).
+pub fn model_path_matches_filter(filter: &str, model_path: &str) -> bool {
+    let f = filter.trim();
+    if f.is_empty() {
+        return false;
+    }
+    if f.eq_ignore_ascii_case(model_path) {
+        return true;
+    }
+    if !f.contains('/') && !f.contains('\\') {
+        let fname = model_path.rsplit(['/', '\\']).next().unwrap_or(model_path);
+        return f.eq_ignore_ascii_case(fname);
+    }
+    false
+}
+
 impl TrafficBoardingConfig {
     pub fn has_special_waiting_lanes(&self) -> bool {
         self.waiting_lanes
@@ -721,10 +743,25 @@ impl TrafficBoardingConfig {
             .any(|l| l.enabled && l.is_valid() && l.is_special)
     }
 
+    pub fn model_is_allowed(&self, model_path: &str) -> bool {
+        if self.allowed_model_paths.is_empty() {
+            return true;
+        }
+        self.allowed_model_paths
+            .iter()
+            .any(|p| model_path_matches_filter(p, model_path))
+    }
+
+    pub fn has_any_allowed_pool_vehicle(&self) -> bool {
+        self.vehicle_pool
+            .iter()
+            .any(|v| self.model_is_allowed(&v.model_path))
+    }
+
     pub fn model_is_special(&self, model_path: &str) -> bool {
         self.special_model_paths
             .iter()
-            .any(|p| p.eq_ignore_ascii_case(model_path))
+            .any(|p| model_path_matches_filter(p, model_path))
     }
 
     pub fn sanitized(&self) -> Self {
@@ -778,6 +815,16 @@ impl TrafficBoardingConfig {
                 .map(TrafficVehicleEntry::sanitized)
                 .filter(|v| !v.model_path.is_empty())
                 .collect(),
+            allowed_model_paths: {
+                let mut dedup: Vec<String> = Vec::new();
+                for s in &self.allowed_model_paths {
+                    let t = s.trim();
+                    if !t.is_empty() && !dedup.iter().any(|e| e.eq_ignore_ascii_case(t)) {
+                        dedup.push(t.to_string());
+                    }
+                }
+                dedup
+            },
             special_model_paths: self
                 .special_model_paths
                 .iter()
@@ -962,6 +1009,7 @@ impl TrafficBoardingConfig {
         self.building_capacity.hash(&mut h);
         self.building_special_quota.hash(&mut h);
         self.building_initial_occupancy.hash(&mut h);
+        self.allowed_model_paths.hash(&mut h);
         self.special_model_paths.hash(&mut h);
         self.building_full_pause_min_sec.to_bits().hash(&mut h);
         self.building_full_pause_max_sec.to_bits().hash(&mut h);
@@ -1845,6 +1893,9 @@ impl TrafficBoardingSimEngine {
         speed: f64,
         overflow_s: f64,
     ) -> bool {
+        if !self.cfg.model_is_allowed(&entry.model_path) {
+            return false;
+        }
         let Some(wt) = self.waiting_lanes.get(wait_idx) else {
             return false;
         };
@@ -1901,6 +1952,10 @@ impl TrafficBoardingSimEngine {
                 (wi, lane.is_special, cnt, min_rear)
             })
             .collect()
+    }
+
+    pub fn allowed_model_paths(&self) -> &[String] {
+        &self.cfg.allowed_model_paths
     }
 
     pub fn special_split_rule(&self) -> (Vec<String>, bool) {
@@ -2048,14 +2103,28 @@ impl TrafficBoardingSimEngine {
         if pool.len() <= 1 {
             return 0;
         }
+        let allowed_base: Vec<usize> = if self.cfg.allowed_model_paths.is_empty() {
+            (0..pool.len()).collect()
+        } else {
+            let sub: Vec<usize> = (0..pool.len())
+                .filter(|&i| self.cfg.model_is_allowed(&pool[i].model_path))
+                .collect();
+            if sub.is_empty() {
+                (0..pool.len()).collect()
+            } else {
+                sub
+            }
+        };
         let candidates: Vec<usize> = match want_special {
-            None => (0..pool.len()).collect(),
+            None => allowed_base,
             Some(flag) => {
-                let sub: Vec<usize> = (0..pool.len())
+                let sub: Vec<usize> = allowed_base
+                    .iter()
+                    .copied()
                     .filter(|&i| self.cfg.model_is_special(&pool[i].model_path) == flag)
                     .collect();
                 if sub.is_empty() {
-                    (0..pool.len()).collect()
+                    allowed_base
                 } else {
                     sub
                 }
@@ -2191,7 +2260,10 @@ impl TrafficBoardingSimEngine {
             self.spawn_vessel(self.cfg.vessel_start_docked);
         }
 
-        if self.external_spawn_feed || !self.cfg.prefill_waiting_queue {
+        if self.external_spawn_feed
+            || !self.cfg.prefill_waiting_queue
+            || !self.cfg.has_any_allowed_pool_vehicle()
+        {
             return;
         }
 
@@ -3714,7 +3786,10 @@ impl TrafficBoardingSimEngine {
     }
 
     fn try_spawn_vehicles(&mut self, dt: f64) {
-        if self.external_spawn_feed || self.spawn_paused {
+        if self.external_spawn_feed
+            || self.spawn_paused
+            || !self.cfg.has_any_allowed_pool_vehicle()
+        {
             self.spawn_blocked_backpressure = false;
             return;
         }
@@ -3757,6 +3832,7 @@ impl TrafficBoardingSimEngine {
             let pool_idx = match self.spawn_lanes[si].pending_pool_idx {
                 Some(p)
                     if p < self.cfg.vehicle_pool.len()
+                        && self.cfg.model_is_allowed(&self.cfg.vehicle_pool[p].model_path)
                         && spawn_filter.is_none_or(|f| self.pool_idx_is_special(p) == f) =>
                 {
                     p

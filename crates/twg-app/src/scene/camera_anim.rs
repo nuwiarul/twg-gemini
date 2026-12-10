@@ -3,13 +3,16 @@ use std::collections::HashSet;
 use bevy::prelude::*;
 use twg_shared::{
     camera_anim::{
-        CameraFollowConfig, CameraFollowStopMode, CameraStaticConfig, CameraStaticHoldMode,
-        is_camera_anim, is_camera_follow_anim, is_camera_static_anim, lerp_angle_deg,
-        parse_camera_follow_config, parse_camera_static_config, shortest_angle_delta_deg,
+        CameraCinematicConfig, CameraCinematicKeyframe, CameraCinematicLoopMode,
+        CameraCinematicOrientationMode, CameraCinematicSample, CameraFollowConfig,
+        CameraFollowStopMode, CameraStaticConfig, CameraStaticHoldMode, is_camera_anim,
+        is_camera_cinematic_anim, is_camera_follow_anim, is_camera_static_anim, lerp_angle_deg,
+        parse_camera_cinematic_config, parse_camera_follow_config, parse_camera_static_config,
+        sample_camera_cinematic, sample_camera_cinematic_path_points, shortest_angle_delta_deg,
     },
     group_anim::collect_group_descendant_ids,
     models::Anim,
-    route_formation::anim_bound_marker_ids,
+    route_formation::{anim_bound_marker_ids, anim_is_playable},
     ws::TacticalCommand,
 };
 use uuid::Uuid;
@@ -63,12 +66,14 @@ struct ActiveCameraRun {
     motion_elapsed: f64,
     start_pose: Option<CameraPoseSnapshot>,
     follow_current: Option<CameraPoseSnapshot>,
+    cinematic_heading_bearing: Option<f64>,
     saw_target_route_active: bool,
 }
 
 #[derive(Resource, Default)]
 pub struct CameraAnimRuntime {
     session_generation: Option<u64>,
+    autoplay_started: bool,
     active_run: Option<ActiveCameraRun>,
 }
 
@@ -130,6 +135,211 @@ pub fn jump_camera_to_follow_preview(
     tcam.distance_m = (cfg.distance_m as f32).clamp(3.0, 80_000.0);
     tcam.pitch_deg = (cfg.pitch_deg as f32).clamp(5.0, 82.0);
     tcam.bearing_deg = cfg.desired_bearing_deg(marker.rot_y) as f32;
+    true
+}
+
+/// Captures the live `TacticalCamera` pose into a new `CameraCinematicKeyframe`.
+pub fn capture_camera_into_cinematic_keyframe(
+    state: &AppState,
+    tcam: &TacticalCamera,
+) -> CameraCinematicKeyframe {
+    let (lng, lat, _) = state.geo_anchor.local_to_lng_lat_alt([
+        tcam.smooth_target.x,
+        0.0,
+        tcam.smooth_target.y,
+    ]);
+    CameraCinematicKeyframe {
+        lng: (lng * 1_000_000.0).round() / 1_000_000.0,
+        lat: (lat * 1_000_000.0).round() / 1_000_000.0,
+        target_altitude_m: ((tcam.smooth_alt_m as f64) * 100.0).round() / 100.0,
+        distance_m: ((tcam.smooth_distance as f64) * 10.0).round() / 10.0,
+        pitch_deg: ((tcam.smooth_pitch as f64) * 10.0).round() / 10.0,
+        bearing_deg: ((tcam.smooth_bearing.rem_euclid(360.0) as f64) * 10.0).round() / 10.0,
+        ..Default::default()
+    }
+}
+
+/// Immediately jumps the Editor `TacticalCamera` to inspect a specific `CameraCinematicKeyframe`.
+pub fn jump_camera_to_cinematic_keyframe(
+    state: &AppState,
+    tcam: &mut TacticalCamera,
+    kf: &CameraCinematicKeyframe,
+) {
+    let local = state
+        .geo_anchor
+        .lng_lat_alt_to_local(kf.lng, kf.lat, kf.target_altitude_m);
+    tcam.target_local = Vec2::new(local[0], local[2]);
+    tcam.target_alt_m = local[1];
+    tcam.distance_m = (kf.distance_m as f32).clamp(3.0, 80_000.0);
+    tcam.pitch_deg = (kf.pitch_deg as f32).clamp(5.0, 82.0);
+    tcam.bearing_deg = (kf.bearing_deg as f32).rem_euclid(360.0);
+}
+
+fn resolve_cinematic_poi_local(
+    state: &AppState,
+    play_rts: Option<&PlayRtsState>,
+    overrides: Option<&PlaybackOverrides>,
+    cfg: &CameraCinematicConfig,
+) -> Option<Vec3> {
+    if let Some(mid) = cfg.poi_marker_id
+        && let Some(marker) = state.markers.iter().find(|m| m.id == mid)
+    {
+        let (m_lng, m_lat, m_alt) = if let (Some(rts), Some(ovr)) = (play_rts, overrides) {
+            let (lng, lat, alt, _) = rts.marker_runtime_pose(marker, ovr);
+            (lng, lat, alt)
+        } else {
+            (marker.lng, marker.lat, marker.altitude)
+        };
+        return Some(Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(
+            m_lng,
+            m_lat,
+            m_alt + cfg.poi_height_offset_m,
+        )));
+    }
+    if cfg.has_fixed_poi() {
+        return Some(Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(
+            cfg.poi_lng,
+            cfg.poi_lat,
+            cfg.poi_alt_m + cfg.poi_height_offset_m,
+        )));
+    }
+    if !cfg.keyframes.is_empty() {
+        let n = cfg.keyframes.len() as f64;
+        let lng = cfg.keyframes.iter().map(|k| k.lng).sum::<f64>() / n;
+        let lat = cfg.keyframes.iter().map(|k| k.lat).sum::<f64>() / n;
+        let alt = cfg.keyframes.iter().map(|k| k.target_altitude_m).sum::<f64>() / n;
+        return Some(Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(
+            lng,
+            lat,
+            alt + cfg.poi_height_offset_m,
+        )));
+    }
+    None
+}
+
+fn resolve_cinematic_pose(
+    state: &AppState,
+    play_rts: Option<&PlayRtsState>,
+    overrides: Option<&PlaybackOverrides>,
+    cfg: &CameraCinematicConfig,
+    sample: &CameraCinematicSample,
+    path_elapsed_sec: f64,
+    prev_heading_bearing: Option<f64>,
+    dt: f64,
+) -> (CameraPoseSnapshot, Option<f64>) {
+    let sample_local = state.geo_anchor.lng_lat_alt_to_local(
+        sample.lng,
+        sample.lat,
+        sample.target_altitude_m,
+    );
+    let sample_xz = Vec2::new(sample_local[0], sample_local[2]);
+    let sample_alt = sample_local[1];
+
+    match cfg.orientation_mode {
+        CameraCinematicOrientationMode::PerKeyframe => (
+            CameraPoseSnapshot {
+                target_xz: sample_xz,
+                alt_m: sample_alt,
+                distance_m: sample.distance_m as f32,
+                pitch_deg: sample.pitch_deg as f32,
+                bearing_deg: sample.bearing_deg as f32,
+            },
+            Some(sample.bearing_deg),
+        ),
+        CameraCinematicOrientationMode::FollowPathHeading => {
+            let desired_bearing = if let Some(h) = sample.path_heading_deg {
+                (h + cfg.heading_bearing_offset_deg
+                    + cfg.auto_bearing_spin_deg_per_sec * path_elapsed_sec)
+                    .rem_euclid(360.0)
+            } else {
+                prev_heading_bearing.unwrap_or(sample.bearing_deg)
+            };
+            let smoothed_bearing = if dt > 0.0
+                && let Some(prev) = prev_heading_bearing
+            {
+                let alpha = (1.0 - (-cfg.heading_smoothness * dt).exp()).clamp(0.0, 1.0);
+                let delta = shortest_angle_delta_deg(prev, desired_bearing);
+                (prev + delta * alpha).rem_euclid(360.0)
+            } else {
+                desired_bearing
+            };
+            (
+                CameraPoseSnapshot {
+                    target_xz: sample_xz,
+                    alt_m: sample_alt,
+                    distance_m: sample.distance_m as f32,
+                    pitch_deg: sample.pitch_deg as f32,
+                    bearing_deg: smoothed_bearing as f32,
+                },
+                Some(smoothed_bearing),
+            )
+        }
+        CameraCinematicOrientationMode::LookAtPoint => {
+            let Some(poi) = resolve_cinematic_poi_local(state, play_rts, overrides, cfg) else {
+                return (
+                    CameraPoseSnapshot {
+                        target_xz: sample_xz,
+                        alt_m: sample_alt,
+                        distance_m: sample.distance_m as f32,
+                        pitch_deg: sample.pitch_deg as f32,
+                        bearing_deg: sample.bearing_deg as f32,
+                    },
+                    Some(sample.bearing_deg),
+                );
+            };
+            let dx = (poi.x - sample_xz.x) as f64;
+            let dz = (poi.z - sample_xz.y) as f64;
+            let horiz = dx.hypot(dz);
+            let desired_height = (sample.distance_m * sample.pitch_deg.to_radians().cos()).max(3.0);
+
+            let (dist_m, pitch_deg, bearing_deg) = if horiz > 0.5 {
+                let base_bearing = dx.atan2(-dz).to_degrees().rem_euclid(360.0);
+                let bearing = (base_bearing + cfg.auto_bearing_spin_deg_per_sec * path_elapsed_sec)
+                    .rem_euclid(360.0);
+                let dist = horiz.hypot(desired_height).clamp(3.0, 80_000.0);
+                let pitch = if cfg.pitch_sweep_enabled {
+                    sample.pitch_deg
+                } else {
+                    horiz.atan2(desired_height).to_degrees().clamp(5.0, 82.0)
+                };
+                (dist, pitch, bearing)
+            } else {
+                (
+                    sample.distance_m,
+                    sample.pitch_deg,
+                    prev_heading_bearing.unwrap_or(sample.bearing_deg),
+                )
+            };
+            (
+                CameraPoseSnapshot {
+                    target_xz: Vec2::new(poi.x, poi.z),
+                    alt_m: poi.y,
+                    distance_m: dist_m as f32,
+                    pitch_deg: pitch_deg as f32,
+                    bearing_deg: bearing_deg as f32,
+                },
+                Some(bearing_deg),
+            )
+        }
+    }
+}
+
+/// Scrubs the Editor `TacticalCamera` directly to any timestamp along a `CameraCinematicConfig`.
+pub fn preview_camera_cinematic_at(
+    state: &AppState,
+    tcam: &mut TacticalCamera,
+    cfg: &CameraCinematicConfig,
+    elapsed_sec: f64,
+) -> bool {
+    let Some(sample) = sample_camera_cinematic(cfg, elapsed_sec) else {
+        return false;
+    };
+    let (pose, _) = resolve_cinematic_pose(state, None, None, cfg, &sample, elapsed_sec, None, 0.0);
+    tcam.target_local = pose.target_xz;
+    tcam.target_alt_m = pose.alt_m;
+    tcam.distance_m = pose.distance_m.clamp(3.0, 80_000.0);
+    tcam.pitch_deg = pose.pitch_deg.clamp(5.0, 82.0);
+    tcam.bearing_deg = pose.bearing_deg.rem_euclid(360.0);
     true
 }
 
@@ -229,44 +439,158 @@ pub fn camera_anim_system(
         return;
     };
 
-    // Draw subtle 3D target reticle & view ray in Plot Editor when a Static Camera is selected
+    // Draw subtle 3D gizmos in Plot Editor when a Static or Cinematic Camera is selected
     if !playback.play_test_mode
         && playback.editor_preview_anim_id.is_none()
         && let SelectedEntity::Anim(sel_id) = state.selected
-        && let Some(anim) = state
-            .anims
-            .iter()
-            .find(|a| a.id == sel_id && is_camera_static_anim(a))
+        && let Some(anim) = state.anims.iter().find(|a| a.id == sel_id)
     {
-        let cfg = parse_camera_static_config(anim);
-        let target = Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(
-            cfg.lng,
-            cfg.lat,
-            cfg.target_altitude_m,
-        ));
-        let tilt = (cfg.pitch_deg as f32).to_radians();
-        let bearing = (cfg.bearing_deg as f32).to_radians();
-        let preview_len = (cfg.distance_m as f32).clamp(12.0, 220.0);
-        let cam_pos = target
-            + Vec3::new(
-                -bearing.sin() * preview_len * tilt.sin(),
-                (preview_len * tilt.cos()).max(1.0),
-                bearing.cos() * preview_len * tilt.sin(),
+        if is_camera_static_anim(anim) {
+            let cfg = parse_camera_static_config(anim);
+            let target = Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(
+                cfg.lng,
+                cfg.lat,
+                cfg.target_altitude_m,
+            ));
+            let tilt = (cfg.pitch_deg as f32).to_radians();
+            let bearing = (cfg.bearing_deg as f32).to_radians();
+            let preview_len = (cfg.distance_m as f32).clamp(12.0, 220.0);
+            let cam_pos = target
+                + Vec3::new(
+                    -bearing.sin() * preview_len * tilt.sin(),
+                    (preview_len * tilt.cos()).max(1.0),
+                    bearing.cos() * preview_len * tilt.sin(),
+                );
+            let cyan = Color::srgb(0.22, 0.74, 0.97);
+            let amber = Color::srgb(0.98, 0.75, 0.14);
+            let ring_r = (preview_len * 0.06).clamp(1.8, 14.0);
+            let iso = Isometry3d::new(
+                target + Vec3::Y * 0.12,
+                Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
             );
-        let cyan = Color::srgb(0.22, 0.74, 0.97);
-        let amber = Color::srgb(0.98, 0.75, 0.14);
-        let ring_r = (preview_len * 0.06).clamp(1.8, 14.0);
-        let iso = Isometry3d::new(target + Vec3::Y * 0.12, Quat::from_rotation_x(std::f32::consts::FRAC_PI_2));
-        gizmos.circle(iso, ring_r, cyan);
-        gizmos.line(target, cam_pos, amber);
-        gizmos.sphere(Isometry3d::from_translation(cam_pos), (ring_r * 0.35).clamp(0.8, 4.0), amber);
+            gizmos.circle(iso, ring_r, cyan);
+            gizmos.line(target, cam_pos, amber);
+            gizmos.sphere(
+                Isometry3d::from_translation(cam_pos),
+                (ring_r * 0.35).clamp(0.8, 4.0),
+                amber,
+            );
+        } else if is_camera_cinematic_anim(anim) {
+            let cfg = parse_camera_cinematic_config(anim);
+            let spline_pts = sample_camera_cinematic_path_points(&cfg, 14);
+            let violet = Color::srgb(0.76, 0.52, 0.99);
+            let cyan = Color::srgb(0.22, 0.74, 0.97);
+            let amber = Color::srgb(0.98, 0.75, 0.14);
+            let emerald = Color::srgb(0.20, 0.83, 0.60);
+
+            // Draw smooth spline curve connecting all keyframes
+            if spline_pts.len() >= 2 {
+                let mut prev_w = Vec3::from_array(
+                    state
+                        .geo_anchor
+                        .lng_lat_alt_to_local(spline_pts[0][0], spline_pts[0][1], spline_pts[0][2]),
+                ) + Vec3::Y * 0.25;
+                for p in &spline_pts[1..] {
+                    let cur_w = Vec3::from_array(
+                        state.geo_anchor.lng_lat_alt_to_local(p[0], p[1], p[2]),
+                    ) + Vec3::Y * 0.25;
+                    gizmos.line(prev_w, cur_w, violet);
+                    prev_w = cur_w;
+                }
+            }
+
+            // Draw each keyframe target reticle + view ray & camera eye sphere
+            for (idx, kf) in cfg.keyframes.iter().enumerate() {
+                let target = Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(
+                    kf.lng,
+                    kf.lat,
+                    kf.target_altitude_m,
+                ));
+                let tilt = (kf.pitch_deg as f32).to_radians();
+                let bearing = (kf.bearing_deg as f32).to_radians();
+                let preview_len = (kf.distance_m as f32).clamp(10.0, 140.0);
+                let cam_pos = target
+                    + Vec3::new(
+                        -bearing.sin() * preview_len * tilt.sin(),
+                        (preview_len * tilt.cos()).max(1.0),
+                        bearing.cos() * preview_len * tilt.sin(),
+                    );
+                let ring_r = (preview_len * 0.055).clamp(1.6, 10.0);
+                let ring_col = if idx == 0 {
+                    emerald
+                } else if idx + 1 == cfg.keyframes.len() {
+                    amber
+                } else {
+                    cyan
+                };
+                let iso = Isometry3d::new(
+                    target + Vec3::Y * 0.18,
+                    Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+                );
+                gizmos.circle(iso, ring_r, ring_col);
+                gizmos.line(target, cam_pos, ring_col.with_alpha(0.75));
+                gizmos.sphere(
+                    Isometry3d::from_translation(cam_pos),
+                    (ring_r * 0.30).clamp(0.7, 3.2),
+                    ring_col,
+                );
+            }
+
+            // Draw POI reticle & sightline when LookAtPoint mode is active
+            if cfg.orientation_mode == CameraCinematicOrientationMode::LookAtPoint
+                && let Some(poi) = resolve_cinematic_poi_local(&state, None, None, &cfg)
+            {
+                let iso = Isometry3d::new(
+                    poi + Vec3::Y * 0.20,
+                    Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+                );
+                gizmos.circle(iso, 6.0, amber);
+                gizmos.circle(iso, 11.0, amber.with_alpha(0.55));
+                if let Some(first) = cfg.keyframes.first() {
+                    let start_w = Vec3::from_array(state.geo_anchor.lng_lat_alt_to_local(
+                        first.lng,
+                        first.lat,
+                        first.target_altitude_m,
+                    )) + Vec3::Y * 0.35;
+                    gizmos.line(start_w, poi + Vec3::Y * 0.35, amber.with_alpha(0.8));
+                }
+            }
+        }
     }
 
     // Reset runtime when playback session changes
     let cur_gen = Some(playback.session_generation);
     if runtime.session_generation != cur_gen {
         runtime.session_generation = cur_gen;
+        runtime.autoplay_started = false;
         runtime.active_run = None;
+    }
+    if !playback.play_test_mode {
+        runtime.autoplay_started = false;
+    }
+
+    // Launch the first autoplay camera animation when entering Play Skenario
+    if playback.play_test_mode && !runtime.autoplay_started {
+        runtime.autoplay_started = true;
+        let already_active = state.anims.iter().any(|a| {
+            is_camera_anim(a)
+                && playback.tracks.get(&a.id).is_some_and(|t| {
+                    matches!(t.status, AnimRunStatus::Playing | AnimRunStatus::Paused)
+                })
+        });
+        if !already_active
+            && let Some(auto_id) = state
+                .anims
+                .iter()
+                .find(|a| {
+                    is_camera_anim(a)
+                        && a.autoplay
+                        && anim_is_playable(a, &state.markers)
+                })
+                .map(|a| a.id)
+        {
+            playback.play_anim(auto_id);
+        }
     }
 
     let is_editor_preview =
@@ -389,6 +713,7 @@ pub fn camera_anim_system(
             motion_elapsed: 0.0,
             start_pose: None,
             follow_current: None,
+            cinematic_heading_bearing: None,
             saw_target_route_active: false,
         });
     }
@@ -671,6 +996,146 @@ pub fn camera_anim_system(
                     ),
                 );
             }
+        }
+    } else if is_camera_cinematic_anim(&anim) {
+        let cfg = parse_camera_cinematic_config(&anim);
+        if cfg.keyframes.is_empty() {
+            state
+                .camera_status
+                .insert(winner_id, "Belum ada titik kamera".into());
+            if let Some(tr) = playback.tracks.get_mut(&winner_id) {
+                tr.status = AnimRunStatus::Stopped;
+            }
+            runtime.active_run = None;
+            return;
+        }
+
+        if run.delay_elapsed < cfg.delay_sec {
+            run.delay_elapsed = (run.delay_elapsed + dt).min(cfg.delay_sec);
+            if let Some(tr) = playback.tracks.get_mut(&winner_id) {
+                tr.distance_m = run.delay_elapsed;
+                tr.total_length_m = cfg.total_finite_duration_sec().unwrap_or(0.0);
+            }
+            state.camera_status.insert(
+                winner_id,
+                format!("Jeda awal: {:.1} dtk", cfg.delay_sec - run.delay_elapsed),
+            );
+            return;
+        }
+
+        let start = *run
+            .start_pose
+            .get_or_insert_with(|| CameraPoseSnapshot::from_tcam(&tcam));
+
+        run.motion_elapsed += dt;
+
+        let pose = if cfg.fly_in_sec > 1e-4 && run.motion_elapsed < cfg.fly_in_sec {
+            let Some(first_sample) = sample_camera_cinematic(&cfg, 0.0) else {
+                return;
+            };
+            let (first_pose, first_bearing) = resolve_cinematic_pose(
+                &state,
+                Some(&play_rts),
+                Some(&overrides),
+                &cfg,
+                &first_sample,
+                0.0,
+                None,
+                0.0,
+            );
+            let t = (run.motion_elapsed / cfg.fly_in_sec).clamp(0.0, 1.0);
+            let e = (t * t * (3.0 - 2.0 * t)) as f32;
+            run.cinematic_heading_bearing = first_bearing;
+            state.camera_status.insert(
+                winner_id,
+                format!(
+                    "Fly-In ke Titik 1 · {:.1} / {:.1} dtk",
+                    run.motion_elapsed, cfg.fly_in_sec
+                ),
+            );
+            CameraPoseSnapshot {
+                target_xz: start.target_xz.lerp(first_pose.target_xz, e),
+                alt_m: start.alt_m + (first_pose.alt_m - start.alt_m) * e,
+                distance_m: start.distance_m + (first_pose.distance_m - start.distance_m) * e,
+                pitch_deg: start.pitch_deg + (first_pose.pitch_deg - start.pitch_deg) * e,
+                bearing_deg: lerp_angle_deg(
+                    start.bearing_deg as f64,
+                    first_pose.bearing_deg as f64,
+                    e as f64,
+                ) as f32,
+            }
+        } else {
+            let path_elapsed = (run.motion_elapsed - cfg.fly_in_sec).max(0.0);
+            let cycle_dur = cfg.cycle_duration_sec();
+            let Some(sample) = sample_camera_cinematic(&cfg, path_elapsed) else {
+                return;
+            };
+            let (resolved, next_bearing) = resolve_cinematic_pose(
+                &state,
+                Some(&play_rts),
+                Some(&overrides),
+                &cfg,
+                &sample,
+                path_elapsed,
+                run.cinematic_heading_bearing,
+                dt,
+            );
+            run.cinematic_heading_bearing = next_bearing;
+
+            let kf_num = sample.keyframe_index + 1;
+            let kf_total = cfg.keyframes.len();
+            match cfg.loop_mode {
+                CameraCinematicLoopMode::Once => {
+                    if path_elapsed >= cycle_dur {
+                        finished = true;
+                        state.camera_status.insert(winner_id, "Selesai".into());
+                    } else if sample.is_holding {
+                        state.camera_status.insert(
+                            winner_id,
+                            format!(
+                                "Tahan di Titik {kf_num}/{kf_total} · {:.1} / {:.1} dtk",
+                                path_elapsed, cycle_dur
+                            ),
+                        );
+                    } else {
+                        state.camera_status.insert(
+                            winner_id,
+                            format!(
+                                "Cinematic ({}) · Titik {kf_num}/{kf_total} · {:.1} / {:.1} dtk",
+                                cfg.orientation_mode.short_label(),
+                                path_elapsed,
+                                cycle_dur
+                            ),
+                        );
+                    }
+                }
+                CameraCinematicLoopMode::Loop => {
+                    state.camera_status.insert(
+                        winner_id,
+                        format!(
+                            "Cinematic Loop · Titik {kf_num}/{kf_total} · {:.1} dtk",
+                            path_elapsed
+                        ),
+                    );
+                }
+                CameraCinematicLoopMode::PingPong => {
+                    state.camera_status.insert(
+                        winner_id,
+                        format!(
+                            "Cinematic Ping-Pong · Titik {kf_num}/{kf_total} · {:.1} dtk",
+                            path_elapsed
+                        ),
+                    );
+                }
+            }
+            resolved
+        };
+
+        pose.apply_to_tcam(&mut tcam, &mut cam_tf);
+
+        if let Some(tr) = playback.tracks.get_mut(&winner_id) {
+            tr.distance_m = cfg.delay_sec + run.motion_elapsed;
+            tr.total_length_m = cfg.total_finite_duration_sec().unwrap_or(0.0);
         }
     }
 

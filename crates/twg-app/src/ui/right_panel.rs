@@ -1504,6 +1504,69 @@ fn draw_tool_settings(ui: &mut egui::Ui, state: &mut AppState, api: &ApiClientBr
                 }
             });
         }
+        ToolMode::AddCameraCinematicPoint => {
+            let target_anim = state
+                .cinematic_add_point_for_anim_id
+                .and_then(|aid| state.anims.iter().find(|a| a.id == aid))
+                .cloned();
+            inspector_card(ui, "Tambah Titik Camera Cinematic", true, |ui| {
+                if let Some(ra) = target_anim {
+                    let cfg = twg_shared::camera_anim::parse_camera_cinematic_config(&ra);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Animasi: {} ({} titik)",
+                            ra.name,
+                            cfg.keyframes.len()
+                        ))
+                        .size(12.0)
+                        .strong()
+                        .color(egui::Color32::from_rgb(196, 181, 253)),
+                    );
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Klik titik-titik di peta 3D secara berurutan untuk menyusun jalur lintasan Camera Cinematic.",
+                    )
+                    .size(10.5)
+                    .color(egui::Color32::from_rgb(203, 213, 225)),
+                );
+                ui.add_space(6.0);
+                if ui.small_button("Selesai (Esc)").clicked() {
+                    state.cinematic_add_point_for_anim_id = None;
+                    state.tool_mode = ToolMode::Select;
+                }
+            });
+        }
+        ToolMode::PickCameraCinematicPoi => {
+            let target_anim = state
+                .picking_camera_cinematic_poi_for_anim_id
+                .and_then(|aid| state.anims.iter().find(|a| a.id == aid))
+                .cloned();
+            inspector_card(ui, "Pilih Target POI Camera Cinematic", true, |ui| {
+                if let Some(ra) = target_anim {
+                    ui.label(
+                        egui::RichText::new(format!("Animasi: {}", ra.name))
+                            .size(12.0)
+                            .strong()
+                            .color(egui::Color32::from_rgb(196, 181, 253)),
+                    );
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Klik 1 Objek / Marker 3D atau titik permukaan peta yang ingin dijadikan pusat fokus lensa kamera.",
+                    )
+                    .size(10.5)
+                    .color(egui::Color32::from_rgb(203, 213, 225)),
+                );
+                ui.add_space(6.0);
+                if ui.small_button("Batal (Esc)").clicked() {
+                    state.picking_camera_cinematic_poi_for_anim_id = None;
+                    state.tool_mode = ToolMode::Select;
+                }
+            });
+        }
         ToolMode::PickVolcanoTerrain => {
             let rebinding_anim = state
                 .picking_volcano_terrain_for_anim_id
@@ -3906,6 +3969,8 @@ fn draw_editor_preview_card(
         "Pilih Video dari Assets terlebih dahulu".into()
     } else if twg_shared::camera_anim::is_camera_follow_anim(a) {
         "Pilih 1 Objek / Marker 3D target terlebih dahulu".into()
+    } else if twg_shared::camera_anim::is_camera_cinematic_anim(a) {
+        "Tambahkan minimal 1 titik kamera terlebih dahulu".into()
     } else if twg_shared::environment_anim::is_water_anim(a) {
         "Gambar area poligon air (minimal 3 titik) di peta terlebih dahulu".into()
     } else if twg_shared::environment_anim::is_rain_anim(a) {
@@ -4254,9 +4319,9 @@ fn draw_editor_preview_card(
                         }
                     } else if is_corridor {
                         let ccfg = parse_traffic_corridor_config(a);
-                        let cur_mode = state
-                            .traffic_corridor_live_status
-                            .get(&a.id)
+                        let cur_st = state.traffic_corridor_live_status.get(&a.id).cloned();
+                        let cur_mode = cur_st
+                            .as_ref()
                             .map(|s| s.flow_mode)
                             .unwrap_or(ccfg.initial_flow_mode);
                         let is_hold = cur_mode == CorridorFlowMode::Hold;
@@ -4306,7 +4371,150 @@ fn draw_editor_preview_card(
                                 );
                             }
                         });
-                        if let Some(st) = state.traffic_corridor_live_status.get(&a.id) {
+                        ui.add_space(3.0);
+                        let mut spawn_paused = cur_st.as_ref().is_some_and(|s| s.spawn_paused);
+                        let pause_col = if spawn_paused {
+                            egui::Color32::from_rgb(251, 146, 60)
+                        } else {
+                            egui::Color32::from_rgb(203, 213, 225)
+                        };
+                        if ui
+                            .checkbox(
+                                &mut spawn_paused,
+                                egui::RichText::new("Stop Spawn Sementara (Kuras)")
+                                    .size(10.0)
+                                    .color(pause_col),
+                            )
+                            .on_hover_text("Hentikan sementara munculnya kendaraan baru agar jalur bisa dikuras habis")
+                            .changed()
+                        {
+                            playback.push_corridor_action(
+                                a.id,
+                                CorridorLiveAction::SetSpawnPaused {
+                                    paused: spawn_paused,
+                                },
+                                None,
+                            );
+                        }
+                        let mut allow_overtake = cur_st
+                            .as_ref()
+                            .map(|s| s.allow_overtaking)
+                            .unwrap_or(ccfg.allow_overtaking);
+                        let overtake_col = if allow_overtake {
+                            egui::Color32::from_rgb(134, 239, 172)
+                        } else {
+                            egui::Color32::from_rgb(148, 163, 184)
+                        };
+                        if ui
+                            .checkbox(
+                                &mut allow_overtake,
+                                egui::RichText::new("Izinkan Menyalip")
+                                    .size(10.0)
+                                    .color(overtake_col),
+                            )
+                            .on_hover_text(
+                                "Aktifkan/matikan izin menyalip secara live (tetap otomatis antre rapi saat mendekati ekor antrean berhenti)",
+                            )
+                            .changed()
+                        {
+                            playback.push_corridor_action(
+                                a.id,
+                                CorridorLiveAction::SetAllowOvertaking {
+                                    allow: allow_overtake,
+                                },
+                                None,
+                            );
+                        }
+                        let mut live_int = cur_st
+                            .as_ref()
+                            .map(|s| s.spawn_interval_sec)
+                            .unwrap_or(ccfg.spawn_interval_sec);
+                        let prev_int = live_int;
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Spawn:").size(10.0));
+                            numeric_spinner(
+                                ui,
+                                ("tc_live_int_rp", a.id),
+                                &mut live_int,
+                                SpinnerConfig {
+                                    min: 0.25,
+                                    max: 30.0,
+                                    step: 0.2,
+                                    drag_speed: 0.08,
+                                    decimals: 2,
+                                    suffix: " dtk",
+                                    wrap_around: false,
+                                },
+                            );
+                        });
+                        if (live_int - prev_int).abs() > 1e-4 {
+                            playback.push_corridor_action(
+                                a.id,
+                                CorridorLiveAction::SetSpawnInterval {
+                                    interval_sec: live_int,
+                                },
+                                None,
+                            );
+                        }
+                        let mut live_min = cur_st
+                            .as_ref()
+                            .map(|s| s.min_speed_mps)
+                            .unwrap_or(ccfg.min_speed_mps);
+                        let mut live_max = cur_st
+                            .as_ref()
+                            .map(|s| s.max_speed_mps)
+                            .unwrap_or(ccfg.max_speed_mps);
+                        let (prev_min, prev_max) = (live_min, live_max);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Min:").size(10.0));
+                            numeric_spinner(
+                                ui,
+                                ("tc_live_min_rp", a.id),
+                                &mut live_min,
+                                SpinnerConfig {
+                                    min: 1.0,
+                                    max: 50.0,
+                                    step: 0.5,
+                                    drag_speed: 0.15,
+                                    decimals: 1,
+                                    suffix: " m/s",
+                                    wrap_around: false,
+                                },
+                            );
+                            ui.label(egui::RichText::new("Max:").size(10.0));
+                            numeric_spinner(
+                                ui,
+                                ("tc_live_max_rp", a.id),
+                                &mut live_max,
+                                SpinnerConfig {
+                                    min: 1.0,
+                                    max: 60.0,
+                                    step: 0.5,
+                                    drag_speed: 0.15,
+                                    decimals: 1,
+                                    suffix: " m/s",
+                                    wrap_around: false,
+                                },
+                            );
+                        });
+                        if (live_min - prev_min).abs() > 1e-4 || (live_max - prev_max).abs() > 1e-4 {
+                            if live_max < live_min {
+                                if (live_min - prev_min).abs() > 1e-4 {
+                                    live_max = live_min;
+                                } else {
+                                    live_min = live_max;
+                                }
+                            }
+                            playback.push_corridor_action(
+                                a.id,
+                                CorridorLiveAction::SetSpeedRange {
+                                    min_speed_mps: live_min,
+                                    max_speed_mps: live_max,
+                                },
+                                None,
+                            );
+                        }
+                        if let Some(st) = &cur_st {
                             let phase_txt = if st.flow_mode == CorridorFlowMode::Hold {
                                 if st.is_holding_now {
                                     format!("Ditahan ({:.1}s)", st.phase_remaining_sec)
@@ -4316,9 +4524,17 @@ fn draw_editor_preview_card(
                             } else {
                                 "Lancar".to_string()
                             };
+                            let pause_tag = if st.spawn_paused { " • KURAS" } else { "" };
+                            let dst_tag = if st.has_corridor_targets {
+                                " -> Koridor"
+                            } else if st.external_exit_sink {
+                                " -> Gate"
+                            } else {
+                                ""
+                            };
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "{phase_txt} • Aktif: {} • Keluar: {}",
+                                    "{phase_txt}{pause_tag} • Aktif: {} • Keluar: {}{dst_tag}",
                                     st.active_vehicles, st.total_exited
                                 ))
                                 .size(9.5)
@@ -7067,6 +7283,8 @@ fn draw_anim_inspector(
             "Mode Gambar tampil statis di peta; pilih Mode Video dan Video dari Assets untuk diputar"
         } else if twg_shared::camera_anim::is_camera_follow_anim(&a) {
             "Pilih 1 Objek / Marker 3D target terlebih dahulu"
+        } else if twg_shared::camera_anim::is_camera_cinematic_anim(&a) {
+            "Tambahkan minimal 1 titik kamera terlebih dahulu"
         } else if twg_shared::environment_anim::is_water_anim(&a) {
             "Gambar area poligon air (minimal 3 titik) di peta terlebih dahulu"
         } else if twg_shared::environment_anim::is_rain_anim(&a) {
@@ -10843,6 +11061,8 @@ fn short_anim_badge_for_picker(a: &twg_shared::models::Anim) -> &'static str {
         "STATIC CAM"
     } else if twg_shared::camera_anim::is_camera_follow_anim(a) {
         "FOLLOW CAM"
+    } else if twg_shared::camera_anim::is_camera_cinematic_anim(a) {
+        "CINEMATIC"
     } else if twg_shared::environment_anim::is_water_anim(a) {
         twg_shared::environment_anim::parse_water_anim_config(a)
             .kind
@@ -18769,6 +18989,7 @@ fn draw_traffic_boarding_inspector_cards(
         }
         None
     });
+    let is_fed_by_gate_link = fed_by_gate_link_name.is_some();
     if let Some(link_name) = fed_by_gate_link_name {
         egui::Frame::new()
             .fill(egui::Color32::from_rgb(17, 54, 52))
@@ -19010,6 +19231,183 @@ fn draw_traffic_boarding_inspector_cards(
                                 route_edit.add_point_on_map_mode = false;
                             }
                         }
+                    }
+                }
+            },
+        );
+    }
+
+    // 3c. Allowed Vehicle Filter for Entire Boarding Pier / Building (e.g. LCM pier = Heavy Trucks only)
+    {
+        let filter_badge = if cfg.allowed_model_paths.is_empty() {
+            "Semua Kendaraan".to_string()
+        } else {
+            format!("{} Model Diizinkan", cfg.allowed_model_paths.len())
+        };
+        inspector_card(
+            ui,
+            &format!("Filter Kendaraan Masuk Dermaga / Gedung ({filter_badge})"),
+            true,
+            |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Kosongkan semua centang agar SEMUA jenis kendaraan boleh masuk. Centang jenis kendaraan tertentu (mis. Truk Besar / Tronton untuk Dermaga LCM) agar HANYA kendaraan tersebut yang boleh masuk ke antrean & boarding ini.",
+                    )
+                    .size(9.5)
+                    .color(egui::Color32::from_rgb(186, 230, 253)),
+                );
+                ui.add_space(4.0);
+
+                let mut unique_models: Vec<(String, String)> = Vec::new();
+                let mut push_model = |mpath: &str, mname: &str| {
+                    let mp = mpath.trim();
+                    if mp.is_empty() {
+                        return;
+                    }
+                    if !unique_models
+                        .iter()
+                        .any(|(p, _)| p.eq_ignore_ascii_case(mp))
+                    {
+                        let disp = if !mname.trim().is_empty() {
+                            mname.trim().to_string()
+                        } else {
+                            mp.rsplit(['/', '\\'])
+                                .next()
+                                .unwrap_or(mp)
+                                .trim_end_matches(".glb")
+                                .trim_end_matches(".gltf")
+                                .to_string()
+                        };
+                        unique_models.push((mp.to_string(), disp));
+                    }
+                };
+
+                for v in &cfg.vehicle_pool {
+                    push_model(&v.model_path, &v.name);
+                }
+                // Also include vehicle models from connected/scene Gate Tiket, Staging & Corridor pools
+                // so LCM / dedicated piers fed by Gate Tiket can filter upstream vehicle types immediately.
+                for other in &state.anims {
+                    if other.id == a.id {
+                        continue;
+                    }
+                    if is_traffic_gate_anim(other) {
+                        let gc = parse_traffic_gate_config(other);
+                        for v in &gc.vehicle_pool {
+                            push_model(&v.model_path, &v.name);
+                        }
+                    } else if is_traffic_staging_anim(other) {
+                        let sc = parse_traffic_staging_config(other);
+                        for v in &sc.vehicle_pool {
+                            push_model(&v.model_path, &v.name);
+                        }
+                    } else if is_traffic_corridor_anim(other) {
+                        let cc = parse_traffic_corridor_config(other);
+                        for v in &cc.vehicle_pool {
+                            push_model(&v.model_path, &v.name);
+                        }
+                    }
+                }
+                for saved in &cfg.allowed_model_paths {
+                    push_model(saved, "");
+                }
+
+                if unique_models.is_empty() {
+                    ui.label(
+                        egui::RichText::new(
+                            "Tambahkan model kendaraan di kartu Pool Kendaraan atau Gate Tiket terlebih dahulu.",
+                        )
+                        .size(9.5)
+                        .color(egui::Color32::from_rgb(248, 113, 113)),
+                    );
+                } else {
+                    if editable {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.small_button("Semua Kendaraan (Reset)").clicked() {
+                                cfg.allowed_model_paths.clear();
+                                cfg_changed = true;
+                            }
+                            if ui.small_button("Hanya Truk (LCM)").clicked() {
+                                let trucks: Vec<String> = unique_models
+                                    .iter()
+                                    .filter(|(p, label)| {
+                                        let s = format!(
+                                            "{} {}",
+                                            p.to_lowercase(),
+                                            label.to_lowercase()
+                                        );
+                                        s.contains("truk")
+                                            || s.contains("truck")
+                                            || s.contains("fuso")
+                                            || s.contains("tronton")
+                                            || s.contains("trailer")
+                                            || s.contains("kontainer")
+                                            || s.contains("container")
+                                            || s.contains("dump")
+                                            || s.contains("tangki")
+                                            || s.contains("wingbox")
+                                            || s.contains("hino")
+                                            || s.contains("canter")
+                                    })
+                                    .map(|(p, _)| p.clone())
+                                    .collect();
+                                if !trucks.is_empty() {
+                                    cfg.allowed_model_paths = trucks;
+                                    cfg_changed = true;
+                                }
+                            }
+                        });
+                        ui.add_space(3.0);
+                    }
+
+                    let filter_active = !cfg.allowed_model_paths.is_empty();
+                    for (mpath, mlabel) in &unique_models {
+                        let mut checked = cfg
+                            .allowed_model_paths
+                            .iter()
+                            .any(|p| p.eq_ignore_ascii_case(mpath));
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(editable, egui::Checkbox::new(&mut checked, mlabel))
+                                .changed()
+                            {
+                                if checked {
+                                    if !cfg
+                                        .allowed_model_paths
+                                        .iter()
+                                        .any(|p| p.eq_ignore_ascii_case(mpath))
+                                    {
+                                        cfg.allowed_model_paths.push(mpath.clone());
+                                    }
+                                } else {
+                                    cfg.allowed_model_paths
+                                        .retain(|p| !p.eq_ignore_ascii_case(mpath));
+                                }
+                                cfg_changed = true;
+                            }
+                            let (badge_txt, badge_col) = if !filter_active || checked {
+                                ("[BOLEH MASUK]", egui::Color32::from_rgb(134, 239, 172))
+                            } else {
+                                ("[DITOLAK]", egui::Color32::from_rgb(248, 113, 113))
+                            };
+                            ui.label(
+                                egui::RichText::new(badge_txt)
+                                    .size(9.0)
+                                    .strong()
+                                    .color(badge_col),
+                            );
+                        });
+                    }
+
+                    if filter_active && !is_fed_by_gate_link && !cfg.has_any_allowed_pool_vehicle() {
+                        ui.add_space(3.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Catatan: Tidak ada model di Pool Kendaraan animasi ini yang cocok dengan filter (jika berjalan mandiri tanpa Gate Tiket, tambahkan model truk terkait ke Pool Kendaraan di bawah).",
+                            )
+                            .size(9.0)
+                            .color(egui::Color32::from_rgb(251, 146, 60)),
+                        );
                     }
                 }
             },
@@ -21026,6 +21424,79 @@ fn draw_traffic_corridor_inspector_cards(
                 });
             });
             ui.add_space(5.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("Sambungan Pertigaan ke Rute Salip & Tahan Lain:")
+                    .size(10.0)
+                    .strong()
+                    .color(egui::Color32::from_rgb(125, 211, 252)),
+            );
+            ui.label(
+                egui::RichText::new(
+                    "Titik akhir garis ini otomatis tersambung ke titik terdekat garis tujuan (awal, tengah/pertigaan, atau akhir) dan saling bergantian masuk sesuai jumlah giliran.",
+                )
+                .size(9.0)
+                .color(egui::Color32::from_rgb(148, 163, 184)),
+            );
+            let other_corridors: Vec<(Uuid, String)> = state
+                .anims
+                .iter()
+                .filter(|other| other.id != a.id && is_traffic_corridor_anim(other))
+                .map(|other| (other.id, other.name.clone()))
+                .collect();
+            if other_corridors.is_empty() {
+                ui.label(
+                    egui::RichText::new(
+                        "Belum ada animasi Rute Salip & Tahan lain untuk disambungkan.",
+                    )
+                    .size(9.0)
+                    .color(egui::Color32::from_rgb(100, 116, 139)),
+                );
+            } else {
+                ui.add_enabled_ui(editable, |ui| {
+                    for (cid, cname) in &other_corridors {
+                        let mut linked = cfg.target_corridor_ids.contains(cid);
+                        if ui.checkbox(&mut linked, cname).changed() {
+                            if linked {
+                                if !cfg.target_corridor_ids.contains(cid) {
+                                    cfg.target_corridor_ids.push(*cid);
+                                }
+                            } else {
+                                cfg.target_corridor_ids.retain(|id| id != cid);
+                            }
+                            cfg_changed = true;
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Giliran Pertigaan:")
+                            .on_hover_text("Jumlah kendaraan yang lewat bergantian per jalur di pertigaan (default 3 kendaraan)");
+                        let mut batch_f = cfg.junction_batch_size as f64;
+                        numeric_spinner(
+                            ui,
+                            ("tc_junc_batch", a.id),
+                            &mut batch_f,
+                            SpinnerConfig {
+                                min: 1.0,
+                                max: 20.0,
+                                step: 1.0,
+                                drag_speed: 0.15,
+                                decimals: 0,
+                                suffix: " mobil",
+                                wrap_around: false,
+                            },
+                        );
+                        let new_b = batch_f.round().clamp(1.0, 20.0) as u32;
+                        if new_b != cfg.junction_batch_size {
+                            cfg.junction_batch_size = new_b;
+                            cfg_changed = true;
+                        }
+                    });
+                });
+            }
+            ui.add_space(5.0);
+            ui.separator();
+            ui.add_space(4.0);
             draw_target_gate_selector(
                 ui,
                 state,
