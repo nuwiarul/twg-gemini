@@ -81,6 +81,35 @@ impl GatePresetKind {
     }
 }
 
+/// Visual structure style for each 3D Ticket/Toll Gate booth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateBarrierStyle {
+    /// Palang pintu 3D + boks motor + lampu status (tanpa atap / loket).
+    #[default]
+    NoRoof,
+    /// Palang pintu 3D lengkap dengan atap kanopi gardu + boks loket tiket.
+    WithRoofAndBooth,
+}
+
+impl GateBarrierStyle {
+    pub const ALL: &'static [Self] = &[Self::NoRoof, Self::WithRoofAndBooth];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NoRoof => "Tanpa Atap",
+            Self::WithRoofAndBooth => "Dengan Atap + Loket",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::NoRoof => "Tanpa Atap",
+            Self::WithRoofAndBooth => "Atap + Boks Tiket",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PortConnectorMode {
@@ -450,6 +479,8 @@ pub struct TrafficGateConfig {
     // --- 3D Boom Barrier Visuals ---
     #[serde(default = "default_true")]
     pub show_3d_barriers: bool,
+    #[serde(default)]
+    pub barrier_style: GateBarrierStyle,
     #[serde(default = "default_barrier_scale")]
     pub barrier_scale: f64,
     #[serde(default = "default_barrier_width_m")]
@@ -548,6 +579,7 @@ impl Default for TrafficGateConfig {
             congested_service_max_sec: default_congested_service_max(),
             congested_spawn_interval_sec: default_congested_spawn_interval(),
             show_3d_barriers: true,
+            barrier_style: GateBarrierStyle::NoRoof,
             barrier_scale: default_barrier_scale(),
             barrier_width_m: default_barrier_width_m(),
             barrier_anim_sec: default_barrier_anim_sec(),
@@ -676,13 +708,14 @@ impl TrafficGateConfig {
                 default_congested_spawn_interval()
             },
             show_3d_barriers: self.show_3d_barriers,
+            barrier_style: self.barrier_style,
             barrier_scale: if self.barrier_scale.is_finite() {
-                self.barrier_scale.clamp(0.3, 4.0)
+                self.barrier_scale.clamp(0.05, 20.0)
             } else {
                 default_barrier_scale()
             },
             barrier_width_m: if self.barrier_width_m.is_finite() {
-                self.barrier_width_m.clamp(1.5, 10.0)
+                self.barrier_width_m.clamp(0.5, 30.0)
             } else {
                 default_barrier_width_m()
             },
@@ -821,6 +854,7 @@ impl TrafficGateConfig {
         self.congested_service_max_sec.to_bits().hash(&mut h);
         self.congested_spawn_interval_sec.to_bits().hash(&mut h);
         self.show_3d_barriers.hash(&mut h);
+        self.barrier_style.hash(&mut h);
         self.barrier_scale.to_bits().hash(&mut h);
         self.barrier_width_m.to_bits().hash(&mut h);
         self.barrier_anim_sec.to_bits().hash(&mut h);
@@ -930,6 +964,8 @@ pub struct GateBarrierVisualPose {
     pub is_booth_open: bool,
     pub arm_length_m: f32,
     pub scale: f32,
+    /// Visual structure style (`NoRoof` = barrier only, `WithRoofAndBooth` = canopy roof + ticket booth).
+    pub style: GateBarrierStyle,
     /// Stop line world center `[x, y, z]` directly across the lane at the barrier.
     pub stop_center: [f32; 3],
 }
@@ -1136,6 +1172,7 @@ fn build_barrier_pose(
     gate_s: f64,
     width_m: f64,
     scale: f64,
+    style: GateBarrierStyle,
     open_fraction: f32,
     lamp_color: TrafficLightColor,
     is_booth_open: bool,
@@ -1143,7 +1180,11 @@ fn build_barrier_pose(
     let sample = poly.sample(gate_s);
     // Right-hand normal of forward `(fx, fz)` in XZ (Y-up) is `(-fz, fx)`.
     // Place cabinet on the right edge of the lane so the boom arm spans `+X` (leftward across the lane).
-    let half_w = 0.5 * width_m;
+    // Scale the effective width proportionally with `scale` so shrinking/enlarging `barrier_scale`
+    // resizes the entire 3D gate barrier (cabinet, lamp, arm, lateral offset) uniformly!
+    let sc = scale.clamp(0.05, 20.0);
+    let effective_width = (width_m * sc).clamp(0.1, 200.0);
+    let half_w = 0.5 * effective_width;
     let rx = -sample.fz;
     let rz = sample.fx;
     let cab_x = sample.x + rx * half_w;
@@ -1158,8 +1199,9 @@ fn build_barrier_pose(
         open_fraction: open_fraction.clamp(0.0, 1.0),
         lamp_color,
         is_booth_open,
-        arm_length_m: width_m as f32,
-        scale: scale as f32,
+        arm_length_m: effective_width as f32,
+        scale: sc as f32,
+        style,
         stop_center: [sample.x as f32, sample.y as f32, sample.z as f32],
     }
 }
@@ -1195,6 +1237,7 @@ pub fn resolve_idle_gate_barrier_poses(
             gate_s,
             clean.barrier_width_m,
             clean.barrier_scale,
+            clean.barrier_style,
             0.0,
             lamp,
             b.initially_open,
@@ -5889,6 +5932,7 @@ impl TrafficGateSimEngine {
                     b.gate_s,
                     self.cfg.barrier_width_m,
                     self.cfg.barrier_scale,
+                    self.cfg.barrier_style,
                     b.open_fraction as f32,
                     b.lamp_color(self.free_flow_active),
                     b.is_open,

@@ -2309,6 +2309,8 @@ pub struct AppState {
     pub placing_traffic_light_phase_idx: usize,
     /// Currently selected 3D Traffic Light `(anim_id, light_id)` for Move/Rotate/Scale Gizmo editing.
     pub selected_traffic_light: Option<(Uuid, Uuid)>,
+    /// Currently selected 3D Gate Ticket Boom Barrier `(anim_id, booth_id)` for 3D Scale Gizmo editing.
+    pub selected_gate_barrier: Option<(Uuid, Uuid)>,
     /// When `true`, dragging a 3D Traffic Light with the Move Gizmo also updates its stop-line `stop_s_m`
     /// by projecting onto the bound lane.
     pub traffic_light_move_sync_stop_line: bool,
@@ -2721,6 +2723,7 @@ impl AppState {
             placing_traffic_light_for_anim_id: None,
             placing_traffic_light_phase_idx: 0,
             selected_traffic_light: None,
+            selected_gate_barrier: None,
             traffic_light_move_sync_stop_line: true,
             traffic_signal_live_status: HashMap::new(),
             traffic_pool_search: String::new(),

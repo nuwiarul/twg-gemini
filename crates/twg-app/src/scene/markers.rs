@@ -94,8 +94,8 @@ use crate::{
         buildings::TacticalBuildingEntity,
         gizmo::{
             GIZMO_SCREEN_RADIUS_PX, GizmoHandle, GizmoMode, TransformGizmoState,
-            begin_billboard_gizmo_drag, begin_gizmo_drag, begin_particle_move_drag,
-            begin_text_marker_move_drag, begin_traffic_light_gizmo_drag,
+            begin_billboard_gizmo_drag, begin_gate_barrier_scale_drag, begin_gizmo_drag,
+            begin_particle_move_drag, begin_text_marker_move_drag, begin_traffic_light_gizmo_drag,
             begin_traffic_preview_scale_drag, compute_gizmo_world_radius, gizmo_mode_for_tool,
             hit_test_gizmo, marker_quat, marker_world_origin, particle_anim_world_origin,
             update_gizmo_drag,
@@ -126,8 +126,8 @@ use crate::{
         },
         terrain_sculpt::TerrainSculptState,
         traffic::{
-            hit_test_traffic_light, resolve_active_traffic_light_gizmo_pose,
-            resolve_active_traffic_scale_gizmo_pose,
+            hit_test_gate_barrier, hit_test_traffic_light, resolve_active_gate_barrier_gizmo_pose,
+            resolve_active_traffic_light_gizmo_pose, resolve_active_traffic_scale_gizmo_pose,
         },
         viewport_shading::IgnoreViewportShading,
     },
@@ -4924,12 +4924,25 @@ pub fn map_interaction_system(
         }
     }
 
+    // Auto-clear selected 3D Gate Ticket barrier if selection changes or Play/Preview starts
+    if let Some((gb_aid, _)) = state.selected_gate_barrier {
+        let still_valid = !playback.play_test_mode
+            && playback.editor_preview_anim_id.is_none()
+            && state.selected == SelectedEntity::Anim(gb_aid)
+            && !state.locked_entity_ids.contains(&gb_aid)
+            && resolve_active_gate_barrier_gizmo_pose(&state).is_some();
+        if !still_valid {
+            state.selected_gate_barrier = None;
+        }
+    }
+
     // Keep RouteEditState synchronized with current selection & lock status
     // Auto-enable interactive waypoint editing whenever an unlocked Route Animation is selected
     if !playback.play_test_mode
         && state.tool_mode.is_transform_tool()
         && state.traffic_scale_preview.is_none()
         && state.selected_traffic_light.is_none()
+        && state.selected_gate_barrier.is_none()
         && let SelectedEntity::Anim(sel_id) = state.selected
         && !state.locked_entity_ids.contains(&sel_id)
         && state
@@ -4963,6 +4976,9 @@ pub fn map_interaction_system(
             && state.tool_mode.is_transform_tool()
             && state.traffic_scale_preview.is_none()
             && state.selected_traffic_light.is_none()
+            && state.selected_gate_barrier.is_none()
+            && !(state.tool_mode == ToolMode::ScaleMarker
+                && resolve_active_gate_barrier_gizmo_pose(&state).is_some())
             && matches!(state.selected, SelectedEntity::Anim(sid) if sid == edit_id)
             && !state.locked_entity_ids.contains(&edit_id)
             && state
@@ -5548,6 +5564,7 @@ pub fn map_interaction_system(
                 || finished.is_billboard_anim
                 || finished.traffic_scale_preview.is_some()
                 || finished.traffic_light_target.is_some()
+                || finished.gate_barrier_target.is_some()
             {
                 state.dirty_anim_ids.insert(finished.marker_id);
             } else {
@@ -5745,6 +5762,29 @@ pub fn map_interaction_system(
                     GIZMO_SCREEN_RADIUS_PX,
                 );
                 hit_test_gizmo(cursor_px, mode, origin, rot_quat, radius, camera, cam_gtf)
+            } else if state.tool_mode.is_transform_tool()
+                && let SelectedEntity::Anim(sel_id) = state.selected
+                && !state.locked_entity_ids.contains(&sel_id)
+                && let Some(gb) = resolve_active_gate_barrier_gizmo_pose(&state)
+                && gb.anim_id == sel_id
+            {
+                let origin = gb.world_pos;
+                let rot_quat = Quat::from_rotation_y(gb.yaw_deg.to_radians());
+                let radius = compute_gizmo_world_radius(
+                    camera,
+                    cam_gtf,
+                    origin,
+                    GIZMO_SCREEN_RADIUS_PX,
+                );
+                hit_test_gizmo(
+                    cursor_px,
+                    GizmoMode::Scale,
+                    origin,
+                    rot_quat,
+                    radius,
+                    camera,
+                    cam_gtf,
+                )
             } else if state.tool_mode.is_transform_tool()
                 && let SelectedEntity::Anim(sel_id) = state.selected
                 && !state.locked_entity_ids.contains(&sel_id)
@@ -6322,6 +6362,19 @@ pub fn map_interaction_system(
         if state.tool_mode.is_transform_tool()
             && let SelectedEntity::Anim(sel_id) = state.selected
             && !state.locked_entity_ids.contains(&sel_id)
+            && resolve_active_gate_barrier_gizmo_pose(&state)
+                .is_some_and(|gb| gb.anim_id == sel_id)
+            && let Some(drag) =
+                begin_gate_barrier_scale_drag(&state, handle, cursor_px, camera, cam_gtf)
+        {
+            gizmo_state.active_drag = Some(drag);
+            gizmo_state.suppress_camera_pan = true;
+            gizmo_state.empty_click_start_px = None;
+            return;
+        }
+        if state.tool_mode.is_transform_tool()
+            && let SelectedEntity::Anim(sel_id) = state.selected
+            && !state.locked_entity_ids.contains(&sel_id)
             && let Some(anim) = state
                 .anims
                 .iter()
@@ -6414,6 +6467,32 @@ pub fn map_interaction_system(
                 gizmo_state.empty_click_start_px = None;
                 state.status_banner = Some(format!(
                     "Lampu Merah '{light_name}' dipilih — gunakan Gizmo di peta (2: Move, 3: Rotate, 4: Scale) atau atur di Inspector."
+                ));
+                return;
+            }
+            // Direct click on any procedural 3D Gate Ticket Boom Barrier selects it for 3D Scale Gizmo!
+            if !playback.play_test_mode
+                && let Some((gb_anim_id, booth_id)) =
+                    hit_test_gate_barrier(cursor_px, &state, camera, cam_gtf)
+                && let Some(clicked_anim) =
+                    state.anims.iter().find(|a| a.id == gb_anim_id).cloned()
+            {
+                let gname = clicked_anim.name.clone();
+                state.selected = SelectedEntity::Anim(gb_anim_id);
+                state.anim_edit = Some(clicked_anim);
+                state.marker_edit = None;
+                state.building_edit = None;
+                state.line_edit = None;
+                state.text_edit = None;
+                state.traffic_scale_preview = None;
+                state.selected_traffic_light = None;
+                state.selected_gate_barrier = Some((gb_anim_id, booth_id));
+                state.tool_mode = ToolMode::ScaleMarker;
+                route_edit.clear();
+                gizmo_state.suppress_camera_pan = true;
+                gizmo_state.empty_click_start_px = None;
+                state.status_banner = Some(format!(
+                    "Palang Gate Tiket '{gname}' dipilih — seret Gizmo Scale di peta untuk memperkecil/memperbesar, atau atur Skala di Inspector."
                 ));
                 return;
             }

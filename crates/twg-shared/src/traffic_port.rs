@@ -40,7 +40,8 @@ use crate::traffic_boarding::{
     compute_vessel_maneuver_yaw_deg,
 };
 use crate::traffic_gate::{
-    GateBarrierVisualPose, GateBoothLane, GateBoothLiveInfo, GateTrafficCondition,
+    GateBarrierStyle, GateBarrierVisualPose, GateBoothLane, GateBoothLiveInfo,
+    GateTrafficCondition,
 };
 use crate::traffic_staging::{StagingLane, StagingPairedLane};
 
@@ -504,6 +505,8 @@ pub struct TrafficPortConfig {
     pub congested_service_max_sec: f64,
     #[serde(default = "default_true")]
     pub show_3d_barriers: bool,
+    #[serde(default)]
+    pub barrier_style: GateBarrierStyle,
     #[serde(default = "default_barrier_scale")]
     pub barrier_scale: f64,
     #[serde(default = "default_barrier_width_m")]
@@ -575,6 +578,7 @@ impl Default for TrafficPortConfig {
             congested_service_min_sec: default_congested_service_min(),
             congested_service_max_sec: default_congested_service_max(),
             show_3d_barriers: true,
+            barrier_style: GateBarrierStyle::NoRoof,
             barrier_scale: default_barrier_scale(),
             barrier_width_m: default_barrier_width_m(),
             barrier_anim_sec: default_barrier_anim_sec(),
@@ -680,13 +684,14 @@ impl TrafficPortConfig {
             congested_service_min_sec: c_min,
             congested_service_max_sec: c_max,
             show_3d_barriers: self.show_3d_barriers,
+            barrier_style: self.barrier_style,
             barrier_scale: if self.barrier_scale.is_finite() {
-                self.barrier_scale.clamp(0.3, 4.0)
+                self.barrier_scale.clamp(0.05, 20.0)
             } else {
                 default_barrier_scale()
             },
             barrier_width_m: if self.barrier_width_m.is_finite() {
-                self.barrier_width_m.clamp(1.5, 10.0)
+                self.barrier_width_m.clamp(0.5, 30.0)
             } else {
                 default_barrier_width_m()
             },
@@ -3416,7 +3421,9 @@ impl TrafficPortRuntime {
         if !self.cfg.show_3d_barriers {
             return Vec::new();
         }
-        let half_w = self.cfg.barrier_width_m * 0.5;
+        let sc = self.cfg.barrier_scale.clamp(0.05, 20.0);
+        let effective_width = (self.cfg.barrier_width_m * sc).clamp(0.1, 200.0);
+        let half_w = effective_width * 0.5;
         self.booths
             .iter()
             .map(|b| {
@@ -3442,8 +3449,9 @@ impl TrafficPortRuntime {
                     open_fraction: b.open_fraction,
                     lamp_color: b.lamp_color,
                     is_booth_open: b.is_open,
-                    arm_length_m: self.cfg.barrier_width_m as f32,
-                    scale: self.cfg.barrier_scale as f32,
+                    arm_length_m: effective_width as f32,
+                    scale: sc as f32,
+                    style: self.cfg.barrier_style,
                     stop_center: [pos[0] as f32, pos[1] as f32, pos[2] as f32],
                 }
             })
@@ -3581,7 +3589,9 @@ impl TrafficPortRuntime {
             return Vec::new();
         }
         let clean = cfg.sanitized();
-        let half_w = clean.barrier_width_m * 0.5;
+        let sc = clean.barrier_scale.clamp(0.05, 20.0);
+        let effective_width = (clean.barrier_width_m * sc).clamp(0.1, 200.0);
+        let half_w = effective_width * 0.5;
         clean
             .booth_lanes
             .iter()
@@ -3614,8 +3624,9 @@ impl TrafficPortRuntime {
                         TrafficLightColor::Red
                     },
                     is_booth_open: b.initially_open,
-                    arm_length_m: clean.barrier_width_m as f32,
-                    scale: clean.barrier_scale as f32,
+                    arm_length_m: effective_width as f32,
+                    scale: sc as f32,
+                    style: clean.barrier_style,
                     stop_center: [pos[0] as f32, pos[1] as f32, pos[2] as f32],
                 })
             })

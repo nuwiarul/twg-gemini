@@ -18,7 +18,7 @@ use twg_shared::{
         TrafficStagingSimEngine, is_traffic_staging_anim, parse_traffic_staging_config,
     },
     traffic_gate::{
-        GateBarrierVisualPose, GateExternalTargetState, TrafficGateSimEngine,
+        GateBarrierStyle, GateBarrierVisualPose, GateExternalTargetState, TrafficGateSimEngine,
         is_traffic_gate_anim, parse_traffic_gate_config, resolve_idle_gate_barrier_poses,
     },
     traffic_boarding::{
@@ -440,6 +440,142 @@ pub fn hit_test_traffic_light(
     best.map(|(ids, _)| ids)
 }
 
+/// World pose of a selected 3D Gate Ticket Boom Barrier currently owning the Scale Gizmo.
+#[derive(Debug, Clone)]
+pub struct GateBarrierGizmoPose {
+    pub anim_id: Uuid,
+    pub booth_id: Uuid,
+    pub world_pos: Vec3,
+    pub lng: f64,
+    pub lat: f64,
+    pub alt: f64,
+    pub yaw_deg: f32,
+    pub scale: f32,
+}
+
+/// Resolves the active 3D Gate Ticket Boom Barrier pose (for `traffic_gate` and `traffic_port`)
+/// when the user selects a gate barrier or activates the Scale tool (`ToolMode::ScaleMarker`).
+pub fn resolve_active_gate_barrier_gizmo_pose(state: &AppState) -> Option<GateBarrierGizmoPose> {
+    let SelectedEntity::Anim(anim_id) = state.selected else {
+        return None;
+    };
+    if state.locked_entity_ids.contains(&anim_id)
+        || state.hidden_entity_ids.contains(&anim_id)
+        || state.traffic_scale_preview.is_some()
+    {
+        return None;
+    }
+    let explicit_booth_id = state
+        .selected_gate_barrier
+        .filter(|(aid, _)| *aid == anim_id)
+        .map(|(_, bid)| bid);
+    let show_for_scale_tool = state.tool_mode == crate::state::ToolMode::ScaleMarker;
+    if explicit_booth_id.is_none() && !show_for_scale_tool {
+        return None;
+    }
+
+    let anim = state
+        .anims
+        .iter()
+        .find(|a| a.id == anim_id && (is_traffic_gate_anim(a) || is_traffic_port_anim(a)))?;
+
+    let poses = if is_traffic_gate_anim(anim) {
+        let cfg = parse_traffic_gate_config(anim);
+        resolve_idle_gate_barrier_poses(&cfg, state.geo_anchor)
+    } else {
+        let cfg = parse_traffic_port_config(anim);
+        TrafficPortRuntime::sample_static_barrier_preview(&cfg, state.geo_anchor)
+    };
+    let bp = explicit_booth_id
+        .and_then(|bid| poses.iter().find(|p| p.booth_id == bid))
+        .or_else(|| poses.first())?;
+
+    let world_pos = Vec3::from_array(bp.stop_center);
+    let (lng, lat, alt) = state
+        .geo_anchor
+        .local_to_lng_lat_alt([world_pos.x, world_pos.y, world_pos.z]);
+    Some(GateBarrierGizmoPose {
+        anim_id,
+        booth_id: bp.booth_id,
+        world_pos,
+        lng,
+        lat,
+        alt,
+        yaw_deg: bp.yaw_deg,
+        scale: bp.scale.clamp(0.05, 20.0),
+    })
+}
+
+/// Screen-space hit-test against all visible, unlocked 3D Gate Ticket Boom Barriers on the map
+/// (supports both `traffic_gate` Toll/Port gates and `traffic_port` Plaza Gate Tiket).
+pub fn hit_test_gate_barrier(
+    cursor_px: Vec2,
+    state: &AppState,
+    camera: &Camera,
+    cam_gtf: &GlobalTransform,
+) -> Option<(Uuid, Uuid)> {
+    let mut best: Option<((Uuid, Uuid), f32)> = None;
+    for anim in &state.anims {
+        if (!is_traffic_gate_anim(anim) && !is_traffic_port_anim(anim))
+            || state.hidden_entity_ids.contains(&anim.id)
+            || state.locked_entity_ids.contains(&anim.id)
+        {
+            continue;
+        }
+        let poses = if is_traffic_gate_anim(anim) {
+            let cfg = parse_traffic_gate_config(anim);
+            resolve_idle_gate_barrier_poses(&cfg, state.geo_anchor)
+        } else {
+            let cfg = parse_traffic_port_config(anim);
+            TrafficPortRuntime::sample_static_barrier_preview(&cfg, state.geo_anchor)
+        };
+        for bp in poses {
+            let sc = bp.scale.clamp(0.05, 20.0);
+            let cab = Vec3::from_array(bp.cabinet_pos);
+            let rot = Quat::from_rotation_y(bp.yaw_deg.to_radians());
+            let cab_top = cab + Vec3::Y * (1.85 * sc).max(0.45);
+            let arm_start = cab + Vec3::Y * (1.02 * sc);
+            let arm_end = arm_start + rot * Vec3::X * bp.arm_length_m.max(0.25);
+
+            let mut d = f32::MAX;
+            if let Ok(a2) = camera.world_to_viewport(cam_gtf, cab) {
+                let b2 = camera.world_to_viewport(cam_gtf, cab_top).unwrap_or(a2);
+                d = d.min(dist_pt_seg_2d(cursor_px, a2, b2));
+            }
+            if let (Ok(s2), Ok(e2)) = (
+                camera.world_to_viewport(cam_gtf, arm_start),
+                camera.world_to_viewport(cam_gtf, arm_end),
+            ) {
+                d = d.min(dist_pt_seg_2d(cursor_px, s2, e2));
+            }
+            if bp.style == GateBarrierStyle::WithRoofAndBooth {
+                // Also hit-test the overhead canopy beam and ticket booth box!
+                let roof_l = cab + rot * Vec3::new(-1.5 * sc, 4.72 * sc, -0.55 * sc);
+                let roof_r =
+                    cab + rot * Vec3::new(bp.arm_length_m + 0.5 * sc, 4.72 * sc, -0.55 * sc);
+                if let (Ok(rl2), Ok(rr2)) = (
+                    camera.world_to_viewport(cam_gtf, roof_l),
+                    camera.world_to_viewport(cam_gtf, roof_r),
+                ) {
+                    d = d.min(dist_pt_seg_2d(cursor_px, rl2, rr2));
+                }
+                let booth_base = cab + rot * Vec3::new(-0.92 * sc, 0.2 * sc, -0.85 * sc);
+                let booth_top = cab + rot * Vec3::new(-0.92 * sc, 2.3 * sc, -0.85 * sc);
+                if let (Ok(bb2), Ok(bt2)) = (
+                    camera.world_to_viewport(cam_gtf, booth_base),
+                    camera.world_to_viewport(cam_gtf, booth_top),
+                ) {
+                    d = d.min(dist_pt_seg_2d(cursor_px, bb2, bt2));
+                }
+            }
+            if d <= 16.0 && best.is_none_or(|cur| d < cur.1) {
+                best = Some(((anim.id, bp.booth_id), d));
+            }
+        }
+    }
+    best.map(|(ids, _)| ids)
+}
+
 #[derive(Component)]
 pub struct TrafficVehicleEntity;
 
@@ -542,11 +678,30 @@ struct GateBarrierAssets {
     lamp_orb_mesh: Handle<Mesh>,
     arm_seg_mesh: Handle<Mesh>,
     stop_line_mesh: Handle<Mesh>,
+    // Canopy roof & ticket booth meshes (shown when `GateBarrierStyle::WithRoofAndBooth`)
+    unit_cube_mesh: Handle<Mesh>,
+    island_mesh: Handle<Mesh>,
+    booth_body_mesh: Handle<Mesh>,
+    booth_stripe_mesh: Handle<Mesh>,
+    booth_glass_mesh: Handle<Mesh>,
+    booth_counter_mesh: Handle<Mesh>,
+    booth_roof_mesh: Handle<Mesh>,
+    booth_mullion_mesh: Handle<Mesh>,
+    pillar_mesh: Handle<Mesh>,
+    pillar_foot_mesh: Handle<Mesh>,
+    sign_box_mesh: Handle<Mesh>,
+    sign_lamp_mesh: Handle<Mesh>,
+    // Materials
     cabinet_mat: Handle<StandardMaterial>,
     dark_mat: Handle<StandardMaterial>,
     stripe_red_mat: Handle<StandardMaterial>,
     stripe_white_mat: Handle<StandardMaterial>,
     stop_line_mat: Handle<StandardMaterial>,
+    concrete_mat: Handle<StandardMaterial>,
+    booth_body_mat: Handle<StandardMaterial>,
+    booth_glass_mat: Handle<StandardMaterial>,
+    canopy_roof_mat: Handle<StandardMaterial>,
+    canopy_fascia_mat: Handle<StandardMaterial>,
 }
 
 struct GateBarrierVisualSlot {
@@ -554,6 +709,12 @@ struct GateBarrierVisualSlot {
     arm_pivot: Entity,
     lamp_orb: Entity,
     stop_line: Entity,
+    canopy_root: Entity,
+    left_pillar: Entity,
+    canopy_roof: Entity,
+    canopy_fascia: Entity,
+    canopy_sign: Entity,
+    canopy_sign_lamp: Entity,
     last_color: Option<TrafficLightColor>,
 }
 
@@ -907,6 +1068,18 @@ impl TrafficVisualPool {
             lamp_orb_mesh: meshes.add(Sphere::new(0.18)),
             arm_seg_mesh: meshes.add(Cuboid::new(seg_w, 0.11, 0.075)),
             stop_line_mesh: meshes.add(Cuboid::new(1.0, 0.05, 0.36)),
+            unit_cube_mesh: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
+            island_mesh: meshes.add(Cuboid::new(1.68, 0.20, 3.10)),
+            booth_body_mesh: meshes.add(Cuboid::new(1.30, 1.04, 1.92)),
+            booth_stripe_mesh: meshes.add(Cuboid::new(1.36, 0.10, 1.98)),
+            booth_glass_mesh: meshes.add(Cuboid::new(1.24, 0.94, 1.84)),
+            booth_counter_mesh: meshes.add(Cuboid::new(0.22, 0.08, 0.96)),
+            booth_roof_mesh: meshes.add(Cuboid::new(1.44, 0.16, 2.08)),
+            booth_mullion_mesh: meshes.add(Cuboid::new(0.08, 0.98, 0.08)),
+            pillar_mesh: meshes.add(Cuboid::new(0.34, 4.55, 0.38)),
+            pillar_foot_mesh: meshes.add(Cuboid::new(0.62, 0.20, 0.72)),
+            sign_box_mesh: meshes.add(Cuboid::new(1.40, 0.38, 0.16)),
+            sign_lamp_mesh: meshes.add(Cuboid::new(1.16, 0.14, 0.19)),
             cabinet_mat: materials.add(StandardMaterial {
                 base_color: Color::srgb(0.96, 0.68, 0.10),
                 metallic: 0.25,
@@ -937,6 +1110,38 @@ impl TrafficVisualPool {
                 perceptual_roughness: 0.85,
                 ..default()
             }),
+            concrete_mat: materials.add(StandardMaterial {
+                base_color: Color::srgb(0.56, 0.59, 0.64),
+                metallic: 0.05,
+                perceptual_roughness: 0.88,
+                ..default()
+            }),
+            booth_body_mat: materials.add(StandardMaterial {
+                base_color: Color::srgb(0.11, 0.26, 0.44),
+                metallic: 0.22,
+                perceptual_roughness: 0.42,
+                ..default()
+            }),
+            booth_glass_mat: materials.add(StandardMaterial {
+                base_color: Color::srgb(0.24, 0.62, 0.84),
+                emissive: LinearRgba::rgb(0.05, 0.16, 0.24),
+                metallic: 0.65,
+                perceptual_roughness: 0.14,
+                ..default()
+            }),
+            canopy_roof_mat: materials.add(StandardMaterial {
+                base_color: Color::srgb(0.91, 0.94, 0.97),
+                metallic: 0.20,
+                perceptual_roughness: 0.38,
+                ..default()
+            }),
+            canopy_fascia_mat: materials.add(StandardMaterial {
+                base_color: Color::srgb(0.04, 0.48, 0.76),
+                emissive: LinearRgba::rgb(0.02, 0.12, 0.22),
+                metallic: 0.28,
+                perceptual_roughness: 0.36,
+                ..default()
+            }),
         });
     }
 
@@ -961,6 +1166,12 @@ impl TrafficVisualPool {
 
         let mut arm_pivot = Entity::PLACEHOLDER;
         let mut lamp_orb = Entity::PLACEHOLDER;
+        let mut canopy_root = Entity::PLACEHOLDER;
+        let mut left_pillar = Entity::PLACEHOLDER;
+        let mut canopy_roof = Entity::PLACEHOLDER;
+        let mut canopy_fascia = Entity::PLACEHOLDER;
+        let mut canopy_sign = Entity::PLACEHOLDER;
+        let mut canopy_sign_lamp = Entity::PLACEHOLDER;
         let seg_w = 1.0_f32 / 6.0;
 
         commands.entity(root).with_children(|child| {
@@ -1020,6 +1231,141 @@ impl TrafficVisualPool {
                     }
                 })
                 .id();
+
+            // Optional 3D Canopy Roof + Ticket Booth Box (`GateBarrierStyle::WithRoofAndBooth`).
+            // Hidden by default when `NoRoof` is selected; inherits root position/yaw/scale automatically.
+            canopy_root = child
+                .spawn((
+                    Transform::default(),
+                    Visibility::Hidden,
+                    TrafficLightVisualEntity,
+                ))
+                .with_children(|canopy| {
+                    // Raised concrete curb island supporting ticket booth & motor cabinet
+                    canopy.spawn((
+                        Mesh3d(ba.island_mesh.clone()),
+                        MeshMaterial3d(ba.concrete_mat.clone()),
+                        Transform::from_xyz(-0.78, 0.10, -0.58),
+                    ));
+                    // Ticket booth lower cabin wall (positioned cleanly outside right lane edge)
+                    canopy.spawn((
+                        Mesh3d(ba.booth_body_mesh.clone()),
+                        MeshMaterial3d(ba.booth_body_mat.clone()),
+                        Transform::from_xyz(-0.92, 0.72, -0.88),
+                    ));
+                    // Bright amber-yellow accent band at counter level
+                    canopy.spawn((
+                        Mesh3d(ba.booth_stripe_mesh.clone()),
+                        MeshMaterial3d(ba.cabinet_mat.clone()),
+                        Transform::from_xyz(-0.92, 1.24, -0.88),
+                    ));
+                    // Panoramic tinted glass booth cabin
+                    canopy.spawn((
+                        Mesh3d(ba.booth_glass_mesh.clone()),
+                        MeshMaterial3d(ba.booth_glass_mat.clone()),
+                        Transform::from_xyz(-0.92, 1.74, -0.88),
+                    ));
+                    // 4 dark corner window mullions around glass cabin
+                    for (mx, mz) in [
+                        (-1.53_f32, -1.79_f32),
+                        (-0.31, -1.79),
+                        (-1.53, 0.03),
+                        (-0.31, 0.03),
+                    ] {
+                        canopy.spawn((
+                            Mesh3d(ba.booth_mullion_mesh.clone()),
+                            MeshMaterial3d(ba.dark_mat.clone()),
+                            Transform::from_xyz(mx, 1.74, mz),
+                        ));
+                    }
+                    // Service counter shelf facing driver (+X toward lane)
+                    canopy.spawn((
+                        Mesh3d(ba.booth_counter_mesh.clone()),
+                        MeshMaterial3d(ba.stripe_white_mat.clone()),
+                        Transform::from_xyz(-0.22, 1.26, -0.88),
+                    ));
+                    // Booth top cap cornice
+                    canopy.spawn((
+                        Mesh3d(ba.booth_roof_mesh.clone()),
+                        MeshMaterial3d(ba.canopy_roof_mat.clone()),
+                        Transform::from_xyz(-0.92, 2.29, -0.88),
+                    ));
+
+                    // Right structural canopy column (anchored behind the booth island)
+                    canopy.spawn((
+                        Mesh3d(ba.pillar_mesh.clone()),
+                        MeshMaterial3d(ba.dark_mat.clone()),
+                        Transform::from_xyz(-1.42, 2.38, -0.88),
+                    ));
+
+                    // Left structural canopy column + concrete footing (X updated dynamically for lane width)
+                    left_pillar = canopy
+                        .spawn((
+                            Transform::from_xyz(3.70, 0.0, -0.88),
+                            Visibility::Inherited,
+                            TrafficLightVisualEntity,
+                        ))
+                        .with_children(|lp| {
+                            lp.spawn((
+                                Mesh3d(ba.pillar_foot_mesh.clone()),
+                                MeshMaterial3d(ba.concrete_mat.clone()),
+                                Transform::from_xyz(0.0, 0.10, 0.0),
+                            ));
+                            lp.spawn((
+                                Mesh3d(ba.pillar_mesh.clone()),
+                                MeshMaterial3d(ba.dark_mat.clone()),
+                                Transform::from_xyz(0.0, 2.38, 0.0),
+                            ));
+                        })
+                        .id();
+
+                    // Overhead white steel canopy roof deck (X center & width updated dynamically)
+                    canopy_roof = canopy
+                        .spawn((
+                            Mesh3d(ba.unit_cube_mesh.clone()),
+                            MeshMaterial3d(ba.canopy_roof_mat.clone()),
+                            Transform::from_xyz(1.20, 4.76, -0.62)
+                                .with_scale(Vec3::new(5.80, 0.36, 3.45)),
+                            TrafficLightVisualEntity,
+                        ))
+                        .id();
+
+                    // Colored fascia trim wrapping the canopy perimeter
+                    canopy_fascia = canopy
+                        .spawn((
+                            Mesh3d(ba.unit_cube_mesh.clone()),
+                            MeshMaterial3d(ba.canopy_fascia_mat.clone()),
+                            Transform::from_xyz(1.20, 4.74, -0.62)
+                                .with_scale(Vec3::new(5.88, 0.22, 3.53)),
+                            TrafficLightVisualEntity,
+                        ))
+                        .id();
+
+                    // Overhead lane status indicator board facing oncoming drivers
+                    canopy_sign = canopy
+                        .spawn((
+                            Transform::from_xyz(1.70, 4.34, -2.35),
+                            Visibility::Inherited,
+                            TrafficLightVisualEntity,
+                        ))
+                        .with_children(|sign| {
+                            sign.spawn((
+                                Mesh3d(ba.sign_box_mesh.clone()),
+                                MeshMaterial3d(ba.dark_mat.clone()),
+                                Transform::IDENTITY,
+                            ));
+                            canopy_sign_lamp = sign
+                                .spawn((
+                                    Mesh3d(ba.sign_lamp_mesh.clone()),
+                                    MeshMaterial3d(la.green_on.clone()),
+                                    Transform::from_xyz(0.0, 0.0, -0.02),
+                                    TrafficLightLampPart,
+                                ))
+                                .id();
+                        })
+                        .id();
+                })
+                .id();
         });
 
         let stop_line = commands
@@ -1039,6 +1385,12 @@ impl TrafficVisualPool {
                 arm_pivot,
                 lamp_orb,
                 stop_line,
+                canopy_root,
+                left_pillar,
+                canopy_roof,
+                canopy_fascia,
+                canopy_sign,
+                canopy_sign_lamp,
                 last_color: None,
             },
         );
@@ -2657,7 +3009,7 @@ fn sync_procedural_gate_barriers(
 
         let slot = pool.barrier_slots.get_mut(&key).unwrap();
         let yaw_rad = bp.yaw_deg.to_radians();
-        let sc = bp.scale.clamp(0.3, 4.0);
+        let sc = bp.scale.clamp(0.05, 20.0);
         let root_tf = Transform {
             translation: Vec3::from_array(bp.cabinet_pos),
             rotation: Quat::from_rotation_y(yaw_rad),
@@ -2674,8 +3026,9 @@ fn sync_procedural_gate_barriers(
 
         // Smooth boom arm rotation: 0 deg = flat closed across lane, +82 deg = raised upright open!
         let lift_rad = (bp.open_fraction.clamp(0.0, 1.0) * 82.0_f32).to_radians();
-        // Compensate root uniform scale on arm X length so `arm_length_m` always matches lane width!
-        let arm_local_len = (bp.arm_length_m / sc).clamp(0.5, 25.0);
+        // `bp.arm_length_m` is already the scaled world width (`barrier_width_m * sc`),
+        // so dividing by `sc` gives the local X span which scales back cleanly to `bp.arm_length_m`.
+        let arm_local_len = (bp.arm_length_m / sc).clamp(0.2, 60.0);
         let pivot_tf = Transform {
             translation: Vec3::new(0.0, 1.02, 0.0),
             rotation: Quat::from_rotation_z(lift_rad),
@@ -2690,13 +3043,13 @@ fn sync_procedural_gate_barriers(
                 .insert((pivot_tf, Visibility::Visible));
         }
 
-        // Painted white stop line across the lane 0.9m upstream of the barrier
+        // Painted white stop line across the lane (scales proportionally with barrier scale)
         let fwd = Vec3::new(yaw_rad.sin(), 0.0, yaw_rad.cos());
-        let sl_pos = Vec3::from_array(bp.stop_center) - fwd * 0.9 + Vec3::Y * 0.05;
+        let sl_pos = Vec3::from_array(bp.stop_center) - fwd * (0.9 * sc) + Vec3::Y * 0.05;
         let sl_tf = Transform {
             translation: sl_pos,
             rotation: Quat::from_rotation_y(yaw_rad),
-            scale: Vec3::new(bp.arm_length_m.max(1.2), 1.0, 1.0),
+            scale: Vec3::new(bp.arm_length_m.max(0.2), 1.0, sc.clamp(0.1, 20.0)),
         };
         if let Ok((mut tf, mut vis)) = light_tf_q.get_mut(slot.stop_line) {
             *tf = sl_tf;
@@ -2707,12 +3060,71 @@ fn sync_procedural_gate_barriers(
                 .insert((sl_tf, Visibility::Visible));
         }
 
+        // Toggle & size optional 3D Canopy Roof + Ticket Booth Box (`WithRoofAndBooth` vs `NoRoof`)
+        let show_canopy = bp.style == GateBarrierStyle::WithRoofAndBooth;
+        let canopy_vis = if show_canopy {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+        if let Ok((_, mut vis)) = light_tf_q.get_mut(slot.canopy_root) {
+            *vis = canopy_vis;
+        } else {
+            commands.entity(slot.canopy_root).insert(canopy_vis);
+        }
+        if show_canopy {
+            let left_x = arm_local_len + 0.34;
+            let canopy_min_x = -1.78_f32;
+            let canopy_max_x = left_x + 0.42;
+            let canopy_w = (canopy_max_x - canopy_min_x).max(2.6);
+            let canopy_cx = 0.5 * (canopy_min_x + canopy_max_x);
+
+            let lp_tf = Transform::from_xyz(left_x, 0.0, -0.88);
+            if let Ok((mut tf, _)) = light_tf_q.get_mut(slot.left_pillar) {
+                *tf = lp_tf;
+            } else {
+                commands.entity(slot.left_pillar).insert(lp_tf);
+            }
+
+            let roof_tf = Transform::from_xyz(canopy_cx, 4.76, -0.62)
+                .with_scale(Vec3::new(canopy_w, 0.36, 3.45));
+            if let Ok((mut tf, _)) = light_tf_q.get_mut(slot.canopy_roof) {
+                *tf = roof_tf;
+            } else {
+                commands.entity(slot.canopy_roof).insert(roof_tf);
+            }
+
+            let fascia_tf = Transform::from_xyz(canopy_cx, 4.74, -0.62)
+                .with_scale(Vec3::new(canopy_w + 0.08, 0.22, 3.53));
+            if let Ok((mut tf, _)) = light_tf_q.get_mut(slot.canopy_fascia) {
+                *tf = fascia_tf;
+            } else {
+                commands.entity(slot.canopy_fascia).insert(fascia_tf);
+            }
+
+            let sign_tf = Transform::from_xyz(arm_local_len * 0.5, 4.34, -2.35);
+            if let Ok((mut tf, _)) = light_tf_q.get_mut(slot.canopy_sign) {
+                *tf = sign_tf;
+            } else {
+                commands.entity(slot.canopy_sign).insert(sign_tf);
+            }
+        }
+
         if slot.last_color != Some(bp.lamp_color) {
             slot.last_color = Some(bp.lamp_color);
             if let Ok(mut mat) = lamp_mat_q.get_mut(slot.lamp_orb) {
+                mat.0 = orb_mat.clone();
+            } else {
+                commands
+                    .entity(slot.lamp_orb)
+                    .insert(MeshMaterial3d(orb_mat.clone()));
+            }
+            if let Ok(mut mat) = lamp_mat_q.get_mut(slot.canopy_sign_lamp) {
                 mat.0 = orb_mat;
             } else {
-                commands.entity(slot.lamp_orb).insert(MeshMaterial3d(orb_mat));
+                commands
+                    .entity(slot.canopy_sign_lamp)
+                    .insert(MeshMaterial3d(orb_mat));
             }
         }
     }

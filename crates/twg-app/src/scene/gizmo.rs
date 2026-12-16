@@ -43,8 +43,8 @@ use crate::{
         playback::PlaybackOverrides,
         terrain::{TerrainHeightCache, is_terrain_marker},
         traffic::{
-            measured_vehicle_scaled_dims, resolve_active_traffic_light_gizmo_pose,
-            resolve_active_traffic_scale_gizmo_pose,
+            measured_vehicle_scaled_dims, resolve_active_gate_barrier_gizmo_pose,
+            resolve_active_traffic_light_gizmo_pose, resolve_active_traffic_scale_gizmo_pose,
         },
     },
     state::{AppScreen, AppState, PlaybackState, SelectedEntity, ToolMode},
@@ -94,6 +94,7 @@ pub struct ActiveGizmoDrag {
     pub is_text_marker: bool,
     pub traffic_scale_preview: Option<(Uuid, usize)>,
     pub traffic_light_target: Option<(Uuid, Uuid)>,
+    pub gate_barrier_target: Option<(Uuid, Uuid)>,
     pub mode: GizmoMode,
     pub handle: GizmoHandle,
     pub start_origin: Vec3,
@@ -400,6 +401,7 @@ pub fn begin_gizmo_drag(
         is_text_marker: false,
         traffic_scale_preview: None,
         traffic_light_target: None,
+        gate_barrier_target: None,
         mode,
         handle,
         start_origin,
@@ -458,6 +460,7 @@ pub fn begin_move_gizmo_drag_at_origin(
         is_text_marker: false,
         traffic_scale_preview: None,
         traffic_light_target: None,
+        gate_barrier_target: None,
         mode: GizmoMode::Move,
         handle,
         start_origin,
@@ -589,6 +592,7 @@ pub fn begin_particle_move_drag(
         is_text_marker: false,
         traffic_scale_preview: None,
         traffic_light_target: None,
+        gate_barrier_target: None,
         mode: GizmoMode::Move,
         handle,
         start_origin,
@@ -637,6 +641,7 @@ pub fn begin_traffic_preview_scale_drag(
         is_text_marker: false,
         traffic_scale_preview: Some((sp.anim_id, sp.pool_idx)),
         traffic_light_target: None,
+        gate_barrier_target: None,
         mode: GizmoMode::Scale,
         handle,
         start_origin,
@@ -711,6 +716,7 @@ pub fn begin_traffic_light_gizmo_drag(
         is_text_marker: false,
         traffic_scale_preview: None,
         traffic_light_target: Some((tl.anim_id, tl.light_id)),
+        gate_barrier_target: None,
         mode,
         handle,
         start_origin,
@@ -724,6 +730,56 @@ pub fn begin_traffic_light_gizmo_drag(
         axis_world,
         rot_start_dir,
         prev_rot_vec: rot_start_dir,
+        accumulated_angle_rad: 0.0,
+        gizmo_radius_world,
+        visual_scale_factor: 1.0,
+        moved: false,
+    })
+}
+
+/// Starts a uniform 3D Scale Gizmo drag on the active Gate Ticket Boom Barrier
+/// (supports both `traffic_gate` Toll/Port gates and `traffic_port` Plaza Gate Tiket).
+pub fn begin_gate_barrier_scale_drag(
+    state: &AppState,
+    handle: GizmoHandle,
+    cursor_px: Vec2,
+    camera: &Camera,
+    cam_gtf: &GlobalTransform,
+) -> Option<ActiveGizmoDrag> {
+    let gb = resolve_active_gate_barrier_gizmo_pose(state)?;
+    let start_origin = gb.world_pos;
+    let start_quat = Quat::from_rotation_y(gb.yaw_deg.to_radians());
+    let gizmo_radius_world =
+        compute_gizmo_world_radius(camera, cam_gtf, start_origin, GIZMO_SCREEN_RADIUS_PX);
+    let (ax, ay, az) = gizmo_axes(GizmoMode::Scale, start_quat);
+    let axis_world = match handle {
+        GizmoHandle::AxisX => ax,
+        GizmoHandle::AxisY => ay,
+        GizmoHandle::AxisZ => az,
+        GizmoHandle::Free => Vec3::Y,
+    };
+
+    Some(ActiveGizmoDrag {
+        marker_id: gb.anim_id,
+        is_particle_anim: false,
+        is_billboard_anim: false,
+        is_text_marker: false,
+        traffic_scale_preview: None,
+        traffic_light_target: None,
+        gate_barrier_target: Some((gb.anim_id, gb.booth_id)),
+        mode: GizmoMode::Scale,
+        handle,
+        start_origin,
+        start_quat,
+        current_quat: start_quat,
+        start_scale: Vec3::splat(gb.scale),
+        start_cursor_px: cursor_px,
+        prev_cursor_px: cursor_px,
+        start_axis_param: 0.0,
+        free_plane_offset: Vec3::ZERO,
+        axis_world,
+        rot_start_dir: None,
+        prev_rot_vec: None,
         accumulated_angle_rad: 0.0,
         gizmo_radius_world,
         visual_scale_factor: 1.0,
@@ -781,6 +837,7 @@ pub fn begin_billboard_gizmo_drag(
         is_text_marker: false,
         traffic_scale_preview: None,
         traffic_light_target: None,
+        gate_barrier_target: None,
         mode,
         handle,
         start_origin,
@@ -1164,6 +1221,62 @@ pub fn update_gizmo_drag(
         }
         drag.prev_cursor_px = cursor_px;
         return changed;
+    }
+
+    // Dedicated uniform Scale Gizmo branch for a selected 3D Gate Ticket Boom Barrier
+    if let Some((anim_id, _booth_id)) = drag.gate_barrier_target {
+        let total_px = cursor_px - drag.start_cursor_px;
+        if !drag.moved && total_px.length_squared() < 2.25 {
+            drag.prev_cursor_px = cursor_px;
+            return false;
+        }
+        let factor = match drag.handle {
+            GizmoHandle::AxisX | GizmoHandle::AxisY | GizmoHandle::AxisZ => {
+                if let (Ok(o2), Ok(t2)) = (
+                    camera.world_to_viewport(cam_gtf, drag.start_origin),
+                    camera.world_to_viewport(
+                        cam_gtf,
+                        drag.start_origin + drag.axis_world * drag.gizmo_radius_world,
+                    ),
+                ) {
+                    let screen_dir = (t2 - o2).normalize_or(Vec2::X);
+                    let proj_px = total_px.dot(screen_dir);
+                    smooth_scale_factor(proj_px, 95.0)
+                } else {
+                    1.0
+                }
+            }
+            GizmoHandle::Free => {
+                let drag_delta = total_px.x - total_px.y;
+                smooth_scale_factor(drag_delta, 115.0)
+            }
+        };
+        drag.visual_scale_factor = factor;
+        let new_scale = round_clean((drag.start_scale.x * factor).clamp(0.05, 20.0) as f64, 2);
+        if let Some(anim) = state
+            .anims
+            .iter_mut()
+            .find(|a| a.id == anim_id && (is_traffic_gate_anim(a) || is_traffic_port_anim(a)))
+        {
+            if is_traffic_port_anim(anim) {
+                let mut cfg = parse_traffic_port_config(anim);
+                cfg.barrier_scale = new_scale;
+                write_traffic_port_config(anim, &cfg);
+            } else {
+                let mut cfg = parse_traffic_gate_config(anim);
+                cfg.barrier_scale = new_scale;
+                write_traffic_gate_config(anim, &cfg);
+            }
+            let updated = anim.clone();
+            if state.anim_edit.as_ref().is_some_and(|e| e.id == anim_id) {
+                state.anim_edit = Some(updated);
+            }
+            drag.moved = true;
+            drag.prev_cursor_px = cursor_px;
+            return true;
+        }
+        drag.prev_cursor_px = cursor_px;
+        return false;
     }
 
     // Dedicated uniform Scale Gizmo branch for an on-map Traffic pool model preview
@@ -1799,6 +1912,21 @@ pub fn draw_transform_gizmo(
                             tl.alt,
                             tl.rot_deg,
                             tl.scale,
+                        )
+                    } else if let Some(gb) = resolve_active_gate_barrier_gizmo_pose(state)
+                        && gb.anim_id == anim_id
+                        && state.tool_mode.is_transform_tool()
+                    {
+                        let s = gb.scale as f64;
+                        (
+                            GizmoMode::Scale,
+                            gb.world_pos,
+                            Quat::from_rotation_y(gb.yaw_deg.to_radians()),
+                            gb.lng,
+                            gb.lat,
+                            gb.alt,
+                            [0.0, gb.yaw_deg as f64, 0.0],
+                            [s, s, s],
                         )
                     } else if state.tool_mode.is_transform_tool()
                         && let Some(anim) = state

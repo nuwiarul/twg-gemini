@@ -53,9 +53,9 @@ use twg_shared::{
         parse_traffic_staging_config, write_traffic_staging_config,
     },
     traffic_gate::{
-        GateLaneRef, GateLiveAction, GatePresetKind, GateTrafficCondition, PortConnectorMode,
-        build_parallel_booth_lane, build_parallel_simple_lane, is_traffic_gate_anim,
-        parse_traffic_gate_config, write_traffic_gate_config,
+        GateBarrierStyle, GateLaneRef, GateLiveAction, GatePresetKind, GateTrafficCondition,
+        PortConnectorMode, build_parallel_booth_lane, build_parallel_simple_lane,
+        is_traffic_gate_anim, parse_traffic_gate_config, write_traffic_gate_config,
     },
     traffic_boarding::{
         BoardingLane, BoardingLaneRef, BoardingLiveAction, BoardingTargetMode,
@@ -17681,6 +17681,109 @@ fn draw_traffic_gate_inspector_cards(
             ui.add_space(4.0);
 
             if editable {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Model Gate:")
+                            .size(10.0)
+                            .strong()
+                            .color(egui::Color32::from_rgb(125, 211, 252)),
+                    );
+                    for st in GateBarrierStyle::ALL {
+                        let active = cfg.barrier_style == *st;
+                        let btn = egui::Button::new(
+                            egui::RichText::new(st.short_label())
+                                .size(9.5)
+                                .strong()
+                                .color(if active {
+                                    egui::Color32::WHITE
+                                } else {
+                                    egui::Color32::from_rgb(203, 213, 225)
+                                }),
+                        )
+                        .fill(if active {
+                            egui::Color32::from_rgb(2, 132, 199)
+                        } else {
+                            egui::Color32::from_rgb(30, 41, 59)
+                        });
+                        if ui.add(btn).clicked() && !active {
+                            cfg.barrier_style = *st;
+                            cfg_changed = true;
+                        }
+                    }
+                });
+                ui.add_space(3.0);
+
+                let is_scaling_gate = state
+                    .selected_gate_barrier
+                    .is_some_and(|(aid, _)| aid == a.id)
+                    || (state.tool_mode == ToolMode::ScaleMarker
+                        && state.traffic_scale_preview.is_none());
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Skala Gate:")
+                            .size(10.0)
+                            .strong()
+                            .color(egui::Color32::from_rgb(253, 224, 71)),
+                    );
+                    let prev = cfg.barrier_scale;
+                    numeric_spinner_w(
+                        ui,
+                        ("tg_bsc_top", a.id),
+                        &mut cfg.barrier_scale,
+                        78.0,
+                        SpinnerConfig {
+                            min: 0.05,
+                            max: 20.0,
+                            step: 0.1,
+                            drag_speed: 0.05,
+                            decimals: 2,
+                            suffix: " x",
+                            wrap_around: false,
+                        },
+                    );
+                    if (cfg.barrier_scale - prev).abs() > 1e-6 {
+                        cfg_changed = true;
+                    }
+                    if !cfg.booth_lanes.is_empty() && cfg.show_3d_barriers {
+                        let gz_btn = egui::Button::new(
+                            egui::RichText::new(if is_scaling_gate {
+                                "Gizmo Aktif"
+                            } else {
+                                "Gizmo Scale"
+                            })
+                            .size(9.5)
+                            .strong()
+                            .color(egui::Color32::WHITE),
+                        )
+                        .fill(if is_scaling_gate {
+                            egui::Color32::from_rgb(21, 128, 61)
+                        } else {
+                            egui::Color32::from_rgb(51, 65, 85)
+                        });
+                        if ui
+                            .add(gz_btn)
+                            .on_hover_text(
+                                "Tampilkan Gizmo Scale 3D langsung pada Palang Gate di peta untuk memperkecil/memperbesar dengan drag",
+                            )
+                            .clicked()
+                        {
+                            if is_scaling_gate {
+                                state.selected_gate_barrier = None;
+                                if state.tool_mode == ToolMode::ScaleMarker {
+                                    state.tool_mode = ToolMode::Select;
+                                }
+                            } else if let Some(b) = cfg.booth_lanes.first() {
+                                state.traffic_scale_preview = None;
+                                state.selected_traffic_light = None;
+                                state.selected_gate_barrier = Some((a.id, b.id));
+                                state.tool_mode = ToolMode::ScaleMarker;
+                                route_edit.clear();
+                            }
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+
                 let add_btn = egui::Button::new(
                     egui::RichText::new(if cfg.is_port_ticket_layout() {
                         "+ Gambar Garis Gate Tiket (Merah)"
@@ -18442,15 +18545,28 @@ fn draw_traffic_gate_inspector_cards(
             }
             if cfg.show_3d_barriers {
                 ui.horizontal(|ui| {
-                    ui.label("Panjang Palang:");
+                    ui.label("Model Gate 3D:");
+                    for st in GateBarrierStyle::ALL {
+                        if ui
+                            .selectable_label(cfg.barrier_style == *st, st.short_label())
+                            .clicked()
+                            && cfg.barrier_style != *st
+                        {
+                            cfg.barrier_style = *st;
+                            cfg_changed = true;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Panjang Palang (Base):");
                     let prev = cfg.barrier_width_m;
                     numeric_spinner(
                         ui,
                         ("tg_bw", a.id),
                         &mut cfg.barrier_width_m,
                         SpinnerConfig {
-                            min: 1.5,
-                            max: 10.0,
+                            min: 0.5,
+                            max: 30.0,
                             step: 0.2,
                             drag_speed: 0.1,
                             decimals: 1,
@@ -18463,15 +18579,15 @@ fn draw_traffic_gate_inspector_cards(
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Skala Boks Palang:");
+                    ui.label("Skala Gate / Palang:");
                     let prev = cfg.barrier_scale;
                     numeric_spinner(
                         ui,
                         ("tg_bsc", a.id),
                         &mut cfg.barrier_scale,
                         SpinnerConfig {
-                            min: 0.3,
-                            max: 4.0,
+                            min: 0.05,
+                            max: 20.0,
                             step: 0.1,
                             drag_speed: 0.05,
                             decimals: 2,

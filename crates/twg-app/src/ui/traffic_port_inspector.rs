@@ -5,7 +5,7 @@ use twg_shared::{
     traffic_boarding::{
         BoardingVesselEntry, VesselActivityMode, build_parallel_boarding_lane,
     },
-    traffic_gate::{GateTrafficCondition, build_parallel_booth_lane},
+    traffic_gate::{GateBarrierStyle, GateTrafficCondition, build_parallel_booth_lane},
     traffic_port::{
         PortAlertStatus, PortBerthCategory, PortBerthConfig, PortLaneRef,
         parse_traffic_port_config, write_traffic_port_config,
@@ -1040,6 +1040,144 @@ pub(crate) fn draw_traffic_port_inspector_cards(
                             .changed()
                         {
                             dirty = true;
+                        }
+                        if cfg.show_3d_barriers {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Model Gate:")
+                                        .size(10.0)
+                                        .strong()
+                                        .color(egui::Color32::from_rgb(125, 211, 252)),
+                                );
+                                for st in GateBarrierStyle::ALL {
+                                    let active = cfg.barrier_style == *st;
+                                    let btn = egui::Button::new(
+                                        egui::RichText::new(st.short_label())
+                                            .size(9.5)
+                                            .strong()
+                                            .color(if active {
+                                                egui::Color32::WHITE
+                                            } else {
+                                                egui::Color32::from_rgb(203, 213, 225)
+                                            }),
+                                    )
+                                    .fill(if active {
+                                        egui::Color32::from_rgb(2, 132, 199)
+                                    } else {
+                                        egui::Color32::from_rgb(30, 41, 59)
+                                    });
+                                    if ui.add(btn).clicked() && !active {
+                                        cfg.barrier_style = *st;
+                                        dirty = true;
+                                    }
+                                }
+                            });
+                            ui.add_space(2.0);
+                            let is_scaling_gate = state
+                                .selected_gate_barrier
+                                .is_some_and(|(aid, _)| aid == a.id)
+                                || (state.tool_mode == ToolMode::ScaleMarker
+                                    && state.traffic_scale_preview.is_none());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Skala Gate:")
+                                        .size(10.0)
+                                        .strong()
+                                        .color(egui::Color32::from_rgb(253, 224, 71)),
+                                );
+                                if numeric_spinner_w(
+                                    ui,
+                                    "port_gate_scale",
+                                    &mut cfg.barrier_scale,
+                                    76.0,
+                                    SpinnerConfig {
+                                        min: 0.05,
+                                        max: 20.0,
+                                        step: 0.1,
+                                        drag_speed: 0.05,
+                                        decimals: 2,
+                                        suffix: "x",
+                                        wrap_around: false,
+                                    },
+                                ) {
+                                    dirty = true;
+                                }
+                                if !cfg.booth_lanes.is_empty() {
+                                    let gz_btn = egui::Button::new(
+                                        egui::RichText::new(if is_scaling_gate {
+                                            "Gizmo Aktif"
+                                        } else {
+                                            "Gizmo Scale"
+                                        })
+                                        .size(9.5)
+                                        .strong()
+                                        .color(egui::Color32::WHITE),
+                                    )
+                                    .fill(if is_scaling_gate {
+                                        egui::Color32::from_rgb(21, 128, 61)
+                                    } else {
+                                        egui::Color32::from_rgb(51, 65, 85)
+                                    });
+                                    if ui
+                                        .add(gz_btn)
+                                        .on_hover_text(
+                                            "Tampilkan Gizmo Scale 3D pada Palang Gate di peta untuk memperkecil/memperbesar dengan drag",
+                                        )
+                                        .clicked()
+                                    {
+                                        if is_scaling_gate {
+                                            state.selected_gate_barrier = None;
+                                            if state.tool_mode == ToolMode::ScaleMarker {
+                                                state.tool_mode = ToolMode::Select;
+                                            }
+                                        } else if let Some(b) = cfg.booth_lanes.first() {
+                                            state.traffic_scale_preview = None;
+                                            state.selected_traffic_light = None;
+                                            state.selected_gate_barrier = Some((a.id, b.id));
+                                            state.tool_mode = ToolMode::ScaleMarker;
+                                            route_edit.clear();
+                                        }
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("Panjang Palang:").size(10.0));
+                                if numeric_spinner_w(
+                                    ui,
+                                    "port_gate_width",
+                                    &mut cfg.barrier_width_m,
+                                    72.0,
+                                    SpinnerConfig {
+                                        min: 0.5,
+                                        max: 30.0,
+                                        step: 0.2,
+                                        drag_speed: 0.1,
+                                        decimals: 1,
+                                        suffix: "m",
+                                        wrap_around: false,
+                                    },
+                                ) {
+                                    dirty = true;
+                                }
+                                ui.label(egui::RichText::new("Naik/Turun:").size(10.0));
+                                if numeric_spinner_w(
+                                    ui,
+                                    "port_gate_anim",
+                                    &mut cfg.barrier_anim_sec,
+                                    66.0,
+                                    SpinnerConfig {
+                                        min: 0.15,
+                                        max: 3.0,
+                                        step: 0.1,
+                                        drag_speed: 0.05,
+                                        decimals: 2,
+                                        suffix: "s",
+                                        wrap_around: false,
+                                    },
+                                ) {
+                                    dirty = true;
+                                }
+                            });
                         }
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new("Lancar:").size(10.0));
