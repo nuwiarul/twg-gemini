@@ -165,6 +165,7 @@ dependencies = [
  "ndk-context",
  "ndk-sys",
  "num_enum",
+ "simd_cesu8",
  "thiserror 2.0.21",
 ]
 
@@ -7592,6 +7593,8 @@ dependencies = [
  "futures-util",
  "hex",
  "image",
+ "jni 0.21.1",
+ "ndk-context",
  "reqwest",
  "rfd",
  "rodio",

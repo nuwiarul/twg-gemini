@@ -486,6 +486,10 @@ pub fn open_in_system_player(abs_path: &Path) {
     {
         let _ = Command::new("xdg-open").arg(abs_path).spawn();
     }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = abs_path;
+    }
 }
 
 pub fn media_preview_audio_system(
@@ -775,13 +779,21 @@ pub fn silent_command(program: &str) -> Command {
 }
 
 pub fn check_command_exists(program: &str) -> bool {
-    silent_command(program)
-        .arg("-version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = program;
+        false
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        silent_command(program)
+            .arg("-version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
 }
 
 /// Wraps raw signed 16-bit little-endian PCM bytes (`ffmpeg -f s16le`) in a standard 44-byte

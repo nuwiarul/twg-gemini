@@ -228,12 +228,15 @@ fn install_panic_hook() {
                      Laporan crash lengkap telah disimpan ke:\n\
                      {file_note}"
                 );
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 rfd::MessageDialog::new()
                     .set_level(rfd::MessageLevel::Error)
                     .set_title("TWG-App Crash Report")
                     .set_description(&body)
                     .set_buttons(rfd::MessageButtons::Ok)
                     .show();
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                let _ = body;
             }
         }
         #[cfg(debug_assertions)]
@@ -290,17 +293,28 @@ pub fn open_logs_folder() -> Result<(), String> {
     let dir = logs_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Gagal membuat folder log: {e}"))?;
 
-    #[cfg(target_os = "windows")]
-    let res = std::process::Command::new("explorer").arg(&dir).spawn();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        Err(format!(
+            "Folder log tersimpan di perangkat: {}",
+            dir.display()
+        ))
+    }
 
-    #[cfg(target_os = "macos")]
-    let res = std::process::Command::new("open").arg(&dir).spawn();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        #[cfg(target_os = "windows")]
+        let res = std::process::Command::new("explorer").arg(&dir).spawn();
 
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let res = std::process::Command::new("xdg-open").arg(&dir).spawn();
+        #[cfg(target_os = "macos")]
+        let res = std::process::Command::new("open").arg(&dir).spawn();
 
-    res.map(|_| ())
-        .map_err(|e| format!("Gagal membuka folder log ({}): {e}", dir.display()))
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let res = std::process::Command::new("xdg-open").arg(&dir).spawn();
+
+        res.map(|_| ())
+            .map_err(|e| format!("Gagal membuka folder log ({}): {e}", dir.display()))
+    }
 }
 
 /// Custom Bevy `LogPlugin::custom_layer` that mirrors all filtered `tracing` / Bevy / wgpu

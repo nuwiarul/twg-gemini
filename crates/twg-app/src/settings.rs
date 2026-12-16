@@ -56,7 +56,11 @@ pub struct LocalPerformanceSettings {
 
 impl Default for LocalPerformanceSettings {
     fn default() -> Self {
-        Self::for_preset(PerformancePreset::Balanced)
+        if crate::platform::IS_MOBILE {
+            Self::for_preset(PerformancePreset::Low)
+        } else {
+            Self::for_preset(PerformancePreset::Balanced)
+        }
     }
 }
 
@@ -408,7 +412,17 @@ pub fn resolve_settings_path() -> PathBuf {
         }
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        return crate::platform::resolve_user_data_dir().join("server_settings.json");
+    }
+
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "android",
+        target_os = "ios"
+    )))]
     {
         if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
             && !xdg.is_empty()

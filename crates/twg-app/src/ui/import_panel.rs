@@ -39,37 +39,46 @@ fn format_duration(sec: f32) -> String {
     format!("{m:02}:{s:02}")
 }
 
-fn pick_gltf_file(title: &str) -> Option<PathBuf> {
-    rfd::FileDialog::new()
-        .set_title(title)
-        .add_filter("3D glTF / GLB Model", &["glb", "gltf"])
-        .pick_file()
+fn pick_gltf_file(slot_id: &str, title: &str) -> Option<PathBuf> {
+    crate::platform::trigger_file_pick(slot_id, title, "3D glTF / GLB Model", &["glb", "gltf"])
 }
 
-fn pick_media_file(media_type: MediaAssetType) -> Option<PathBuf> {
-    let dialog = match media_type {
-        MediaAssetType::Texture => rfd::FileDialog::new()
-            .set_title("Pilih Image Texture (PNG / JPG / WebP)")
-            .add_filter("Image Texture", &["png", "jpg", "jpeg", "webp"]),
-        MediaAssetType::Sound => rfd::FileDialog::new()
-            .set_title("Pilih File Sound / Audio")
-            .add_filter("Audio File", &["mp3", "wav", "ogg", "flac", "aac", "m4a"]),
-        MediaAssetType::Video => rfd::FileDialog::new()
-            .set_title("Pilih File Video")
-            .add_filter("Video File", &["mp4", "webm", "mov", "mkv", "avi"]),
-    };
-    dialog.pick_file()
+fn pick_media_file(slot_id: &str, media_type: MediaAssetType) -> Option<PathBuf> {
+    match media_type {
+        MediaAssetType::Texture => crate::platform::trigger_file_pick(
+            slot_id,
+            "Pilih Image Texture (PNG / JPG / WebP)",
+            "Image Texture",
+            &["png", "jpg", "jpeg", "webp"],
+        ),
+        MediaAssetType::Sound => crate::platform::trigger_file_pick(
+            slot_id,
+            "Pilih File Sound / Audio",
+            "Audio File",
+            &["mp3", "wav", "ogg", "flac", "aac", "m4a"],
+        ),
+        MediaAssetType::Video => crate::platform::trigger_file_pick(
+            slot_id,
+            "Pilih File Video",
+            "Video File",
+            &["mp4", "webm", "mov", "mkv", "avi"],
+        ),
+    }
 }
 
 fn draw_compact_file_picker(
     ui: &mut egui::Ui,
     btn_label: &str,
     slot: &mut Option<PathBuf>,
-    pick_fn: impl FnOnce() -> Option<PathBuf>,
+    pick_fn: impl FnOnce(&str) -> Option<PathBuf>,
 ) {
+    let slot_id = format!("import_panel:{btn_label}");
+    if let Some(picked) = crate::platform::take_picked_file(&slot_id) {
+        *slot = Some(picked);
+    }
     ui.horizontal(|ui| {
         if ui.button(btn_label).clicked()
-            && let Some(picked) = pick_fn()
+            && let Some(picked) = pick_fn(&slot_id)
         {
             *slot = Some(picked);
         }
@@ -409,7 +418,7 @@ fn draw_import_upload_form(
                                 ui,
                                 "Pilih Model (.glb/.gltf)",
                                 &mut state.import_panel.model_file_path,
-                                || pick_gltf_file("Pilih File Model 3D (.glb/.gltf)"),
+                                |slot_id| pick_gltf_file(slot_id, "Pilih File Model 3D (.glb/.gltf)"),
                             );
                         }
                         ModelAssetType::Animated => {
@@ -422,7 +431,7 @@ fn draw_import_upload_form(
                                 ui,
                                 "Pilih Idle (*_idle)...",
                                 &mut state.import_panel.idle_file_path,
-                                || pick_gltf_file("Pilih File Idle (.glb/.gltf)"),
+                                |slot_id| pick_gltf_file(slot_id, "Pilih File Idle (.glb/.gltf)"),
                             );
                             ui.add_space(3.0);
                             ui.label(
@@ -434,7 +443,7 @@ fn draw_import_upload_form(
                                 ui,
                                 "Pilih Walk (*_walk)...",
                                 &mut state.import_panel.walk_file_path,
-                                || pick_gltf_file("Pilih File Walk (.glb/.gltf)"),
+                                |slot_id| pick_gltf_file(slot_id, "Pilih File Walk (.glb/.gltf)"),
                             );
                         }
                     }
@@ -552,7 +561,7 @@ fn draw_import_upload_form(
                         ui,
                         &format!("Pilih File {}...", mt.label()),
                         &mut state.import_panel.media_file_path,
-                        || pick_media_file(mt),
+                        |slot_id| pick_media_file(slot_id, mt),
                     );
                     ui.add_space(6.0);
                     let lbl = if state.import_panel.submitting {

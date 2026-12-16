@@ -111,6 +111,9 @@ impl AppUpdaterBridge {
 /// Skipped automatically in development builds (`debug_assertions` or no compiled-in Public Server URL),
 /// unless explicitly forced with `TWG_FORCE_UPDATE_CHECK=1` for testing.
 pub fn should_check_updates_on_startup() -> bool {
+    if crate::platform::IS_MOBILE {
+        return false;
+    }
     if std::env::var("TWG_FORCE_UPDATE_CHECK")
         .ok()
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
@@ -138,6 +141,9 @@ pub fn update_check_server_url(fallback_server_url: &str) -> Option<(String, boo
 
 /// Cleans up any `.old` executable/bundle backup left behind after a previous successful self-update.
 pub fn cleanup_stale_update_backups() {
+    if crate::platform::IS_MOBILE {
+        return;
+    }
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
@@ -158,6 +164,11 @@ pub fn cleanup_stale_update_backups() {
 
 /// Launches the newly installed binary (or macOS `.app` bundle) so the updated version opens automatically.
 pub fn spawn_restarted_app(launch_path: &Path, is_macos_bundle: bool) -> Result<(), String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (launch_path, is_macos_bundle);
+        return Err("Pembaruan aplikasi di tablet dilakukan melalui paket APK/TestFlight.".into());
+    }
     #[cfg(target_os = "macos")]
     if is_macos_bundle {
         std::process::Command::new("open")

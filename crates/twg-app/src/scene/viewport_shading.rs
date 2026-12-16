@@ -1,7 +1,7 @@
-use bevy::{
-    pbr::wireframe::{Wireframe, WireframeConfig},
-    prelude::*,
-};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use bevy::pbr::wireframe::{Wireframe, WireframeConfig};
+use bevy::prelude::*;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use twg_shared::models::BaseLayer;
 
 use crate::state::{AppScreen, AppState, PlaybackState, ViewportShadingMode};
@@ -59,6 +59,7 @@ fn effective_shading_mode(state: &AppState, playback: &PlaybackState) -> Viewpor
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn wireframe_color_for_layer(layer: BaseLayer) -> Color {
     match layer {
         BaseLayer::GridLight | BaseLayer::BlankLight => Color::srgb(0.10, 0.14, 0.22),
@@ -70,6 +71,7 @@ fn wireframe_color_for_layer(layer: BaseLayer) -> Color {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[allow(clippy::type_complexity)]
 pub fn sync_viewport_shading_system(
     mut commands: Commands,
@@ -226,6 +228,103 @@ pub fn sync_viewport_shading_system(
             } else {
                 for (entity, cur_mat, _saved, active, has_wire) in &dirty_meshes_q {
                     apply_wireframe(&mut commands, entity, cur_mat, active, has_wire);
+                }
+            }
+        }
+    }
+}
+
+/// Mobile-safe viewport shading system (Android / iPadOS): avoids GPU `POLYGON_MODE_LINE`
+/// wireframe pipeline requirements by mapping Wireframe cleanly onto Solid shading.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[allow(clippy::type_complexity)]
+pub fn sync_viewport_shading_system(
+    mut commands: Commands,
+    state: Res<AppState>,
+    playback: Res<PlaybackState>,
+    mut shading_res: ResMut<ViewportShadingResources>,
+    all_meshes_q: Query<
+        (
+            Entity,
+            Option<&MeshMaterial3d<StandardMaterial>>,
+            Option<&ShadingSavedMaterial>,
+            Option<&ShadingOverrideActive>,
+        ),
+        (With<Mesh3d>, Without<IgnoreViewportShading>),
+    >,
+    dirty_meshes_q: Query<
+        (
+            Entity,
+            Option<&MeshMaterial3d<StandardMaterial>>,
+            Option<&ShadingSavedMaterial>,
+            Option<&ShadingOverrideActive>,
+        ),
+        (
+            With<Mesh3d>,
+            Without<IgnoreViewportShading>,
+            Or<(
+                Without<ShadingOverrideActive>,
+                Changed<MeshMaterial3d<StandardMaterial>>,
+                Added<Mesh3d>,
+            )>,
+        ),
+    >,
+    overridden_q: Query<(Entity, Option<&ShadingSavedMaterial>), With<ShadingOverrideActive>>,
+) {
+    let raw_mode = effective_shading_mode(&state, &playback);
+    let target_mode = match raw_mode {
+        ViewportShadingMode::Wireframe => ViewportShadingMode::Solid,
+        other => other,
+    };
+    let mode_changed = shading_res.last_applied_mode != target_mode;
+    shading_res.last_applied_mode = target_mode;
+
+    match target_mode {
+        ViewportShadingMode::MaterialTexture => {
+            if overridden_q.is_empty() {
+                return;
+            }
+            for (entity, saved) in &overridden_q {
+                let mut ec = commands.entity(entity);
+                if let Some(saved) = saved {
+                    ec.insert(MeshMaterial3d(saved.original.clone()));
+                }
+                ec.remove::<ShadingSavedMaterial>()
+                    .remove::<ShadingOverrideActive>();
+            }
+        }
+        ViewportShadingMode::Solid | ViewportShadingMode::Wireframe => {
+            let solid_handle = shading_res.solid_material.clone();
+            let apply_solid = |commands: &mut Commands,
+                               entity: Entity,
+                               cur_mat: Option<&MeshMaterial3d<StandardMaterial>>,
+                               active: Option<&ShadingOverrideActive>| {
+                let new_original = cur_mat
+                    .filter(|m| m.0 != solid_handle)
+                    .map(|m| m.0.clone());
+                let needs_solid_mat = cur_mat.is_none_or(|m| m.0 != solid_handle);
+                let needs_active = active.is_none_or(|a| a.0 != ViewportShadingMode::Solid);
+                if new_original.is_none() && !needs_solid_mat && !needs_active {
+                    return;
+                }
+                let mut ec = commands.entity(entity);
+                if let Some(orig) = new_original {
+                    ec.insert(ShadingSavedMaterial { original: orig });
+                }
+                if needs_solid_mat {
+                    ec.insert(MeshMaterial3d(solid_handle.clone()));
+                }
+                if needs_active {
+                    ec.insert(ShadingOverrideActive(ViewportShadingMode::Solid));
+                }
+            };
+            if mode_changed {
+                for (entity, cur_mat, _saved, active) in &all_meshes_q {
+                    apply_solid(&mut commands, entity, cur_mat, active);
+                }
+            } else {
+                for (entity, cur_mat, _saved, active) in &dirty_meshes_q {
+                    apply_solid(&mut commands, entity, cur_mat, active);
                 }
             }
         }

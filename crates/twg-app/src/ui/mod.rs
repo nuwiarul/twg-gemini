@@ -127,6 +127,22 @@ pub fn egui_root_system(
     mut cam_q: Query<(&mut Camera, &mut TacticalCamera, &GlobalTransform), Without<EguiContext>>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
+    if crate::platform::IS_MOBILE {
+        // Apply touch-friendly sizing & spacing once for Android Tablet / iPad ergonomics.
+        let style_init_id = egui::Id::new("twg_mobile_touch_style_applied");
+        let applied = ctx.data(|d| d.get_temp::<bool>(style_init_id).unwrap_or(false));
+        if !applied {
+            ctx.all_styles_mut(|style| {
+                style.spacing.interact_size.y = style.spacing.interact_size.y.max(32.0);
+                style.spacing.button_padding = egui::vec2(10.0, 6.0);
+                style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+                style.spacing.scroll.bar_width = 12.0;
+            });
+            ctx.data_mut(|d| d.insert_temp(style_init_id, true));
+        }
+        // Keep Android / iPadOS on-screen virtual keyboard synchronized with focused egui text inputs.
+        crate::platform::sync_soft_keyboard(ctx.egui_wants_keyboard_input());
+    }
     let screen_rect = ctx.viewport_rect();
     let mut viewport_ui = egui::Ui::new(
         ctx.clone(),

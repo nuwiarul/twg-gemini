@@ -1,9 +1,12 @@
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use bevy::{ecs::system::NonSendMarker, prelude::*, winit::WINIT_WINDOWS};
 use bevy_egui::egui;
 
 const APP_ICON_64_PNG: &[u8] = include_bytes!("../../../../packaging/icons/twg-app-64.png");
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const APP_ICON_256_PNG: &[u8] = include_bytes!("../../../../packaging/icons/twg-app-256.png");
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn decode_winit_icon(png_bytes: &[u8]) -> Option<winit::window::Icon> {
     let rgba = image::load_from_memory(png_bytes).ok()?.into_rgba8();
     let (w, h) = rgba.dimensions();
@@ -11,6 +14,7 @@ fn decode_winit_icon(png_bytes: &[u8]) -> Option<winit::window::Icon> {
 }
 
 /// Applies the embedded TWG-3D icon to the OS window titlebar & taskbar and maximizes the window once created.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn set_winit_window_icon_system(_main_thread: NonSendMarker, mut applied: Local<bool>) {
     if *applied {
         return;

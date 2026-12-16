@@ -1,4 +1,4 @@
-name: Build & Package TWG 3D (Server + Desktop)
+name: Build & Package TWG 3D (Server + Desktop + Tablet)
 
 on:
   push:
@@ -161,6 +161,71 @@ jobs:
             dist/TWG-3D-*-macOS-universal-*.dmg
             dist/releases/**
 
+  build-app-android-tablet:
+    needs: meta
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Install Android NDK & cargo-ndk
+        run: |
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          cargo install cargo-ndk --locked
+      - name: Build & package twg-app (Android Tablet arm64 APK)
+        env:
+          TWG_ANDROID_KEYSTORE_PATH: ${{ secrets.TWG_ANDROID_KEYSTORE_PATH }}
+          TWG_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.TWG_ANDROID_KEYSTORE_PASSWORD }}
+          TWG_ANDROID_KEY_ALIAS: ${{ secrets.TWG_ANDROID_KEY_ALIAS }}
+          TWG_ANDROID_KEY_PASSWORD: ${{ secrets.TWG_ANDROID_KEY_PASSWORD }}
+        run: |
+          bash packaging/android/package-android.sh \
+            --brand "${{ needs.meta.outputs.brand }}" \
+            --public-server-url "${{ needs.meta.outputs.server_url }}" \
+            --version "${{ needs.meta.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: twg-app-android-tablet-arm64
+          path: dist/TWG-3D-*-android-tablet-arm64-*.apk
+
+  build-app-ipad:
+    needs: meta
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build & package twg-app (iPadOS arm64 xcarchive / IPA)
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_EXPORT_METHOD: ${{ vars.APPLE_EXPORT_METHOD || 'ad-hoc' }}
+        run: |
+          bash packaging/ios/package-ios.sh \
+            --brand "${{ needs.meta.outputs.brand }}" \
+            --public-server-url "${{ needs.meta.outputs.server_url }}" \
+            --version "${{ needs.meta.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: twg-app-ipad-arm64
+          path: |
+            dist/TWG-3D-*-ipad-arm64-*.ipa
+            dist/TWG-3D-*-ipad-arm64-*.xcarchive.zip
+
   publish-release:
     if: github.ref_type == 'tag'
     needs:
@@ -168,6 +233,8 @@ jobs:
       - build-app-windows
       - build-app-linux
       - build-app-macos
+      - build-app-android-tablet
+      - build-app-ipad
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

@@ -143,11 +143,22 @@ pub fn cursor_world_ground(
     screen_pos_to_world_ground(cursor, camera, cam_tf)
 }
 
+#[derive(Default)]
+pub struct TouchCameraState {
+    prev_single_id: Option<u64>,
+    prev_single_pos: Vec2,
+    prev_pair_ids: Option<(u64, u64)>,
+    prev_pair_dist: f32,
+    prev_pair_angle: f32,
+    prev_pair_mid: Vec2,
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn camera_control_system(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse_buttons: Res<ButtonInput<MouseButton>>,
+    touches: Res<Touches>,
     (mut motion_ev, mut wheel_ev, mut pinch_ev, mut rot_ev): (
         MessageReader<MouseMotion>,
         MessageReader<MouseWheel>,
@@ -166,10 +177,11 @@ pub fn camera_control_system(
     ),
     mut state: ResMut<AppState>,
     mut cam_q: Query<(&mut TacticalCamera, &mut Transform, &Camera, &GlobalTransform)>,
-    (mut right_drag_origin, mut right_orbiting, mut last_cam_sync): (
+    (mut right_drag_origin, mut right_orbiting, mut last_cam_sync, mut touch_cam): (
         Local<Option<Vec2>>,
         Local<bool>,
         Local<(f64, Vec2, f32, f32, f32)>,
+        Local<TouchCameraState>,
     ),
 ) {
     let raw_dt = time.delta_secs();
@@ -194,6 +206,7 @@ pub fn camera_control_system(
         rot_ev.clear();
         *right_drag_origin = None;
         *right_orbiting = false;
+        *touch_cam = TouchCameraState::default();
         return;
     }
 
@@ -308,12 +321,18 @@ pub fn camera_control_system(
         }
     }
 
-    // Update cursor lat/lng readout
-    if !ui_state.wants_pointer
-        && let Some(hit) = cursor_world_ground(&window, camera, cam_gtf)
-    {
-        let (lng, lat, _) = state.geo_anchor.local_to_lng_lat_alt([hit.x, 0.0, hit.z]);
-        state.cursor_lnglat = Some([lng, lat]);
+    // Update cursor lat/lng readout (mouse cursor or primary touch point on tablet)
+    if !ui_state.wants_pointer {
+        let ground_hit = cursor_world_ground(&window, camera, cam_gtf).or_else(|| {
+            touches
+                .iter()
+                .next()
+                .and_then(|t| screen_pos_to_world_ground(t.position(), camera, cam_gtf))
+        });
+        if let Some(hit) = ground_hit {
+            let (lng, lat, _) = state.geo_anchor.local_to_lng_lat_alt([hit.x, 0.0, hit.z]);
+            state.cursor_lnglat = Some([lng, lat]);
+        }
     }
 
     // Compute camera distance bounds matching [min_zoom, max_zoom] (up to 26.0)
@@ -449,6 +468,82 @@ pub fn camera_control_system(
                 (tcam.pitch_deg - total_motion.y * 0.25).clamp(pitch_min, pitch_max);
             camera_changed_by_user = true;
         }
+
+        // Tablet / Touch multi-touch gestures (Android Tablet & iPad):
+        // - 1 finger drag: Pan map (when not dragging gizmo / edit tool)
+        // - 2 finger pinch: Zoom in / out
+        // - 2 finger twist: Rotate bearing
+        // - 2 finger vertical drag: Pitch / tilt camera
+        let mut active_touches: Vec<(u64, Vec2)> =
+            touches.iter().map(|t| (t.id(), t.position())).collect();
+        active_touches.sort_by_key(|(id, _)| *id);
+
+        if active_touches.len() >= 2 {
+            let (id_a, pos_a) = active_touches[0];
+            let (id_b, pos_b) = active_touches[1];
+            let pair_ids = (id_a, id_b);
+            let diff = pos_b - pos_a;
+            let dist = diff.length().max(1.0);
+            let angle = diff.y.atan2(diff.x);
+            let mid = (pos_a + pos_b) * 0.5;
+
+            if touch_cam.prev_pair_ids == Some(pair_ids) {
+                // Pinch zoom
+                let prev_dist = touch_cam.prev_pair_dist.max(1.0);
+                let ratio = (prev_dist / dist).clamp(0.6, 1.6);
+                if (ratio - 1.0).abs() > 0.002 {
+                    tcam.distance_m = (tcam.distance_m * ratio).clamp(dist_lo, dist_hi);
+                    camera_changed_by_user = true;
+                }
+
+                // Two-finger twist rotation (wrap delta to [-PI, PI])
+                let mut d_angle = angle - touch_cam.prev_pair_angle;
+                while d_angle > std::f32::consts::PI {
+                    d_angle -= std::f32::consts::TAU;
+                }
+                while d_angle < -std::f32::consts::PI {
+                    d_angle += std::f32::consts::TAU;
+                }
+                if d_angle.abs() > 0.003 {
+                    tcam.bearing_deg =
+                        (tcam.bearing_deg + d_angle.to_degrees()).rem_euclid(360.0);
+                    camera_changed_by_user = true;
+                }
+
+                // Two-finger vertical drag -> camera pitch / tilt
+                let d_mid = mid - touch_cam.prev_pair_mid;
+                if d_mid.y.abs() > 0.5 && d_mid.y.abs() > d_mid.x.abs() * 0.65 {
+                    tcam.pitch_deg =
+                        (tcam.pitch_deg - d_mid.y * 0.24).clamp(pitch_min, pitch_max);
+                    camera_changed_by_user = true;
+                }
+            }
+
+            touch_cam.prev_pair_ids = Some(pair_ids);
+            touch_cam.prev_pair_dist = dist;
+            touch_cam.prev_pair_angle = angle;
+            touch_cam.prev_pair_mid = mid;
+            touch_cam.prev_single_id = None;
+        } else if active_touches.len() == 1 {
+            let (id, pos) = active_touches[0];
+            if allow_plain_left_pan && touch_cam.prev_single_id == Some(id) {
+                let delta = pos - touch_cam.prev_single_pos;
+                if delta.length_squared() > 0.25 {
+                    tcam.target_local -= right * (delta.x * meters_per_px);
+                    tcam.target_local -= forward_pan * (delta.y * meters_per_px);
+                    camera_changed_by_user = true;
+                }
+            }
+            touch_cam.prev_single_id = Some(id);
+            touch_cam.prev_single_pos = pos;
+            touch_cam.prev_pair_ids = None;
+        } else {
+            touch_cam.prev_single_id = None;
+            touch_cam.prev_pair_ids = None;
+        }
+    } else {
+        touch_cam.prev_single_id = None;
+        touch_cam.prev_pair_ids = None;
     }
 
     if !in_big_screen && !ui_state.wants_keyboard {

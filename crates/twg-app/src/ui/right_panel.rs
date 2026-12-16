@@ -23093,14 +23093,20 @@ fn draw_skenario_inspector(
                                 .color(egui::Color32::WHITE),
                         )
                         .fill(egui::Color32::from_rgb(14, 116, 144));
+                        let mut picked_fp =
+                            crate::platform::take_picked_file("floor_plan_active_skenario");
                         if ui
                             .add_enabled(!state.floor_plan_uploading, upload_btn)
                             .clicked()
-                            && let Some(path) = rfd::FileDialog::new()
-                                .set_title("Pilih Gambar Floor Plan (PNG / JPG / WebP)")
-                                .add_filter("Gambar Floor Plan", &["png", "jpg", "jpeg", "webp"])
-                                .pick_file()
                         {
+                            picked_fp = crate::platform::trigger_file_pick(
+                                "floor_plan_active_skenario",
+                                "Pilih Gambar Floor Plan (PNG / JPG / WebP)",
+                                "Gambar Floor Plan",
+                                &["png", "jpg", "jpeg", "webp"],
+                            );
+                        }
+                        if let Some(path) = picked_fp {
                             if let Some(auth) = current_auth(state)
                                 && !state.offline_preview
                             {

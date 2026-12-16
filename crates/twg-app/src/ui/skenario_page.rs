@@ -611,15 +611,17 @@ pub fn draw_skenario_form_screen(
                                             .color(egui::Color32::WHITE),
                                     )
                                     .fill(egui::Color32::from_rgb(14, 116, 144));
-                                    if ui.add_enabled(!uploading, btn).clicked()
-                                        && let Some(path) = rfd::FileDialog::new()
-                                            .set_title("Pilih Gambar Floor Plan (PNG / JPG / WebP)")
-                                            .add_filter(
-                                                "Gambar Floor Plan",
-                                                &["png", "jpg", "jpeg", "webp"],
-                                            )
-                                            .pick_file()
-                                    {
+                                    let mut picked_fp =
+                                        crate::platform::take_picked_file("floor_plan_skenario_form");
+                                    if ui.add_enabled(!uploading, btn).clicked() {
+                                        picked_fp = crate::platform::trigger_file_pick(
+                                            "floor_plan_skenario_form",
+                                            "Pilih Gambar Floor Plan (PNG / JPG / WebP)",
+                                            "Gambar Floor Plan",
+                                            &["png", "jpg", "jpeg", "webp"],
+                                        );
+                                    }
+                                    if let Some(path) = picked_fp {
                                         if let Some(auth) = current_auth(state) {
                                             state.skenario_table.form_floor_plan_uploading = true;
                                             state.skenario_table.form_floor_plan_error = None;

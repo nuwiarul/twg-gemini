@@ -50,11 +50,8 @@ fn format_bytes(bytes: i64) -> String {
     }
 }
 
-fn pick_gltf_file(title: &str) -> Option<PathBuf> {
-    rfd::FileDialog::new()
-        .set_title(title)
-        .add_filter("3D glTF / GLB Model", &["glb", "gltf"])
-        .pick_file()
+fn pick_gltf_file(slot_id: &str, title: &str) -> Option<PathBuf> {
+    crate::platform::trigger_file_pick(slot_id, title, "3D glTF / GLB Model", &["glb", "gltf"])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2082,9 +2079,13 @@ fn draw_file_picker_row(
     slot: &mut Option<PathBuf>,
     recommended_suffix: Option<&str>,
 ) {
+    let slot_id = format!("assets_gltf:{button_label}");
+    if let Some(picked) = crate::platform::take_picked_file(&slot_id) {
+        *slot = Some(picked);
+    }
     ui.horizontal(|ui| {
         if ui.button(button_label).clicked()
-            && let Some(picked) = pick_gltf_file(button_label)
+            && let Some(picked) = pick_gltf_file(&slot_id, button_label)
         {
             *slot = Some(picked);
         }

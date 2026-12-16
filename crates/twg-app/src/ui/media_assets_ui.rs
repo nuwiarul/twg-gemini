@@ -34,19 +34,27 @@ fn format_duration(sec: f32) -> String {
     format!("{m:02}:{s:02}")
 }
 
-fn pick_media_file(media_type: MediaAssetType) -> Option<PathBuf> {
-    let dialog = match media_type {
-        MediaAssetType::Texture => rfd::FileDialog::new()
-            .set_title("Pilih Image Texture (PNG / JPG / WebP)")
-            .add_filter("Image Texture", &["png", "jpg", "jpeg", "webp"]),
-        MediaAssetType::Sound => rfd::FileDialog::new()
-            .set_title("Pilih File Sound / Audio")
-            .add_filter("Audio File", &["mp3", "wav", "ogg", "flac", "aac", "m4a"]),
-        MediaAssetType::Video => rfd::FileDialog::new()
-            .set_title("Pilih File Video")
-            .add_filter("Video File", &["mp4", "webm", "mov", "mkv", "avi"]),
-    };
-    dialog.pick_file()
+fn pick_media_file(slot_id: &str, media_type: MediaAssetType) -> Option<PathBuf> {
+    match media_type {
+        MediaAssetType::Texture => crate::platform::trigger_file_pick(
+            slot_id,
+            "Pilih Image Texture (PNG / JPG / WebP)",
+            "Image Texture",
+            &["png", "jpg", "jpeg", "webp"],
+        ),
+        MediaAssetType::Sound => crate::platform::trigger_file_pick(
+            slot_id,
+            "Pilih File Sound / Audio",
+            "Audio File",
+            &["mp3", "wav", "ogg", "flac", "aac", "m4a"],
+        ),
+        MediaAssetType::Video => crate::platform::trigger_file_pick(
+            slot_id,
+            "Pilih File Video",
+            "Video File",
+            &["mp4", "webm", "mov", "mkv", "avi"],
+        ),
+    }
 }
 
 pub fn draw_media_left_panel_body(
@@ -1031,10 +1039,13 @@ fn draw_media_create_form(
             .strong()
             .color(egui::Color32::from_rgb(56, 189, 248)),
     );
+    let create_slot = format!("media_create:{}", media_type.label());
+    let mut picked_create = crate::platform::take_picked_file(&create_slot);
     ui.horizontal(|ui| {
-        if ui.button("Pilih File...").clicked()
-            && let Some(p) = pick_media_file(media_type)
-        {
+        if ui.button("Pilih File...").clicked() {
+            picked_create = pick_media_file(&create_slot, media_type);
+        }
+        if let Some(p) = picked_create {
             if state.media_form.name.trim().is_empty()
                 && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
             {
@@ -1330,9 +1341,13 @@ fn draw_media_inspect_and_edit(
             );
         });
     }
+    let replace_slot = format!("media_replace:{}", media_type.label());
+    if let Some(p) = crate::platform::take_picked_file(&replace_slot) {
+        state.media_form.file_path = Some(p);
+    }
     ui.horizontal(|ui| {
         if ui.button("Pilih File Pengganti...").clicked()
-            && let Some(p) = pick_media_file(media_type)
+            && let Some(p) = pick_media_file(&replace_slot, media_type)
         {
             state.media_form.file_path = Some(p);
         }

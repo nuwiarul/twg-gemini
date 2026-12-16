@@ -390,12 +390,17 @@ pub fn open_path_in_os(path: &Path) {
     {
         let _ = std::process::Command::new("open").arg(path).spawn();
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
     {
         let _ = std::process::Command::new("xdg-open").arg(path).spawn();
     }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = path;
+    }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[allow(clippy::too_many_arguments)]
 pub fn video_recorder_system(
     mut commands: Commands,

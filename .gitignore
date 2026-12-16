@@ -9,3 +9,11 @@ assets/uploads/*
 !assets/uploads/.gitkeep
 !assets/models/
 !assets/catalog/
+packaging/android/.gradle/
+packaging/android/app/build/
+packaging/android/app/src/main/jniLibs/
+packaging/android/app/src/main/res/mipmap-*/
+packaging/ios/libs/
+packaging/ios/build/
+packaging/ios/TWG-3D-iPad.xcodeproj/
+packaging/ios/Assets.xcassets/

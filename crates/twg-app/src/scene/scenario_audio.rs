@@ -58,33 +58,43 @@ fn load_sound(path: PathBuf) -> LoadedSound {
     let bytes = if matches!(ext.as_str(), "mp3" | "wav" | "ogg" | "oga" | "flac") {
         std::fs::read(&path).map_err(|e| format!("Tidak dapat membaca suara: {e}"))?
     } else {
-        let mut cmd = std::process::Command::new("ffmpeg");
-        #[cfg(windows)]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
+            return Err(
+                "Format suara ini belum didukung di tablet (gunakan MP3 / WAV / OGG / FLAC)."
+                    .into(),
+            );
         }
-        let output = cmd
-            .args(["-v", "error", "-nostdin", "-i"])
-            .arg(&path)
-            .args([
-                "-vn",
-                "-f",
-                "wav",
-                "-acodec",
-                "pcm_s16le",
-                "-ar",
-                "44100",
-                "-ac",
-                "2",
-                "pipe:1",
-            ])
-            .output()
-            .map_err(|e| format!("Format suara ini memerlukan FFmpeg: {e}"))?;
-        if !output.status.success() {
-            return Err("FFmpeg tidak dapat membaca file suara.".into());
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let mut cmd = std::process::Command::new("ffmpeg");
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x08000000);
+            }
+            let output = cmd
+                .args(["-v", "error", "-nostdin", "-i"])
+                .arg(&path)
+                .args([
+                    "-vn",
+                    "-f",
+                    "wav",
+                    "-acodec",
+                    "pcm_s16le",
+                    "-ar",
+                    "44100",
+                    "-ac",
+                    "2",
+                    "pipe:1",
+                ])
+                .output()
+                .map_err(|e| format!("Format suara ini memerlukan FFmpeg: {e}"))?;
+            if !output.status.success() {
+                return Err("FFmpeg tidak dapat membaca file suara.".into());
+            }
+            output.stdout
         }
-        output.stdout
     };
     let bytes: Arc<[u8]> = bytes.into();
     // Validate before passing bytes to Bevy (its decoder assumes a valid source).

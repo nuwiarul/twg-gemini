@@ -5,10 +5,19 @@ edition.workspace = true
 license.workspace = true
 description = "Tactical Wall Game 3D — 3D Tactical Simulation & Layar Besar Client"
 
+[lib]
+name = "twg_app"
+path = "src/lib.rs"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[[bin]]
+name = "twg-app"
+path = "src/main.rs"
+
 [dependencies]
 twg-shared = { path = "../twg-shared" }
 bevy.workspace = true
-bevy_egui.workspace = true
+bevy_egui = { version = "0.43.1", default-features = false, features = ["default_fonts", "render", "bevy_ui", "picking"] }
 reqwest.workspace = true
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
 tokio-tungstenite.workspace = true
@@ -21,13 +30,21 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 hex.workspace = true
-rfd = "0.15"
 rodio = { version = "0.22.2", default-features = false, features = ["minimp3"] }
 winit = "0.30"
 uuid.workspace = true
 chrono.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+rfd = "0.15"
+bevy_egui = { version = "0.43.1", default-features = false, features = ["manage_clipboard", "open_url"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+bevy = { workspace = true, features = ["android-game-activity"] }
+jni = "0.21"
+ndk-context = "0.1"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
