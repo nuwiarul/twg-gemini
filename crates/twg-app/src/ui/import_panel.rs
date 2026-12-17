@@ -1153,6 +1153,21 @@ pub fn draw_import_preview_right_panel(
     media_player: &mut MediaPreviewPlayer,
     api: &ApiClientBridge,
 ) -> f32 {
+    if state.editor_right_collapsed {
+        let (w, expand) = super::draw_collapsed_side_rail(
+            viewport_ui,
+            "plot_import_preview_right_collapsed",
+            false,
+            "PREV",
+            "Buka Panel Preview Import",
+            egui::Color32::from_rgb(14, 116, 144),
+        );
+        if expand {
+            state.editor_right_collapsed = false;
+        }
+        return w;
+    }
+
     let compact = viewport_ui.ctx().viewport_rect().width() < 1180.0;
     egui::Panel::right("plot_import_preview_right_dock")
         .resizable(true)
@@ -1166,21 +1181,33 @@ pub fn draw_import_preview_right_panel(
                 .inner_margin(egui::Margin::same(10)),
         )
         .show(viewport_ui, |ui| {
-            if ui
-                .add(
-                    egui::Button::new(
-                        egui::RichText::new("< Kembali ke Peta 3D")
-                            .size(12.0)
-                            .strong()
-                            .color(egui::Color32::WHITE),
+            ui.horizontal(|ui| {
+                if super::draw_panel_collapse_button(
+                    ui,
+                    false,
+                    "Minimize Panel Preview agar tampilan 3D lebih luas",
+                ) {
+                    state.editor_right_collapsed = true;
+                }
+                if ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new("< Kembali ke Peta 3D")
+                                .size(12.0)
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(egui::Color32::from_rgb(14, 116, 144))
+                        .min_size(egui::vec2(ui.available_width(), 30.0)),
                     )
-                    .fill(egui::Color32::from_rgb(14, 116, 144))
-                    .min_size(egui::vec2(ui.available_width(), 30.0)),
-                )
-                .clicked()
-            {
-                media_player.stop_all_playback();
-                state.import_panel.close_preview();
+                    .clicked()
+                {
+                    media_player.stop_all_playback();
+                    state.import_panel.close_preview();
+                    return;
+                }
+            });
+            if !state.import_panel.preview_open {
                 return;
             }
             ui.add_space(8.0);

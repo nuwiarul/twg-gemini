@@ -256,6 +256,21 @@ fn draw_assets_left_panel(
     state: &mut AppState,
     media_player: &mut MediaPreviewPlayer,
 ) -> f32 {
+    if state.assets_left_collapsed {
+        let (w, expand) = super::draw_collapsed_side_rail(
+            viewport_ui,
+            "assets_left_panel_collapsed",
+            true,
+            "LIST",
+            "Buka Daftar Assets 3D",
+            egui::Color32::from_rgb(14, 116, 144),
+        );
+        if expand {
+            state.assets_left_collapsed = false;
+        }
+        return w;
+    }
+
     let compact = viewport_ui.ctx().viewport_rect().width() < 1180.0;
     egui::Panel::left("assets_left_panel")
         .resizable(true)
@@ -268,6 +283,24 @@ fn draw_assets_left_panel(
                 .inner_margin(egui::Margin::same(10)),
         )
         .show(viewport_ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Daftar Assets")
+                        .size(12.0)
+                        .strong()
+                        .color(egui::Color32::from_rgb(148, 163, 184)),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if super::draw_panel_collapse_button(
+                        ui,
+                        true,
+                        "Minimize Panel Daftar Assets",
+                    ) {
+                        state.assets_left_collapsed = true;
+                    }
+                });
+            });
+            ui.add_space(4.0);
             let is_super_admin = state.is_super_admin();
             let is_standard_user = state.is_standard_user();
 
@@ -667,6 +700,21 @@ fn draw_assets_right_panel(
     stage: &mut AssetPreviewStage,
     api: &ApiClientBridge,
 ) -> f32 {
+    if state.assets_right_collapsed {
+        let (w, expand) = super::draw_collapsed_side_rail(
+            viewport_ui,
+            "assets_right_panel_collapsed",
+            false,
+            "INFO",
+            "Buka Detail & Form Asset",
+            egui::Color32::from_rgb(14, 116, 144),
+        );
+        if expand {
+            state.assets_right_collapsed = false;
+        }
+        return w;
+    }
+
     let compact = viewport_ui.ctx().viewport_rect().width() < 1180.0;
     egui::Panel::right("assets_right_panel")
         .resizable(true)
@@ -679,6 +727,22 @@ fn draw_assets_right_panel(
                 .inner_margin(egui::Margin::same(12)),
         )
         .show(viewport_ui, |ui| {
+            ui.horizontal(|ui| {
+                if super::draw_panel_collapse_button(
+                    ui,
+                    false,
+                    "Minimize Right Panel agar Preview 3D lebih luas",
+                ) {
+                    state.assets_right_collapsed = true;
+                }
+                ui.label(
+                    egui::RichText::new("Detail Asset")
+                        .size(12.0)
+                        .strong()
+                        .color(egui::Color32::from_rgb(148, 163, 184)),
+                );
+            });
+            ui.add_space(4.0);
             egui::ScrollArea::vertical()
                 .id_salt("admin_assets_right_scroll")
                 .show(ui, |ui| {

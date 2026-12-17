@@ -14,8 +14,8 @@ use twg_shared::{
 use crate::{
     net::ws_client::{WsClientBridge, WsOutCommand},
     scene::{
-        gizmo::TransformGizmoState, polygon_edit::PolygonEditState, route_edit::RouteEditState,
-        terrain_sculpt::TerrainSculptState,
+        gizmo::TransformGizmoState, play_rts::PlayRtsState, polygon_edit::PolygonEditState,
+        route_edit::RouteEditState, terrain_sculpt::TerrainSculptState,
     },
     state::{AppScreen, AppState, PlaybackState, UiPointerState},
 };
@@ -146,11 +146,15 @@ pub fn cursor_world_ground(
 #[derive(Default)]
 pub struct TouchCameraState {
     prev_single_id: Option<u64>,
+    single_start_pos: Vec2,
     prev_single_pos: Vec2,
+    single_pan_unlocked: bool,
+    single_started_in_viewport: bool,
     prev_pair_ids: Option<(u64, u64)>,
     prev_pair_dist: f32,
     prev_pair_angle: f32,
     prev_pair_mid: Vec2,
+    pair_started_in_viewport: bool,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -168,11 +172,12 @@ pub fn camera_control_system(
     window: Single<&Window, With<PrimaryWindow>>,
     ui_state: Res<UiPointerState>,
     playback: Res<PlaybackState>,
-    (gizmo_state, poly_edit, route_edit, terrain_sculpt, ws): (
+    (gizmo_state, poly_edit, route_edit, terrain_sculpt, play_rts, ws): (
         Res<TransformGizmoState>,
         Res<PolygonEditState>,
         Res<RouteEditState>,
         Res<TerrainSculptState>,
+        Res<PlayRtsState>,
         Res<WsClientBridge>,
     ),
     mut state: ResMut<AppState>,
@@ -468,12 +473,41 @@ pub fn camera_control_system(
                 (tcam.pitch_deg - total_motion.y * 0.25).clamp(pitch_min, pitch_max);
             camera_changed_by_user = true;
         }
+    }
 
-        // Tablet / Touch multi-touch gestures (Android Tablet & iPad):
-        // - 1 finger drag: Pan map (when not dragging gizmo / edit tool)
-        // - 2 finger pinch: Zoom in / out
-        // - 2 finger twist: Rotate bearing
-        // - 2 finger vertical drag: Pitch / tilt camera
+    // Tablet / Touch multi-touch gestures (Android Tablet & iPad):
+    // Handled outside `!ui_state.wants_pointer` (which is true when idle after PointerGone)
+    // and gated directly against `ui_state.touch_in_3d_viewport` so frame-0 touches work cleanly.
+    if !in_big_screen {
+        let no_active_edit_drag = !gizmo_state.is_dragging()
+            && !poly_edit.is_dragging()
+            && !route_edit.is_dragging()
+            && !terrain_sculpt.is_active()
+            && state.dragging_catalog_entry.is_none()
+            && state.dragging_basic_mesh.is_none()
+            && state.dragging_terrain_preset.is_none();
+
+        let b = tcam.bearing_deg.to_radians();
+        let right = Vec2::new(b.cos(), b.sin());
+        let forward = Vec2::new(b.sin(), -b.cos());
+        let forward_pan = if tcam.pitch_deg > 90.0 {
+            -forward
+        } else {
+            forward
+        };
+        let meters_per_px = (tcam.distance_m * 0.95) / viewport_h;
+
+        let allow_touch_single_pan = in_preview
+            || (in_play_mode
+                && !play_rts.touch_box_select_mode
+                && !play_rts.touch_long_press_active
+                && !gizmo_state.suppress_camera_pan
+                && !gizmo_state.is_dragging())
+            || (!in_play_mode
+                && state.tool_mode.is_transform_tool()
+                && no_active_edit_drag
+                && !gizmo_state.suppress_camera_pan);
+
         let mut active_touches: Vec<(u64, Vec2)> =
             touches.iter().map(|t| (t.id(), t.position())).collect();
         active_touches.sort_by_key(|(id, _)| *id);
@@ -487,7 +521,11 @@ pub fn camera_control_system(
             let angle = diff.y.atan2(diff.x);
             let mid = (pos_a + pos_b) * 0.5;
 
-            if touch_cam.prev_pair_ids == Some(pair_ids) {
+            if touch_cam.prev_pair_ids != Some(pair_ids) {
+                touch_cam.pair_started_in_viewport = ui_state.touch_in_3d_viewport(pos_a)
+                    || ui_state.touch_in_3d_viewport(pos_b)
+                    || ui_state.touch_in_3d_viewport(mid);
+            } else if touch_cam.pair_started_in_viewport {
                 // Pinch zoom
                 let prev_dist = touch_cam.prev_pair_dist.max(1.0);
                 let ratio = (prev_dist / dist).clamp(0.6, 1.6);
@@ -524,26 +562,50 @@ pub fn camera_control_system(
             touch_cam.prev_pair_angle = angle;
             touch_cam.prev_pair_mid = mid;
             touch_cam.prev_single_id = None;
+            touch_cam.single_pan_unlocked = false;
+            touch_cam.single_started_in_viewport = false;
         } else if active_touches.len() == 1 {
             let (id, pos) = active_touches[0];
-            if allow_plain_left_pan && touch_cam.prev_single_id == Some(id) {
-                let delta = pos - touch_cam.prev_single_pos;
-                if delta.length_squared() > 0.25 {
-                    tcam.target_local -= right * (delta.x * meters_per_px);
-                    tcam.target_local -= forward_pan * (delta.y * meters_per_px);
-                    camera_changed_by_user = true;
+            if touch_cam.prev_single_id != Some(id) {
+                touch_cam.prev_single_id = Some(id);
+                touch_cam.single_start_pos = pos;
+                touch_cam.prev_single_pos = pos;
+                touch_cam.single_pan_unlocked = false;
+                touch_cam.single_started_in_viewport = ui_state.touch_in_3d_viewport(pos);
+            } else if touch_cam.single_started_in_viewport && allow_touch_single_pan {
+                if !touch_cam.single_pan_unlocked && pos.distance(touch_cam.single_start_pos) >= 8.0
+                {
+                    touch_cam.single_pan_unlocked = true;
+                    touch_cam.prev_single_pos = pos;
                 }
+                if touch_cam.single_pan_unlocked {
+                    let delta = pos - touch_cam.prev_single_pos;
+                    if delta.length_squared() > 0.25 {
+                        tcam.target_local -= right * (delta.x * meters_per_px);
+                        tcam.target_local -= forward_pan * (delta.y * meters_per_px);
+                        camera_changed_by_user = true;
+                    }
+                }
+                touch_cam.prev_single_pos = pos;
+            } else {
+                touch_cam.prev_single_pos = pos;
+                touch_cam.single_pan_unlocked = false;
             }
-            touch_cam.prev_single_id = Some(id);
-            touch_cam.prev_single_pos = pos;
             touch_cam.prev_pair_ids = None;
+            touch_cam.pair_started_in_viewport = false;
         } else {
             touch_cam.prev_single_id = None;
+            touch_cam.single_pan_unlocked = false;
+            touch_cam.single_started_in_viewport = false;
             touch_cam.prev_pair_ids = None;
+            touch_cam.pair_started_in_viewport = false;
         }
     } else {
         touch_cam.prev_single_id = None;
+        touch_cam.single_pan_unlocked = false;
+        touch_cam.single_started_in_viewport = false;
         touch_cam.prev_pair_ids = None;
+        touch_cam.pair_started_in_viewport = false;
     }
 
     if !in_big_screen && !ui_state.wants_keyboard {

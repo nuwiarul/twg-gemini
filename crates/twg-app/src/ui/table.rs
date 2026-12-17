@@ -77,7 +77,7 @@ pub fn draw_scrollable_table(
                             );
                         });
                 });
-            let header_h = header_out.inner_rect.height();
+            let header_h = header_out.content_size.y.max(32.0);
 
             // Crisp divider line below header
             let (sep_rect, _) =
@@ -85,11 +85,13 @@ pub fn draw_scrollable_table(
             ui.painter()
                 .rect_filled(sep_rect, 0.0, egui::Color32::from_rgb(45, 60, 86));
 
-            // Bidirectional ScrollArea so touch-drag pans smoothly in both X and Y
+            // Bidirectional ScrollArea so touch-drag pans smoothly in both X and Y and fills full table height
             let body_h = (table_height - header_h - 1.0).max(80.0);
             let body_out = egui::ScrollArea::both()
                 .id_salt((id_salt, "body_scroll"))
+                .min_scrolled_width(table_outer_w)
                 .max_width(table_outer_w)
+                .min_scrolled_height(body_h)
                 .max_height(body_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {

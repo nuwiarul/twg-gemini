@@ -127,6 +127,21 @@ pub fn draw_right_panel(
     // Reset ephemeral hover highlight before right-panel widgets re-evaluate hover this frame
     state.group_hovered_child_anim_id = None;
 
+    if state.editor_right_collapsed {
+        let (w, expand) = super::draw_collapsed_side_rail(
+            viewport_ui,
+            "editor_right_inspector_collapsed",
+            false,
+            "INSP",
+            "Buka Right Panel (Inspector)",
+            egui::Color32::from_rgb(14, 116, 144),
+        );
+        if expand {
+            state.editor_right_collapsed = false;
+        }
+        return w;
+    }
+
     let compact = viewport_ui.ctx().viewport_rect().width() < 1180.0;
     egui::Panel::right("editor_right_inspector")
         .resizable(true)
@@ -142,6 +157,13 @@ pub fn draw_right_panel(
         .show(viewport_ui, |ui| {
             // Inspector Title Header (Godot / Unity Style)
             ui.horizontal(|ui| {
+                if super::draw_panel_collapse_button(
+                    ui,
+                    false,
+                    "Minimize Right Panel (Inspector) agar peta lebih luas",
+                ) {
+                    state.editor_right_collapsed = true;
+                }
                 ui.label(
                     egui::RichText::new("Inspector")
                         .size(14.5)

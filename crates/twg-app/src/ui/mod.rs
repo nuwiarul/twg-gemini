@@ -127,6 +127,9 @@ pub fn egui_root_system(
     mut cam_q: Query<(&mut Camera, &mut TacticalCamera, &GlobalTransform), Without<EguiContext>>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
+    ui_state.overlay_rects.clear();
+    ui_state.modal_or_drag_active = false;
+    ui_state.egui_claims_pointer = ctx.egui_wants_pointer_input() || ctx.is_pointer_over_egui();
     if crate::platform::IS_MOBILE {
         // Apply touch-friendly sizing & spacing once for Android Tablet / iPad ergonomics.
         let style_init_id = egui::Id::new("twg_mobile_touch_style_applied");
@@ -325,8 +328,8 @@ pub fn egui_root_system(
         let pointer_in_center = ctx
             .pointer_latest_pos()
             .is_some_and(|p| center_rect.contains(p));
-        ui_state.wants_pointer = state.preset_manager.open
-            || state.show_about_modal
+        ui_state.modal_or_drag_active = state.preset_manager.open || state.show_about_modal;
+        ui_state.wants_pointer = ui_state.modal_or_drag_active
             || !pointer_in_center
             || ctx.egui_wants_pointer_input()
             || ctx.is_pointer_over_egui();
@@ -360,7 +363,8 @@ pub fn egui_root_system(
         let pointer_in_center = ctx
             .pointer_latest_pos()
             .is_some_and(|p| center_rect.contains(p));
-        ui_state.wants_pointer = state.show_about_modal
+        ui_state.modal_or_drag_active = state.show_about_modal;
+        ui_state.wants_pointer = ui_state.modal_or_drag_active
             || !pointer_in_center
             || ctx.egui_wants_pointer_input()
             || ctx.is_pointer_over_egui();
@@ -394,8 +398,8 @@ pub fn egui_root_system(
         let pointer_in_center = ctx
             .pointer_latest_pos()
             .is_some_and(|p| center_rect.contains(p));
-        ui_state.wants_pointer = state.preset_manager.open
-            || state.show_about_modal
+        ui_state.modal_or_drag_active = state.preset_manager.open || state.show_about_modal;
+        ui_state.wants_pointer = ui_state.modal_or_drag_active
             || !pointer_in_center
             || ctx.egui_wants_pointer_input()
             || ctx.is_pointer_over_egui();
@@ -660,14 +664,24 @@ pub fn egui_root_system(
     );
 
     overlays::draw_play_rts_overlay(ctx, center_rect, &state, &playback, &play_rts);
-    overlays::draw_play_rts_control_panel(
+    if let Some(r) = overlays::draw_play_rts_control_panel(
         ctx,
         center_rect,
         &state,
         &playback,
         &mut play_rts,
         &ws,
-    );
+    ) {
+        ui_state.overlay_rects.push(r);
+    }
+    if let Some(r) =
+        overlays::draw_play_rts_touch_bar(ctx, center_rect, &state, &playback, &mut play_rts)
+    {
+        ui_state.overlay_rects.push(r);
+    }
+    if let Some(r) = overlays::draw_editor_touch_bar(ctx, center_rect, &mut state, &playback) {
+        ui_state.overlay_rects.push(r);
+    }
     overlays::draw_terrain_sculpt_hud(ctx, center_rect, &terrain_sculpt);
     overlays::draw_earthquake_hud(ctx, center_rect, &earthquake_pool, time.elapsed_secs());
     overlays::draw_wind_hud(
@@ -706,7 +720,9 @@ pub fn egui_root_system(
             true,
         );
     } else if !playback.play_test_mode && !state.is_big_screen() {
-        view_gizmo::draw_viewport_nav_gizmo(ctx, center_rect, &mut tcam, cam_gtf);
+        if let Some(r) = view_gizmo::draw_viewport_nav_gizmo(ctx, center_rect, &mut tcam, cam_gtf) {
+            ui_state.overlay_rects.push(r);
+        }
     }
 
     draw_polygon_vertex_editor(
@@ -741,13 +757,20 @@ pub fn egui_root_system(
     );
 
     // 3D Catalog or Basic Mesh Drag-and-Drop onto the 3D map viewport
+    // (Caches last pointer position while held so mobile TouchPhase::Ended + PointerGone still drops accurately.)
     if let Some(drag_entry) = state.dragging_catalog_entry.clone() {
-        let pointer_pos = ctx.input(|i| i.pointer.latest_pos());
+        let live_pos = ctx.input(|i| i.pointer.latest_pos());
+        if let Some(p) = live_pos {
+            state.last_drag_pointer_pos = Some([p.x, p.y]);
+        }
+        let pointer_pos =
+            live_pos.or_else(|| state.last_drag_pointer_pos.map(|[x, y]| egui::pos2(x, y)));
         let primary_down = ctx.input(|i| i.pointer.primary_down());
         let esc_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
 
         if esc_pressed || playback.play_test_mode {
             state.dragging_catalog_entry = None;
+            state.last_drag_pointer_pos = None;
             state.catalog_drop_world_pos = None;
         } else {
             let drop_hit = pointer_pos.and_then(|p| {
@@ -780,6 +803,7 @@ pub fn egui_root_system(
 
             if !primary_down {
                 state.dragging_catalog_entry = None;
+                state.last_drag_pointer_pos = None;
                 state.catalog_drop_world_pos = None;
                 if let Some(hit) = drop_hit {
                     let (lng, lat, _) = state.geo_anchor.local_to_lng_lat_alt([hit.x, 0.0, hit.z]);
@@ -793,12 +817,18 @@ pub fn egui_root_system(
             }
         }
     } else if let Some(drag_shape) = state.dragging_basic_mesh {
-        let pointer_pos = ctx.input(|i| i.pointer.latest_pos());
+        let live_pos = ctx.input(|i| i.pointer.latest_pos());
+        if let Some(p) = live_pos {
+            state.last_drag_pointer_pos = Some([p.x, p.y]);
+        }
+        let pointer_pos =
+            live_pos.or_else(|| state.last_drag_pointer_pos.map(|[x, y]| egui::pos2(x, y)));
         let primary_down = ctx.input(|i| i.pointer.primary_down());
         let esc_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
 
         if esc_pressed || playback.play_test_mode {
             state.dragging_basic_mesh = None;
+            state.last_drag_pointer_pos = None;
             state.catalog_drop_world_pos = None;
         } else {
             let drop_hit = pointer_pos.and_then(|p| {
@@ -831,6 +861,7 @@ pub fn egui_root_system(
 
             if !primary_down {
                 state.dragging_basic_mesh = None;
+                state.last_drag_pointer_pos = None;
                 state.catalog_drop_world_pos = None;
                 if let Some(hit) = drop_hit {
                     let (lng, lat, _) = state.geo_anchor.local_to_lng_lat_alt([hit.x, 0.0, hit.z]);
@@ -867,12 +898,18 @@ pub fn egui_root_system(
             }
         }
     } else if let Some(drag_preset) = state.dragging_terrain_preset {
-        let pointer_pos = ctx.input(|i| i.pointer.latest_pos());
+        let live_pos = ctx.input(|i| i.pointer.latest_pos());
+        if let Some(p) = live_pos {
+            state.last_drag_pointer_pos = Some([p.x, p.y]);
+        }
+        let pointer_pos =
+            live_pos.or_else(|| state.last_drag_pointer_pos.map(|[x, y]| egui::pos2(x, y)));
         let primary_down = ctx.input(|i| i.pointer.primary_down());
         let esc_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
 
         if esc_pressed || playback.play_test_mode {
             state.dragging_terrain_preset = None;
+            state.last_drag_pointer_pos = None;
             state.catalog_drop_world_pos = None;
         } else {
             let drop_hit = pointer_pos.and_then(|p| {
@@ -895,6 +932,7 @@ pub fn egui_root_system(
 
             if !primary_down {
                 state.dragging_terrain_preset = None;
+                state.last_drag_pointer_pos = None;
                 state.catalog_drop_world_pos = None;
                 if let Some(hit) = drop_hit {
                     let (lng, lat, _) = state.geo_anchor.local_to_lng_lat_alt([hit.x, 0.0, hit.z]);
@@ -992,13 +1030,13 @@ pub fn egui_root_system(
     let pointer_in_center = ctx
         .pointer_latest_pos()
         .is_some_and(|p| center_rect.contains(p));
-    ui_state.wants_pointer = has_modal
+    ui_state.modal_or_drag_active = has_modal
         || state.dragging_catalog_entry.is_some()
         || state.dragging_basic_mesh.is_some()
-        || state.dragging_terrain_preset.is_some()
-        || !pointer_in_center
-        || ctx.egui_wants_pointer_input()
-        || ctx.is_pointer_over_egui();
+        || state.dragging_terrain_preset.is_some();
+    ui_state.egui_claims_pointer = ctx.egui_wants_pointer_input() || ctx.is_pointer_over_egui();
+    ui_state.wants_pointer =
+        ui_state.modal_or_drag_active || !pointer_in_center || ui_state.egui_claims_pointer;
     ui_state.wants_keyboard = has_modal || ctx.egui_wants_keyboard_input();
 
     Ok(())
@@ -1457,6 +1495,80 @@ pub fn draw_search_input_with_reset(
 
 fn ui_btn_sized(btn: egui::Button<'_>, w: f32, h: f32) -> egui::Button<'_> {
     btn.min_size(egui::vec2(w, h))
+}
+
+/// Renders a slim collapsed edge rail (`34px` wide) for a minimized left or right dock panel.
+/// Returns `(rail_width, expand_clicked)`.
+pub fn draw_collapsed_side_rail(
+    viewport_ui: &mut egui::Ui,
+    id: &str,
+    is_left: bool,
+    short_title: &str,
+    tooltip: &str,
+    accent: egui::Color32,
+) -> (f32, bool) {
+    let mut expand = false;
+    let panel_id = egui::Id::new(id);
+    let panel = if is_left {
+        egui::Panel::left(panel_id)
+    } else {
+        egui::Panel::right(panel_id)
+    };
+    let width = panel
+        .resizable(false)
+        .exact_size(34.0)
+        .frame(
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgb(14, 20, 32))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 49, 71)))
+                .inner_margin(egui::Margin::symmetric(3, 8)),
+        )
+        .show(viewport_ui, |ui| {
+            ui.vertical_centered(|ui| {
+                let arrow = if is_left { ">>" } else { "<<" };
+                let btn = egui::Button::new(
+                    egui::RichText::new(arrow)
+                        .size(11.0)
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                )
+                .fill(accent)
+                .min_size(egui::vec2(26.0, 30.0));
+                if ui.add(btn).on_hover_text(tooltip).clicked() {
+                    expand = true;
+                }
+                ui.add_space(10.0);
+                for ch in short_title.chars() {
+                    ui.label(
+                        egui::RichText::new(ch.to_string())
+                            .size(9.5)
+                            .strong()
+                            .color(egui::Color32::from_rgb(148, 163, 184)),
+                    );
+                }
+            });
+        })
+        .response
+        .rect
+        .width();
+    (width, expand)
+}
+
+/// Compact header button to collapse a side panel into a slim edge rail.
+pub fn draw_panel_collapse_button(ui: &mut egui::Ui, is_left: bool, tooltip: &str) -> bool {
+    let arrow = if is_left { "<<" } else { ">>" };
+    ui.add(
+        egui::Button::new(
+            egui::RichText::new(arrow)
+                .size(10.5)
+                .strong()
+                .color(egui::Color32::from_rgb(186, 230, 253)),
+        )
+        .fill(egui::Color32::from_rgb(30, 41, 59))
+        .min_size(egui::vec2(26.0, 22.0)),
+    )
+    .on_hover_text(tooltip)
+    .clicked()
 }
 
 pub fn handle_close_requests(

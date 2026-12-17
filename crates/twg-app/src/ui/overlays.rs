@@ -1074,9 +1074,9 @@ pub fn draw_play_rts_control_panel(
     playback: &PlaybackState,
     play_rts: &mut PlayRtsState,
     ws: &crate::net::ws_client::WsClientBridge,
-) {
+) -> Option<egui::Rect> {
     if !playback.play_test_mode || state.is_big_screen() {
-        return;
+        return None;
     }
 
     use crate::scene::play_rts::RtsSpeedMode;
@@ -1092,7 +1092,7 @@ pub fn draw_play_rts_control_panel(
         egui::Color32::from_rgba_unmultiplied(56, 189, 248, 165)
     };
 
-    egui::Area::new(egui::Id::new("twg_play_rts_control_panel"))
+    let area_resp = egui::Area::new(egui::Id::new("twg_play_rts_control_panel"))
         .order(egui::Order::Foreground)
         .interactable(true)
         .pivot(egui::Align2::RIGHT_BOTTOM)
@@ -1438,6 +1438,230 @@ pub fn draw_play_rts_control_panel(
                     });
                 });
         });
+    Some(area_resp.response.rect)
+}
+
+/// Floating tablet/touch control bar for Play Skenario / Tactical Live (iPad & Android Tablet).
+/// Provides 1-tap toggles for Pan (`Geser`), Marquee multi-select (`Kotak Pilih`),
+/// additive multi-select (`+ Multi`), and `Lepas` (deselect), plus live action hints.
+pub fn draw_play_rts_touch_bar(
+    ctx: &egui::Context,
+    clip_rect: egui::Rect,
+    state: &AppState,
+    playback: &PlaybackState,
+    play_rts: &mut PlayRtsState,
+) -> Option<egui::Rect> {
+    if !crate::platform::IS_MOBILE || !playback.play_test_mode || state.is_big_screen() {
+        return None;
+    }
+
+    let sel_units = play_rts.selected_unit_ids.len();
+    let has_gizmo = play_rts.selected_gizmo_marker_id.is_some();
+    let total_sel = sel_units + usize::from(has_gizmo);
+
+    let area_resp = egui::Area::new(egui::Id::new("twg_play_rts_touch_bar"))
+        .order(egui::Order::Foreground)
+        .interactable(true)
+        .pivot(egui::Align2::LEFT_BOTTOM)
+        .fixed_pos(egui::pos2(clip_rect.left() + 12.0, clip_rect.bottom() - 44.0))
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgba_unmultiplied(11, 18, 30, 236))
+                .stroke(egui::Stroke::new(
+                    1.2,
+                    if play_rts.touch_box_select_mode {
+                        egui::Color32::from_rgb(16, 185, 129)
+                    } else {
+                        egui::Color32::from_rgba_unmultiplied(56, 189, 248, 175)
+                    },
+                ))
+                .corner_radius(8.0)
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+
+                        let pan_active = !play_rts.touch_box_select_mode;
+                        let pan_btn = egui::Button::new(
+                            egui::RichText::new("Geser")
+                                .size(11.5)
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(if pan_active {
+                            egui::Color32::from_rgb(14, 116, 144)
+                        } else {
+                            egui::Color32::from_rgb(30, 41, 59)
+                        })
+                        .min_size(egui::vec2(58.0, 30.0));
+                        if ui.add(pan_btn).clicked() {
+                            play_rts.touch_box_select_mode = false;
+                        }
+
+                        let box_btn = egui::Button::new(
+                            egui::RichText::new("Kotak Pilih")
+                                .size(11.5)
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(if play_rts.touch_box_select_mode {
+                            egui::Color32::from_rgb(5, 150, 105)
+                        } else {
+                            egui::Color32::from_rgb(30, 41, 59)
+                        })
+                        .min_size(egui::vec2(86.0, 30.0));
+                        if ui.add(box_btn).clicked() {
+                            play_rts.touch_box_select_mode = !play_rts.touch_box_select_mode;
+                        }
+
+                        let multi_btn = egui::Button::new(
+                            egui::RichText::new("+ Multi")
+                                .size(11.5)
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(if play_rts.touch_multi_select_mode {
+                            egui::Color32::from_rgb(124, 58, 237)
+                        } else {
+                            egui::Color32::from_rgb(30, 41, 59)
+                        })
+                        .min_size(egui::vec2(66.0, 30.0));
+                        if ui.add(multi_btn).clicked() {
+                            play_rts.touch_multi_select_mode = !play_rts.touch_multi_select_mode;
+                        }
+
+                        if total_sel > 0 {
+                            let desel_btn = egui::Button::new(
+                                egui::RichText::new(format!("Lepas ({total_sel})"))
+                                    .size(11.5)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(egui::Color32::from_rgb(185, 28, 28))
+                            .min_size(egui::vec2(78.0, 30.0));
+                            if ui.add(desel_btn).clicked() {
+                                play_rts.clear_selection();
+                                play_rts.touch_multi_select_mode = false;
+                            }
+                        }
+
+                        let hint = if play_rts.touch_box_select_mode {
+                            "Seret 1 jari buat kotak pilih"
+                        } else if sel_units > 0 && !play_rts.touch_multi_select_mode {
+                            "Tap peta / tahan = Jalan"
+                        } else if play_rts.touch_multi_select_mode {
+                            "Tap unit untuk tambah/lepas"
+                        } else if has_gizmo {
+                            "Seret panah Gizmo 3D"
+                        } else {
+                            "Tap unit untuk pilih"
+                        };
+                        ui.label(
+                            egui::RichText::new(hint)
+                                .size(10.5)
+                                .color(egui::Color32::from_rgb(186, 230, 253)),
+                        );
+                    });
+                });
+        });
+
+    Some(area_resp.response.rect)
+}
+
+/// Floating tablet/touch pill for Plot Editor:
+/// - Shows prominent Tap-to-Place banner (`Taruh di Peta` + `Batal`) whenever placement is armed
+/// - Shows a 1-tap `Lepas Pilihan` pill on mobile when an entity is selected
+pub fn draw_editor_touch_bar(
+    ctx: &egui::Context,
+    clip_rect: egui::Rect,
+    state: &mut AppState,
+    playback: &PlaybackState,
+) -> Option<egui::Rect> {
+    if playback.play_test_mode || state.is_big_screen() {
+        return None;
+    }
+
+    let placing_label: Option<String> = state
+        .placing_catalog_entry
+        .as_ref()
+        .map(|e| e.name.clone())
+        .or_else(|| state.placing_basic_mesh.map(|s| s.label().to_string()))
+        .or_else(|| state.placing_terrain_preset.map(|p| p.label().to_string()));
+
+    let has_selection = state.selected != crate::state::SelectedEntity::None;
+    if placing_label.is_none() && (!crate::platform::IS_MOBILE || !has_selection) {
+        return None;
+    }
+
+    let area_resp = egui::Area::new(egui::Id::new("twg_editor_touch_bar"))
+        .order(egui::Order::Foreground)
+        .interactable(true)
+        .pivot(egui::Align2::CENTER_BOTTOM)
+        .fixed_pos(egui::pos2(clip_rect.center().x, clip_rect.bottom() - 14.0))
+        .show(ctx, |ui| {
+            let is_placing = placing_label.is_some();
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgba_unmultiplied(11, 18, 30, 238))
+                .stroke(egui::Stroke::new(
+                    1.3,
+                    if is_placing {
+                        egui::Color32::from_rgb(16, 185, 129)
+                    } else {
+                        egui::Color32::from_rgba_unmultiplied(56, 189, 248, 175)
+                    },
+                ))
+                .corner_radius(8.0)
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if let Some(name) = placing_label {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Tap lokasi di peta 3D untuk menaruh '{name}'"
+                                ))
+                                .size(11.5)
+                                .strong()
+                                .color(egui::Color32::from_rgb(167, 243, 208)),
+                            );
+                            let cancel_btn = egui::Button::new(
+                                egui::RichText::new("Batal")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(egui::Color32::from_rgb(185, 28, 28))
+                            .min_size(egui::vec2(60.0, 28.0));
+                            if ui.add(cancel_btn).clicked() {
+                                state.placing_catalog_entry = None;
+                                state.placing_basic_mesh = None;
+                                state.placing_terrain_preset = None;
+                            }
+                        } else if has_selection {
+                            ui.label(
+                                egui::RichText::new("Seret panah Gizmo atau tap peta kosong")
+                                    .size(11.0)
+                                    .color(egui::Color32::from_rgb(186, 230, 253)),
+                            );
+                            let desel_btn = egui::Button::new(
+                                egui::RichText::new("Lepas Pilihan")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(egui::Color32::from_rgb(185, 28, 28))
+                            .min_size(egui::vec2(96.0, 28.0));
+                            if ui.add(desel_btn).clicked() {
+                                state.selected = crate::state::SelectedEntity::None;
+                                state.selected_traffic_light = None;
+                                state.selected_gate_barrier = None;
+                            }
+                        }
+                    });
+                });
+        });
+
+    Some(area_resp.response.rect)
 }
 
 /// Draws the rotating **North Compass (Utara)** and realtime camera/performance telemetry

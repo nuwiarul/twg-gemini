@@ -19,6 +19,45 @@ private final class TwgIosBridge: NSObject, UIDocumentPickerDelegate {
         }
     }
 
+    func installOrientationObservers() {
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppOrientationTrigger),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppOrientationTrigger),
+            name: UIDevice.orientationDidChangeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleAppOrientationTrigger() {
+        enforceLandscapeOrientation()
+    }
+
+    func enforceLandscapeOrientation() {
+        DispatchQueue.main.async {
+            if #available(iOS 16.0, *) {
+                for scene in UIApplication.shared.connectedScenes {
+                    guard let windowScene = scene as? UIWindowScene else { continue }
+                    for window in windowScene.windows {
+                        window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                    }
+                    let current = windowScene.interfaceOrientation
+                    if !current.isLandscape {
+                        let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: .landscape)
+                        windowScene.requestGeometryUpdate(prefs) { error in
+                            NSLog("TWG-3D landscape geometry update: %@", error.localizedDescription)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func presentFilePicker(slotId: String, title: String, extensionsCsv: String) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -145,9 +184,15 @@ private func iosKeyboardCallback(visible: Bool) {
     TwgIosBridge.shared.setSoftKeyboardVisible(visible)
 }
 
+private func iosOrientationCallback() {
+    TwgIosBridge.shared.enforceLandscapeOrientation()
+}
+
 TwgIosBridge.shared.configureSandboxDataDir()
+TwgIosBridge.shared.installOrientationObservers()
 twg_mobile_register_file_picker(iosFilePickerCallback)
 twg_mobile_register_keyboard_handler(iosKeyboardCallback)
+twg_mobile_register_orientation_handler(iosOrientationCallback)
 
 // Hand off main thread to Bevy + winit iOS application loop.
 twg_ios_main()

@@ -79,7 +79,7 @@ use twg_shared::{
 use uuid::Uuid;
 
 use crate::{
-    map::camera::cursor_world_ground,
+    map::camera::screen_pos_to_world_ground,
     net::{
         client::{ApiClientBridge, ApiCommand, AuthCredentials},
         ws_client::WsClientBridge,
@@ -4829,10 +4829,19 @@ fn draw_3d_corner_brackets(gizmos: &mut Gizmos, min: Vec3, max: Vec3, color: Col
     }
 }
 
+#[derive(Default)]
+pub struct EditorTouchPointerState {
+    active_id: Option<u64>,
+    last_pos: Vec2,
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn map_interaction_system(
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse_buttons: Res<ButtonInput<MouseButton>>,
+    (keys, mouse_buttons, touches): (
+        Res<ButtonInput<KeyCode>>,
+        Res<ButtonInput<MouseButton>>,
+        Res<Touches>,
+    ),
     window: Single<&Window, With<PrimaryWindow>>,
     ui_state: Res<UiPointerState>,
     mut state: ResMut<AppState>,
@@ -4852,6 +4861,7 @@ pub fn map_interaction_system(
     (api, ws): (Res<ApiClientBridge>, Res<WsClientBridge>),
     cam_q: Query<(&Camera, &GlobalTransform), With<crate::map::camera::TacticalCamera>>,
     pick: ScenePickParams,
+    mut touch_ptr: Local<EditorTouchPointerState>,
 ) {
     if state.pending_plot_exit.is_some() {
         return;
@@ -4865,7 +4875,12 @@ pub fn map_interaction_system(
         state.dragging_catalog_entry = None;
         state.dragging_basic_mesh = None;
         state.dragging_terrain_preset = None;
+        state.placing_catalog_entry = None;
+        state.placing_basic_mesh = None;
+        state.placing_terrain_preset = None;
+        state.last_drag_pointer_pos = None;
         state.catalog_drop_world_pos = None;
+        touch_ptr.active_id = None;
         return;
     }
 
@@ -4886,7 +4901,12 @@ pub fn map_interaction_system(
         state.dragging_catalog_entry = None;
         state.dragging_basic_mesh = None;
         state.dragging_terrain_preset = None;
+        state.placing_catalog_entry = None;
+        state.placing_basic_mesh = None;
+        state.placing_terrain_preset = None;
+        state.last_drag_pointer_pos = None;
         state.catalog_drop_world_pos = None;
+        touch_ptr.active_id = None;
         return;
     }
 
@@ -5049,7 +5069,59 @@ pub fn map_interaction_system(
         }
     }
 
-    if !mouse_buttons.pressed(MouseButton::Left) {
+    // Unified primary pointer state across Desktop Mouse and Tablet Touch (iPadOS & Android)
+    let active_touch_count = touches.iter().count();
+    let mut using_touch = false;
+    let mut pointer_pos: Option<Vec2> = None;
+    let mut primary_pressed = false;
+    let mut primary_just_pressed = false;
+    let mut primary_just_released = false;
+
+    if active_touch_count >= 2 {
+        // Multi-touch belongs to 2-finger pinch/twist/tilt camera gestures
+        touch_ptr.active_id = None;
+        gizmo_state.empty_click_start_px = None;
+        using_touch = true;
+    } else if active_touch_count == 1
+        || touch_ptr.active_id.is_some()
+        || touches.iter_just_released().next().is_some()
+        || touches.iter_just_canceled().next().is_some()
+    {
+        using_touch = true;
+        if touch_ptr.active_id.is_none()
+            && active_touch_count == 1
+            && let Some(t) = touches.iter_just_pressed().next()
+            && ui_state.touch_in_3d_viewport(t.position())
+        {
+            touch_ptr.active_id = Some(t.id());
+            touch_ptr.last_pos = t.position();
+            pointer_pos = Some(t.position());
+            primary_pressed = true;
+            primary_just_pressed = true;
+        } else if let Some(tid) = touch_ptr.active_id {
+            if let Some(t) = touches.get_pressed(tid) {
+                touch_ptr.last_pos = t.position();
+                pointer_pos = Some(t.position());
+                primary_pressed = true;
+            } else {
+                let rel_pos = touches
+                    .get_released(tid)
+                    .map(|t| t.position())
+                    .unwrap_or(touch_ptr.last_pos);
+                let canceled = touches.just_canceled(tid);
+                touch_ptr.active_id = None;
+                pointer_pos = Some(rel_pos);
+                primary_just_released = !canceled;
+            }
+        }
+    } else {
+        pointer_pos = window.cursor_position();
+        primary_pressed = mouse_buttons.pressed(MouseButton::Left);
+        primary_just_pressed = mouse_buttons.just_pressed(MouseButton::Left);
+        primary_just_released = mouse_buttons.just_released(MouseButton::Left);
+    }
+
+    if !primary_pressed {
         gizmo_state.suppress_camera_pan = false;
     }
 
@@ -5477,7 +5549,7 @@ pub fn map_interaction_system(
     };
 
     // Release an active Plot Line point drag. A click without moving is only a selection.
-    if (mouse_buttons.just_released(MouseButton::Left) || !mouse_buttons.pressed(MouseButton::Left))
+    if (primary_just_released || !primary_pressed)
         && let Some(finished) = plot_line_edit.active_drag.take()
     {
         gizmo_state.suppress_camera_pan = false;
@@ -5492,8 +5564,8 @@ pub fn map_interaction_system(
     }
 
     // Continue Plot Line drags from the original click, matching route waypoint behavior.
-    if plot_line_edit.active_drag.is_some() && mouse_buttons.pressed(MouseButton::Left) {
-        if let Some(cursor_px) = window.cursor_position() {
+    if plot_line_edit.active_drag.is_some() && primary_pressed {
+        if let Some(cursor_px) = pointer_pos {
             let mut drag = plot_line_edit.active_drag.take().unwrap();
             update_plot_line_drag(&mut drag, cursor_px, &mut state, camera, cam_gtf);
             plot_line_edit.active_drag = Some(drag);
@@ -5502,7 +5574,7 @@ pub fn map_interaction_system(
     }
 
     // Release active route waypoint gizmo drag
-    if (mouse_buttons.just_released(MouseButton::Left) || !mouse_buttons.pressed(MouseButton::Left))
+    if (primary_just_released || !primary_pressed)
         && let Some(finished) = route_edit.active_drag.take()
     {
         if finished.moved {
@@ -5518,8 +5590,8 @@ pub fn map_interaction_system(
     }
 
     // Continue active route waypoint gizmo drag smoothly
-    if route_edit.active_drag.is_some() && mouse_buttons.pressed(MouseButton::Left) {
-        if let Some(cursor_px) = window.cursor_position() {
+    if route_edit.active_drag.is_some() && primary_pressed {
+        if let Some(cursor_px) = pointer_pos {
             let mut drag = route_edit.active_drag.take().unwrap();
             update_waypoint_drag(&mut drag, cursor_px, &mut state, camera, cam_gtf);
             route_edit.active_drag = Some(drag);
@@ -5528,7 +5600,7 @@ pub fn map_interaction_system(
     }
 
     // Release active polygon vertex gizmo drag
-    if (mouse_buttons.just_released(MouseButton::Left) || !mouse_buttons.pressed(MouseButton::Left))
+    if (primary_just_released || !primary_pressed)
         && let Some(finished) = poly_edit.active_drag.take()
     {
         if finished.moved {
@@ -5544,8 +5616,8 @@ pub fn map_interaction_system(
     }
 
     // Continue active polygon vertex gizmo drag smoothly
-    if poly_edit.active_drag.is_some() && mouse_buttons.pressed(MouseButton::Left) {
-        if let Some(cursor_px) = window.cursor_position() {
+    if poly_edit.active_drag.is_some() && primary_pressed {
+        if let Some(cursor_px) = pointer_pos {
             let mut drag = poly_edit.active_drag.take().unwrap();
             update_vertex_drag(&mut drag, cursor_px, &mut state, camera, cam_gtf);
             poly_edit.active_drag = Some(drag);
@@ -5554,7 +5626,7 @@ pub fn map_interaction_system(
     }
 
     // Release active transform gizmo drag and mark its edited entity for toolbar Simpan.
-    if (mouse_buttons.just_released(MouseButton::Left) || !mouse_buttons.pressed(MouseButton::Left))
+    if (primary_just_released || !primary_pressed)
         && let Some(finished) = gizmo_state.active_drag.take()
     {
         if finished.moved {
@@ -5581,8 +5653,8 @@ pub fn map_interaction_system(
     }
 
     // Continue active transform gizmo drag smoothly
-    if gizmo_state.active_drag.is_some() && mouse_buttons.pressed(MouseButton::Left) {
-        if let Some(cursor_px) = window.cursor_position() {
+    if gizmo_state.active_drag.is_some() && primary_pressed {
+        if let Some(cursor_px) = pointer_pos {
             let mut drag = gizmo_state.active_drag.take().unwrap();
             update_gizmo_drag(
                 &mut drag,
@@ -5598,19 +5670,23 @@ pub fn map_interaction_system(
     }
 
     // Cancel pending empty-map click-to-deselect if user dragged to pan the map
+    let tap_slop_px = if using_touch { 12.0_f32 } else { 5.0_f32 };
     if let Some(start_px) = gizmo_state.empty_click_start_px {
-        if mouse_buttons.pressed(MouseButton::Left) {
-            if let Some(cursor_px) = window.cursor_position()
-                && cursor_px.distance(start_px) > 5.0
+        if primary_pressed {
+            if let Some(cursor_px) = pointer_pos
+                && cursor_px.distance(start_px) > tap_slop_px
             {
                 gizmo_state.empty_click_start_px = None;
             }
-        } else if mouse_buttons.just_released(MouseButton::Left) {
+        } else if primary_just_released {
             gizmo_state.empty_click_start_px = None;
-            if !ui_state.wants_pointer
-                && window
-                    .cursor_position()
-                    .is_some_and(|p| p.distance(start_px) <= 5.0)
+            let allowed_release = if using_touch {
+                pointer_pos.is_some_and(|p| ui_state.touch_in_3d_viewport(p))
+            } else {
+                !ui_state.wants_pointer
+            };
+            if allowed_release
+                && pointer_pos.is_some_and(|p| p.distance(start_px) <= tap_slop_px)
             {
                 clear_selection(&mut state);
                 gizmo_state.hovered_handle = None;
@@ -5620,7 +5696,12 @@ pub fn map_interaction_system(
         }
     }
 
-    if ui_state.wants_pointer {
+    let pointer_blocked = if using_touch {
+        pointer_pos.is_none_or(|p| !ui_state.touch_in_3d_viewport(p))
+    } else {
+        ui_state.wants_pointer
+    };
+    if pointer_blocked {
         gizmo_state.hovered_handle = None;
         gizmo_state.hovered_entity = None;
         poly_edit.hovered = None;
@@ -5629,7 +5710,7 @@ pub fn map_interaction_system(
         return;
     }
 
-    let Some(cursor_px) = window.cursor_position() else {
+    let Some(cursor_px) = pointer_pos else {
         gizmo_state.hovered_handle = None;
         gizmo_state.hovered_entity = None;
         poly_edit.hovered = None;
@@ -5874,7 +5955,7 @@ pub fn map_interaction_system(
         };
     }
 
-    let hit_opt = cursor_world_ground(&window, camera, cam_gtf);
+    let hit_opt = screen_pos_to_world_ground(cursor_px, camera, cam_gtf);
 
     // Continuous 3D body / label / route-line hover detection in transform modes & Pick modes
     gizmo_state.hovered_entity = if !poly_edit.is_active()
@@ -5987,7 +6068,85 @@ pub fn map_interaction_system(
         None
     };
 
-    if !mouse_buttons.just_pressed(MouseButton::Left) {
+    if !primary_just_pressed {
+        return;
+    }
+
+    // Priority 00: Armed Tap-to-Place (Tablet & Desktop) for Catalog 3D / Basic Mesh / Terrain
+    if !playback.play_test_mode
+        && (state.placing_catalog_entry.is_some()
+            || state.placing_basic_mesh.is_some()
+            || state.placing_terrain_preset.is_some())
+    {
+        let place_hit = if state.terrain_auto_snap && state.placing_terrain_preset.is_none() {
+            camera
+                .viewport_to_world(cam_gtf, cursor_px)
+                .ok()
+                .and_then(|ray| terrain_cache.raycast_any(ray))
+                .map(|(_, pos)| pos)
+                .or(hit_opt)
+        } else {
+            hit_opt
+        };
+        if let Some(hit) = place_hit {
+            let (lng, lat, _) = state.geo_anchor.local_to_lng_lat_alt([hit.x, 0.0, hit.z]);
+            if let Some(entry) = state.placing_catalog_entry.take() {
+                if spawn_marker_from_catalog(&mut state, &api, &entry, lng, lat) {
+                    state.status_banner = Some(format!(
+                        "Model '{}' diletakkan di peta (Lat {:.5}, Lng {:.5})",
+                        entry.name, lat, lng
+                    ));
+                }
+            } else if let Some(shape) = state.placing_basic_mesh.take() {
+                if shape == BasicMeshShape::Polygon {
+                    state.tool_mode = ToolMode::DrawBasicPolygon;
+                    state.draft_points_lnglat = vec![[lng, lat]];
+                    state.status_banner = Some(
+                        "Titik #1 Polygon diletakkan! Tap titik berikutnya di peta untuk membentuk polygon."
+                            .into(),
+                    );
+                } else if shape == BasicMeshShape::GroundPolygon {
+                    state.tool_mode = ToolMode::DrawGroundPolygon;
+                    state.draft_points_lnglat = vec![[lng, lat]];
+                    state.status_banner = Some(
+                        "Titik #1 Ground Polygon diletakkan! Tap titik berikutnya di peta untuk membentuk area."
+                            .into(),
+                    );
+                } else if spawn_basic_mesh_marker(
+                    &mut state,
+                    &api,
+                    BasicMeshConfig::default_for(shape),
+                    None,
+                    lng,
+                    lat,
+                ) {
+                    state.status_banner = Some(format!(
+                        "Basic Mesh '{}' diletakkan di peta (Lat {:.5}, Lng {:.5})",
+                        shape.label(),
+                        lat,
+                        lng
+                    ));
+                }
+            } else if let Some(preset) = state.placing_terrain_preset.take()
+                && spawn_terrain_marker(
+                    &mut state,
+                    &api,
+                    TerrainConfig::default_for(preset),
+                    None,
+                    lng,
+                    lat,
+                )
+            {
+                state.status_banner = Some(format!(
+                    "Terrain '{}' diletakkan di peta (Lat {:.5}, Lng {:.5})",
+                    preset.label(),
+                    lat,
+                    lng
+                ));
+            }
+        }
+        gizmo_state.suppress_camera_pan = true;
+        gizmo_state.empty_click_start_px = None;
         return;
     }
 
@@ -6656,7 +6815,7 @@ pub fn map_interaction_system(
                 _ => {
                     // Clicked on empty map: deselects on clean click release (not pan drag)
                     if state.selected != SelectedEntity::None {
-                        if mouse_buttons.just_released(MouseButton::Left) {
+                        if primary_just_released {
                             clear_selection(&mut state);
                             gizmo_state.hovered_handle = None;
                             gizmo_state.empty_click_start_px = None;

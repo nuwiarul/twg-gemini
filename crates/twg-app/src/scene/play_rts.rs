@@ -14,7 +14,7 @@ use twg_shared::{
 use uuid::Uuid;
 
 use crate::{
-    map::camera::cursor_world_ground,
+    map::camera::{cursor_world_ground, screen_pos_to_world_ground},
     net::ws_client::{WsClientBridge, WsOutCommand},
     scene::{
         basic_mesh::{BasicMeshShape, parse_basic_mesh_config},
@@ -139,6 +139,18 @@ pub struct PlayRtsState {
     /// Flag raised by the mini RTS Control Panel when Formation or Spacing changes so
     /// `play_rts_interaction_system` re-forms moving or selected units immediately.
     pub pending_reformation: bool,
+    /// Tablet/Touch toggle: when true, 1-finger drag draws a green marquee box to multi-select RTS units.
+    pub touch_box_select_mode: bool,
+    /// Tablet/Touch toggle: when true, tapping units adds/removes them from multi-selection (like Shift+Click).
+    pub touch_multi_select_mode: bool,
+    /// Internal single-touch state for Tactical tap-select, tap-to-move, long-press move, marquee & gizmo drag.
+    pub touch_active_id: Option<u64>,
+    pub touch_start_px: Option<Vec2>,
+    pub touch_last_px: Option<Vec2>,
+    pub touch_start_sec: f64,
+    pub touch_moved: bool,
+    pub touch_long_press_fired: bool,
+    pub touch_long_press_active: bool,
 }
 
 impl Default for PlayRtsState {
@@ -163,6 +175,15 @@ impl Default for PlayRtsState {
             active_group_goal: None,
             active_group_heading: None,
             pending_reformation: false,
+            touch_box_select_mode: false,
+            touch_multi_select_mode: false,
+            touch_active_id: None,
+            touch_start_px: None,
+            touch_last_px: None,
+            touch_start_sec: 0.0,
+            touch_moved: false,
+            touch_long_press_fired: false,
+            touch_long_press_active: false,
         }
     }
 }
@@ -1164,8 +1185,11 @@ fn pick_play_selectable_marker(
 #[allow(clippy::too_many_arguments)]
 pub fn play_rts_interaction_system(
     time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse_buttons: Res<ButtonInput<MouseButton>>,
+    (keys, mouse_buttons, touches): (
+        Res<ButtonInput<KeyCode>>,
+        Res<ButtonInput<MouseButton>>,
+        Res<Touches>,
+    ),
     window: Single<&Window, With<PrimaryWindow>>,
     ui_state: Res<UiPointerState>,
     mut state: ResMut<AppState>,
@@ -1307,6 +1331,365 @@ pub fn play_rts_interaction_system(
     let Ok((camera, cam_gtf)) = cam_q.single() else {
         return;
     };
+
+    // -------------------------------------------------------------------------
+    // 0. Tablet / Touch Tactical RTS Interaction (iPadOS & Android Tablet)
+    //    - 1-finger drag (normal mode): handled by camera.rs for smooth map pan
+    //    - 1-finger drag (Kotak Pilih mode): marquee box multi-select RTS units
+    //    - 1-finger tap on 3D unit: select (or toggle in +Multi mode)
+    //    - 1-finger tap on empty ground while unit(s) selected: Auto Tap-to-Move
+    //    - 1-finger long-press (~0.35s) while unit(s) selected: Move to point
+    //    - 1-finger drag on Move Gizmo handles (`tools`): moves tool live
+    //    - 2-finger pinch/twist/tilt: cancels single-touch RTS gesture for camera
+    // -------------------------------------------------------------------------
+    let active_touch_count = touches.iter().count();
+    let any_touch_event = active_touch_count > 0
+        || touches.iter_just_released().next().is_some()
+        || touches.iter_just_canceled().next().is_some()
+        || play_rts.touch_active_id.is_some();
+
+    if any_touch_event {
+        let now_sec = time.elapsed_secs_f64();
+
+        if active_touch_count >= 2 {
+            // Yield immediately to 2-finger camera pinch/twist/tilt
+            play_rts.touch_active_id = None;
+            play_rts.touch_start_px = None;
+            play_rts.touch_last_px = None;
+            play_rts.touch_moved = false;
+            play_rts.touch_long_press_fired = false;
+            play_rts.touch_long_press_active = false;
+            play_rts.marquee_drag = None;
+            if gizmo_state.active_drag.is_some() {
+                gizmo_state.active_drag = None;
+                gizmo_state.suppress_camera_pan = false;
+            }
+            return;
+        }
+
+        // Start tracking a new single-finger touch inside the open 3D viewport
+        if play_rts.touch_active_id.is_none()
+            && active_touch_count == 1
+            && let Some(t) = touches.iter_just_pressed().next()
+        {
+            let pos = t.position();
+            if ui_state.touch_in_3d_viewport(pos) {
+                // First check if the finger touched a Move Gizmo handle for a selected `tools` object
+                let mut started_gizmo = false;
+                if let Some(gid) = play_rts.selected_gizmo_marker_id
+                    && let Some(marker) = state.markers.iter().find(|m| m.id == gid)
+                {
+                    let origin = play_rts.marker_runtime_world_origin(&state, &overrides, marker);
+                    let radius = compute_gizmo_world_radius(
+                        camera,
+                        cam_gtf,
+                        origin,
+                        GIZMO_SCREEN_RADIUS_PX,
+                    );
+                    if let Some(handle) = hit_test_gizmo(
+                        pos,
+                        GizmoMode::Move,
+                        origin,
+                        Quat::IDENTITY,
+                        radius,
+                        camera,
+                        cam_gtf,
+                    ) {
+                        gizmo_state.active_drag = begin_move_gizmo_drag_at_origin(
+                            gid, origin, handle, pos, camera, cam_gtf,
+                        );
+                        gizmo_state.suppress_camera_pan = true;
+                        started_gizmo = true;
+                    }
+                }
+
+                play_rts.touch_active_id = Some(t.id());
+                play_rts.touch_start_px = Some(pos);
+                play_rts.touch_last_px = Some(pos);
+                play_rts.touch_start_sec = now_sec;
+                play_rts.touch_moved = started_gizmo;
+                play_rts.touch_long_press_fired = false;
+                play_rts.touch_long_press_active = false;
+                play_rts.marquee_drag = None;
+            }
+        }
+
+        if let Some(tid) = play_rts.touch_active_id {
+            if let Some(t) = touches.get_pressed(tid) {
+                let pos = t.position();
+                play_rts.touch_last_px = Some(pos);
+
+                // 1) Continue Move Gizmo drag
+                if let Some(gid) = play_rts.selected_gizmo_marker_id
+                    && let Some(mut drag) = gizmo_state.active_drag.take()
+                {
+                    if drag.marker_id == gid
+                        && let Some(new_pos) =
+                            compute_move_gizmo_drag_world_pos(&mut drag, pos, camera, cam_gtf)
+                    {
+                        let (lng, lat, alt) = state
+                            .geo_anchor
+                            .local_to_lng_lat_alt([new_pos.x, new_pos.y, new_pos.z]);
+                        let clean_alt = round_clean(alt, 2);
+                        play_rts
+                            .gizmo_pose_overrides
+                            .insert(gid, (lng, lat, clean_alt));
+                        drag.moved = true;
+
+                        if state.is_tactical_live()
+                            && !state.offline_preview
+                            && now_sec - *last_gizmo_sync_sec >= 0.05
+                            && let Some(sk) = &state.active_skenario
+                        {
+                            *last_gizmo_sync_sec = now_sec;
+                            ws.send(WsOutCommand::SendCommand(TacticalCommand {
+                                operasi_id: sk.operasi_id,
+                                skenario_id: sk.id,
+                                marker_id: Some(gid),
+                                command: "gizmo_move".to_string(),
+                                payload: serde_json::json!({
+                                    "lng": lng,
+                                    "lat": lat,
+                                    "altitude": clean_alt,
+                                }),
+                                save_history: false,
+                            }));
+                        }
+                    }
+                    gizmo_state.active_drag = Some(drag);
+                    gizmo_state.suppress_camera_pan = true;
+                    return;
+                }
+
+                // 2) Marquee box multi-select when `Kotak Pilih` mode is active
+                if play_rts.touch_box_select_mode {
+                    if let Some(start_px) = play_rts.touch_start_px
+                        && start_px.distance(pos) >= 6.0
+                    {
+                        play_rts.marquee_drag = Some((start_px, pos));
+                        play_rts.touch_moved = true;
+                    }
+                    return;
+                }
+
+                // 3) Normal mode: detect drag-to-pan vs stationary long-press Move
+                if let Some(start_px) = play_rts.touch_start_px {
+                    if start_px.distance(pos) >= 14.0 {
+                        play_rts.touch_moved = true;
+                    } else if !play_rts.touch_moved
+                        && !play_rts.touch_long_press_fired
+                        && !play_rts.selected_unit_ids.is_empty()
+                        && now_sec - play_rts.touch_start_sec >= 0.35
+                        && let Some(hit) = screen_pos_to_world_ground(pos, camera, cam_gtf)
+                    {
+                        let selected_ids = play_rts.selected_unit_ids.clone();
+                        issue_rts_formation_move(
+                            &state,
+                            &playback,
+                            &overrides,
+                            &marker_bounds,
+                            &terrain_cache,
+                            &ws,
+                            &mut play_rts,
+                            &selected_ids,
+                            [hit.x as f64, hit.z as f64],
+                            true,
+                        );
+                        play_rts.touch_long_press_fired = true;
+                        play_rts.touch_long_press_active = true;
+                    }
+                }
+                return;
+            }
+
+            // Touch released or canceled
+            let release_pos = touches
+                .get_released(tid)
+                .map(|t| t.position())
+                .or(play_rts.touch_last_px);
+            let was_canceled = touches.just_canceled(tid);
+            let was_moved = play_rts.touch_moved;
+            let was_long_press = play_rts.touch_long_press_fired;
+
+            play_rts.touch_active_id = None;
+            play_rts.touch_start_px = None;
+            play_rts.touch_last_px = None;
+            play_rts.touch_moved = false;
+            play_rts.touch_long_press_fired = false;
+            play_rts.touch_long_press_active = false;
+
+            // Finish Gizmo drag
+            if let Some(drag) = gizmo_state.active_drag.take() {
+                gizmo_state.suppress_camera_pan = false;
+                if drag.moved
+                    && state.is_tactical_live()
+                    && !state.offline_preview
+                    && let Some(gid) = play_rts.selected_gizmo_marker_id
+                    && let Some(&(lng, lat, alt)) = play_rts.gizmo_pose_overrides.get(&gid)
+                    && let Some(sk) = &state.active_skenario
+                {
+                    ws.send(WsOutCommand::SendCommand(TacticalCommand {
+                        operasi_id: sk.operasi_id,
+                        skenario_id: sk.id,
+                        marker_id: Some(gid),
+                        command: "gizmo_move".to_string(),
+                        payload: serde_json::json!({
+                            "lng": lng,
+                            "lat": lat,
+                            "altitude": alt,
+                        }),
+                        save_history: false,
+                    }));
+                }
+                return;
+            }
+
+            // Finish Marquee Box Select
+            if let Some((a, b)) = play_rts.marquee_drag.take() {
+                play_rts.touch_box_select_mode = false;
+                if !was_canceled {
+                    let min_x = a.x.min(b.x);
+                    let max_x = a.x.max(b.x);
+                    let min_y = a.y.min(b.y);
+                    let max_y = a.y.max(b.y);
+
+                    let mut boxed: Vec<Uuid> = Vec::new();
+                    for m in &state.markers {
+                        if !overrides.is_marker_visible(m, true)
+                            || state.hidden_entity_ids.contains(&m.id)
+                            || !state.can_edit_marker(m)
+                            || state.marker_play_behavior(m) != CategoryPlayBehavior::RtsUnit
+                        {
+                            continue;
+                        }
+                        let world_pt = if let Some(bounds) = marker_bounds.bounds.get(&m.id) {
+                            Vec3::new(
+                                bounds.footprint_center.x,
+                                (bounds.world_min.y + bounds.world_max.y) * 0.5,
+                                bounds.footprint_center.z,
+                            )
+                        } else {
+                            play_rts.marker_runtime_world_origin(&state, &overrides, m)
+                        };
+                        if let Ok(scr) = camera.world_to_viewport(cam_gtf, world_pt)
+                            && scr.x >= min_x
+                            && scr.x <= max_x
+                            && scr.y >= min_y
+                            && scr.y <= max_y
+                        {
+                            boxed.push(m.id);
+                        }
+                    }
+
+                    play_rts.selected_gizmo_marker_id = None;
+                    if play_rts.touch_multi_select_mode {
+                        for uid in boxed {
+                            if !play_rts.selected_unit_ids.contains(&uid) {
+                                play_rts.selected_unit_ids.push(uid);
+                            }
+                        }
+                    } else {
+                        play_rts.selected_unit_ids = boxed;
+                    }
+
+                    if !play_rts.selected_unit_ids.is_empty() {
+                        state.status_banner = Some(format!(
+                            "{} unit terseleksi — Tap peta atau tahan untuk menggerakkan formasi.",
+                            play_rts.selected_unit_ids.len()
+                        ));
+                    }
+                }
+                return;
+            }
+
+            // Short Tap: pick 3D unit OR Auto Tap-to-Move when unit(s) already selected
+            if !was_canceled
+                && !was_moved
+                && !was_long_press
+                && let Some(tap_px) = release_pos
+                && ui_state.touch_in_3d_viewport(tap_px)
+            {
+                let tap_ground = screen_pos_to_world_ground(tap_px, camera, cam_gtf);
+                match pick_play_selectable_marker(
+                    &state,
+                    &overrides,
+                    &marker_bounds,
+                    &play_rts,
+                    tap_px,
+                    tap_ground,
+                    camera,
+                    cam_gtf,
+                    &pick,
+                ) {
+                    Some((mid, CategoryPlayBehavior::GizmoMove)) => {
+                        play_rts.selected_unit_ids.clear();
+                        play_rts.selected_gizmo_marker_id = Some(mid);
+                        if let Some(m) = state.markers.iter().find(|x| x.id == mid) {
+                            state.status_banner = Some(format!(
+                                "Peralatan '{}' terseleksi — Seret panah Gizmo Move 3D dengan 1 jari.",
+                                m.name
+                            ));
+                        }
+                    }
+                    Some((mid, CategoryPlayBehavior::RtsUnit)) => {
+                        play_rts.selected_gizmo_marker_id = None;
+                        if play_rts.touch_multi_select_mode {
+                            if let Some(pos) =
+                                play_rts.selected_unit_ids.iter().position(|x| *x == mid)
+                            {
+                                play_rts.selected_unit_ids.remove(pos);
+                            } else {
+                                play_rts.selected_unit_ids.push(mid);
+                            }
+                        } else {
+                            play_rts.selected_unit_ids = vec![mid];
+                        }
+                        if play_rts.selected_unit_ids.len() == 1
+                            && let Some(m) = state
+                                .markers
+                                .iter()
+                                .find(|x| x.id == play_rts.selected_unit_ids[0])
+                        {
+                            state.status_banner = Some(format!(
+                                "Unit '{}' terseleksi — Tap lokasi di peta untuk menggerakkan.",
+                                m.name
+                            ));
+                        } else if !play_rts.selected_unit_ids.is_empty() {
+                            state.status_banner = Some(format!(
+                                "{} unit terseleksi — Tap lokasi di peta untuk menggerakkan formasi.",
+                                play_rts.selected_unit_ids.len()
+                            ));
+                        }
+                    }
+                    Some((_, CategoryPlayBehavior::StaticObstacle)) | None => {
+                        if !play_rts.selected_unit_ids.is_empty()
+                            && !play_rts.touch_multi_select_mode
+                            && let Some(hit) = tap_ground
+                        {
+                            // Auto Tap-to-Move when unit(s) are selected
+                            let selected_ids = play_rts.selected_unit_ids.clone();
+                            issue_rts_formation_move(
+                                &state,
+                                &playback,
+                                &overrides,
+                                &marker_bounds,
+                                &terrain_cache,
+                                &ws,
+                                &mut play_rts,
+                                &selected_ids,
+                                [hit.x as f64, hit.z as f64],
+                                true,
+                            );
+                        } else if play_rts.selected_gizmo_marker_id.is_some() {
+                            play_rts.selected_gizmo_marker_id = None;
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        return;
+    }
 
     let cursor_px_opt = window.cursor_position();
     let shift_held = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);

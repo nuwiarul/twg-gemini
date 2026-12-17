@@ -34,8 +34,14 @@ pub type MobilePickFileCallback = extern "C" fn(
 /// to show or hide the on-screen virtual keyboard for `egui` text fields.
 pub type MobileKeyboardCallback = extern "C" fn(visible: bool);
 
+/// C-ABI callback signature invoked when Rust wants the native mobile host (iOS 16+)
+/// to enforce Landscape orientation lock via `UIWindowScene.requestGeometryUpdate`.
+pub type MobileOrientationLockCallback = extern "C" fn();
+
 static PICK_FILE_CALLBACK: OnceLock<Mutex<Option<MobilePickFileCallback>>> = OnceLock::new();
 static KEYBOARD_CALLBACK: OnceLock<Mutex<Option<MobileKeyboardCallback>>> = OnceLock::new();
+static ORIENTATION_LOCK_CALLBACK: OnceLock<Mutex<Option<MobileOrientationLockCallback>>> =
+    OnceLock::new();
 
 fn data_dir_slot() -> &'static Mutex<Option<PathBuf>> {
     MOBILE_DATA_DIR.get_or_init(|| Mutex::new(None))
@@ -51,6 +57,10 @@ fn pick_callback_slot() -> &'static Mutex<Option<MobilePickFileCallback>> {
 
 fn keyboard_callback_slot() -> &'static Mutex<Option<MobileKeyboardCallback>> {
     KEYBOARD_CALLBACK.get_or_init(|| Mutex::new(None))
+}
+
+fn orientation_lock_callback_slot() -> &'static Mutex<Option<MobileOrientationLockCallback>> {
+    ORIENTATION_LOCK_CALLBACK.get_or_init(|| Mutex::new(None))
 }
 
 /// Called by the Android (Kotlin/JNI) or iPadOS (Swift) host before starting Bevy
@@ -85,6 +95,14 @@ pub extern "C" fn twg_mobile_register_file_picker(cb: MobilePickFileCallback) {
 #[unsafe(no_mangle)]
 pub extern "C" fn twg_mobile_register_keyboard_handler(cb: MobileKeyboardCallback) {
     if let Ok(mut guard) = keyboard_callback_slot().lock() {
+        *guard = Some(cb);
+    }
+}
+
+/// Registers the native iOS 16+ Landscape orientation enforcement callback from Swift.
+#[unsafe(no_mangle)]
+pub extern "C" fn twg_mobile_register_orientation_handler(cb: MobileOrientationLockCallback) {
+    if let Ok(mut guard) = orientation_lock_callback_slot().lock() {
         *guard = Some(cb);
     }
 }
@@ -253,5 +271,17 @@ pub fn sync_soft_keyboard(wants_keyboard: bool) {
         && let Some(cb) = *guard
     {
         cb(wants_keyboard);
+    }
+}
+
+/// Requests the native mobile host (iOS 16+) to refresh supported orientations and lock Landscape.
+pub fn enforce_landscape_orientation() {
+    if !IS_MOBILE {
+        return;
+    }
+    if let Ok(guard) = orientation_lock_callback_slot().lock()
+        && let Some(cb) = *guard
+    {
+        cb();
     }
 }

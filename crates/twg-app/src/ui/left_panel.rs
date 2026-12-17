@@ -55,7 +55,7 @@ use crate::{
         AnimCategory, AppState, LayerLockFilter, LayerVisibilityFilter, LeftTab, PlaybackState,
         SelectedEntity, ToolMode,
     },
-    ui::draw_search_input_with_reset,
+    ui::{draw_collapsed_side_rail, draw_panel_collapse_button, draw_search_input_with_reset},
 };
 
 pub fn draw_left_panel(
@@ -66,6 +66,21 @@ pub fn draw_left_panel(
     media_player: &mut crate::scene::media_preview::MediaPreviewPlayer,
     api: &ApiClientBridge,
 ) -> f32 {
+    if state.editor_left_collapsed {
+        let (w, expand) = draw_collapsed_side_rail(
+            viewport_ui,
+            "editor_left_dock_collapsed",
+            true,
+            "DOCK",
+            "Buka Left Panel (Layers / Catalog / Mesh / Animasi)",
+            egui::Color32::from_rgb(14, 116, 144),
+        );
+        if expand {
+            state.editor_left_collapsed = false;
+        }
+        return w;
+    }
+
     let compact = viewport_ui.ctx().viewport_rect().width() < 1180.0;
     egui::Panel::left("editor_left_dock")
         .resizable(true)
@@ -79,6 +94,24 @@ pub fn draw_left_panel(
                 .inner_margin(egui::Margin::same(8)),
         )
         .show(viewport_ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Editor Dock")
+                        .size(12.0)
+                        .strong()
+                        .color(egui::Color32::from_rgb(148, 163, 184)),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if draw_panel_collapse_button(
+                        ui,
+                        true,
+                        "Minimize Left Panel agar peta lebih luas",
+                    ) {
+                        state.editor_left_collapsed = true;
+                    }
+                });
+            });
+            ui.add_space(4.0);
             // Sliding 4-slot Dock Tab Bar with < > buttons: Layers | Catalog | Mesh | Animasi | [Import]
             const ALL_TABS: [(LeftTab, &str, egui::Color32); 5] = [
                 (
@@ -3468,9 +3501,13 @@ fn draw_catalog_tab(
             .color(egui::Color32::WHITE),
     );
     ui.label(
-        egui::RichText::new("Tarik (drag) model ke peta 3D atau klik '+ Tambah'")
-            .size(10.5)
-            .color(egui::Color32::from_rgb(125, 211, 252)),
+        egui::RichText::new(if crate::platform::IS_MOBILE {
+            "Tap kartu untuk Taruh di Peta, drag, atau '+ Tambah'"
+        } else {
+            "Tarik (drag) model ke peta 3D atau klik '+ Tambah'"
+        })
+        .size(10.5)
+        .color(egui::Color32::from_rgb(125, 211, 252)),
     );
     ui.add_space(4.0);
     draw_search_input_with_reset(
@@ -3508,6 +3545,7 @@ fn draw_catalog_tab(
 
     let mut add_to_map: Option<twg_shared::models::ModelCatalogEntry> = None;
     let mut start_drag: Option<twg_shared::models::ModelCatalogEntry> = None;
+    let mut arm_tap_place: Option<twg_shared::models::ModelCatalogEntry> = None;
     let mut clicked_id: Option<String> = None;
 
     egui::ScrollArea::vertical()
@@ -3644,6 +3682,9 @@ fn draw_catalog_tab(
                             }
                             if drag_resp.clicked() {
                                 clicked_id = Some(entry.id.clone());
+                                if editable && crate::platform::IS_MOBILE {
+                                    arm_tap_place = Some(entry.clone());
+                                }
                             }
                             if drag_resp.drag_started() && editable {
                                 start_drag = Some(entry.clone());
@@ -3711,6 +3752,21 @@ fn draw_catalog_tab(
     if let Some(entry) = start_drag {
         state.selected_catalog_id = Some(entry.id.clone());
         state.dragging_catalog_entry = Some(entry);
+        state.placing_catalog_entry = None;
+        state.placing_basic_mesh = None;
+        state.placing_terrain_preset = None;
+    }
+
+    if let Some(entry) = arm_tap_place {
+        state.selected_catalog_id = Some(entry.id.clone());
+        state.placing_basic_mesh = None;
+        state.placing_terrain_preset = None;
+        state.status_banner = Some(format!(
+            "Tap titik tujuan di peta 3D untuk meletakkan '{}'",
+            entry.name
+        ));
+        state.placing_catalog_entry = Some(entry);
+        state.editor_left_collapsed = true;
     }
 
     if let Some(entry) = add_to_map {
@@ -3791,8 +3847,10 @@ fn draw_basic_mesh_tab(
 
     let mut add_shape: Option<BasicMeshShape> = None;
     let mut start_drag_shape: Option<BasicMeshShape> = None;
+    let mut arm_place_shape: Option<BasicMeshShape> = None;
     let mut add_terrain: Option<TerrainPreset> = None;
     let mut start_drag_terrain: Option<TerrainPreset> = None;
+    let mut arm_place_terrain: Option<TerrainPreset> = None;
     let mut toggle_draw_poly_from_card: Option<ToolMode> = None;
     let draw_ground_poly_active = state.tool_mode == ToolMode::DrawGroundPolygon;
 
@@ -3886,6 +3944,9 @@ fn draw_basic_mesh_tab(
                                 );
                                 if editable && drag_resp.hovered() {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                                }
+                                if drag_resp.clicked() && editable && crate::platform::IS_MOBILE {
+                                    arm_place_terrain = Some(preset);
                                 }
                                 if drag_resp.drag_started() && editable {
                                     start_drag_terrain = Some(preset);
@@ -4024,6 +4085,9 @@ fn draw_basic_mesh_tab(
                             if editable && drag_resp.hovered() {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
                             }
+                            if drag_resp.clicked() && editable && crate::platform::IS_MOBILE {
+                                arm_place_shape = Some(shape);
+                            }
                             if drag_resp.drag_started() && editable {
                                 start_drag_shape = Some(shape);
                             }
@@ -4122,12 +4186,40 @@ fn draw_basic_mesh_tab(
         state.dragging_basic_mesh = Some(shape);
         state.dragging_catalog_entry = None;
         state.dragging_terrain_preset = None;
+        state.placing_catalog_entry = None;
+        state.placing_basic_mesh = None;
+        state.placing_terrain_preset = None;
+    }
+
+    if let Some(shape) = arm_place_shape {
+        state.placing_basic_mesh = Some(shape);
+        state.placing_catalog_entry = None;
+        state.placing_terrain_preset = None;
+        state.editor_left_collapsed = true;
+        state.status_banner = Some(format!(
+            "Tap titik tujuan di peta 3D untuk meletakkan '{}'",
+            shape.label()
+        ));
     }
 
     if let Some(preset) = start_drag_terrain {
         state.dragging_terrain_preset = Some(preset);
         state.dragging_basic_mesh = None;
         state.dragging_catalog_entry = None;
+        state.placing_catalog_entry = None;
+        state.placing_basic_mesh = None;
+        state.placing_terrain_preset = None;
+    }
+
+    if let Some(preset) = arm_place_terrain {
+        state.placing_terrain_preset = Some(preset);
+        state.placing_catalog_entry = None;
+        state.placing_basic_mesh = None;
+        state.editor_left_collapsed = true;
+        state.status_banner = Some(format!(
+            "Tap titik tujuan di peta 3D untuk meletakkan Terrain '{}'",
+            preset.label()
+        ));
     }
 
     if let Some(preset) = add_terrain {

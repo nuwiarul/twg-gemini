@@ -158,9 +158,9 @@ pub fn draw_viewport_nav_gizmo(
     clip_rect: egui::Rect,
     tcam: &mut TacticalCamera,
     cam_gtf: &GlobalTransform,
-) {
+) -> Option<egui::Rect> {
     if clip_rect.width() < 160.0 || clip_rect.height() < 160.0 {
-        return;
+        return None;
     }
 
     let widget_w = 114.0_f32;
@@ -176,7 +176,7 @@ pub fn draw_viewport_nav_gizmo(
     let cam_up = cam_gtf.up().as_vec3();
     let cam_back = cam_gtf.back().as_vec3();
 
-    egui::Area::new(egui::Id::new("twg_blender_view_gizmo"))
+    let area_resp = egui::Area::new(egui::Id::new("twg_blender_view_gizmo"))
         .order(egui::Order::Foreground)
         .fixed_pos(hud_pos)
         .show(ctx, |ui| {
@@ -428,4 +428,5 @@ pub fn draw_viewport_nav_gizmo(
             };
             let _ = resp.on_hover_text(tip);
         });
+    Some(area_resp.response.rect)
 }

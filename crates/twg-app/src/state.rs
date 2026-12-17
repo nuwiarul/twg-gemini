@@ -1514,6 +1514,31 @@ pub struct UiPointerState {
     pub wants_pointer: bool,
     pub wants_keyboard: bool,
     pub viewport_rect_logical: Option<egui::Rect>,
+    /// True when a modal dialog or catalog drag overlay blocks 3D viewport touch input.
+    pub modal_or_drag_active: bool,
+    /// True when egui itself reports active pointer interaction or hover.
+    pub egui_claims_pointer: bool,
+    /// Interactive floating overlay rects inside `viewport_rect_logical` (RTS control panel,
+    /// tablet touch bars, view gizmo) so first-frame touch down on a button never leaks to 3D.
+    pub overlay_rects: Vec<egui::Rect>,
+}
+
+impl UiPointerState {
+    /// Returns `true` when a touch at logical screen coordinates `pos` lands in the open 3D
+    /// viewport (inside `viewport_rect_logical`, outside modals and floating overlay rects).
+    pub fn touch_in_3d_viewport(&self, pos: Vec2) -> bool {
+        if self.modal_or_drag_active {
+            return false;
+        }
+        let Some(vp) = self.viewport_rect_logical else {
+            return false;
+        };
+        let p = egui::pos2(pos.x, pos.y);
+        if !vp.contains(p) {
+            return false;
+        }
+        !self.overlay_rects.iter().any(|r| r.contains(p))
+    }
 }
 
 use bevy_egui::egui;
@@ -2204,7 +2229,18 @@ pub struct AppState {
     pub dragging_catalog_entry: Option<ModelCatalogEntry>,
     pub dragging_basic_mesh: Option<BasicMeshShape>,
     pub dragging_terrain_preset: Option<TerrainPreset>,
+    pub placing_catalog_entry: Option<ModelCatalogEntry>,
+    pub placing_basic_mesh: Option<BasicMeshShape>,
+    pub placing_terrain_preset: Option<TerrainPreset>,
+    pub last_drag_pointer_pos: Option<[f32; 2]>,
     pub catalog_drop_world_pos: Option<Vec3>,
+
+    // Collapsible dock rails (Desktop & Tablet)
+    pub editor_left_collapsed: bool,
+    pub editor_right_collapsed: bool,
+    pub play_panel_collapsed: bool,
+    pub assets_left_collapsed: bool,
+    pub assets_right_collapsed: bool,
 
     // Server-synced 3D model assets & Admin Assets Manager state
     pub assets_section: AssetsSection,
@@ -2634,7 +2670,16 @@ impl AppState {
             dragging_catalog_entry: None,
             dragging_basic_mesh: None,
             dragging_terrain_preset: None,
+            placing_catalog_entry: None,
+            placing_basic_mesh: None,
+            placing_terrain_preset: None,
+            last_drag_pointer_pos: None,
             catalog_drop_world_pos: None,
+            editor_left_collapsed: false,
+            editor_right_collapsed: false,
+            play_panel_collapsed: false,
+            assets_left_collapsed: false,
+            assets_right_collapsed: false,
             assets_section: AssetsSection::Models3d,
             model_assets,
             model_categories,

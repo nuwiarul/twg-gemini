@@ -85,6 +85,25 @@ pub fn draw_play_animation_panel(
     let is_tactical_live = state.is_tactical_live();
     let can_big_screen = is_tactical_live && state.can_control_active_big_screen();
 
+    if state.play_panel_collapsed {
+        let (w, expand) = super::draw_collapsed_side_rail(
+            viewport_ui,
+            "play_animation_panel_collapsed",
+            true,
+            if is_tactical_live { "TACT" } else { "PLAY" },
+            "Buka Panel Tactical / Animasi",
+            if is_tactical_live {
+                egui::Color32::from_rgb(5, 150, 105)
+            } else {
+                egui::Color32::from_rgb(14, 116, 144)
+            },
+        );
+        if expand {
+            state.play_panel_collapsed = false;
+        }
+        return w;
+    }
+
     let compact = viewport_ui.ctx().viewport_rect().width() < 1180.0;
     egui::Panel::left("play_animation_panel")
         .resizable(true)
@@ -152,6 +171,13 @@ pub fn draw_play_animation_panel(
                     });
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if super::draw_panel_collapse_button(
+                        ui,
+                        true,
+                        "Minimize Panel Tactical agar peta lebih luas",
+                    ) {
+                        state.play_panel_collapsed = true;
+                    }
                     let exit_btn = egui::Button::new(
                         egui::RichText::new("Keluar")
                             .size(11.0)

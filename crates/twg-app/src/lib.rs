@@ -501,6 +501,7 @@ fn configure_ios_window_system(
     });
 
     if did_apply {
+        platform::enforce_landscape_orientation();
         *applied = true;
     }
 }
