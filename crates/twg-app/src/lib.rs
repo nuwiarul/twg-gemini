@@ -354,12 +354,34 @@ pub fn run_app() {
                 })
                 .set(WindowPlugin {
                     close_when_requested: false,
-                    primary_window: Some(Window {
-                        title: branding::window_title(),
-                        name: Some("twg-app".into()),
-                        resolution: (1440, 900).into(),
-                        resizable: true,
-                        ..default()
+                    primary_window: Some({
+                        #[cfg(any(target_os = "android", target_os = "ios"))]
+                        {
+                            // On iPadOS & Android tablets, use BorderlessFullscreen so winit omits
+                            // desktop inner_size (1440x900) and matches the native screen bounds
+                            // 1:1 without clipping the right/bottom edges of the UI.
+                            Window {
+                                title: branding::window_title(),
+                                name: Some("twg-app".into()),
+                                mode: bevy::window::WindowMode::BorderlessFullscreen(
+                                    bevy::window::MonitorSelection::Primary,
+                                ),
+                                resizable: false,
+                                prefers_status_bar_hidden: true,
+                                prefers_home_indicator_hidden: true,
+                                ..default()
+                            }
+                        }
+                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                        {
+                            Window {
+                                title: branding::window_title(),
+                                name: Some("twg-app".into()),
+                                resolution: (1440, 900).into(),
+                                resizable: true,
+                                ..default()
+                            }
+                        }
                     }),
                     ..default()
                 })
@@ -448,9 +470,39 @@ pub fn run_app() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     app.add_systems(Update, (set_winit_window_icon_system, video_recorder_system));
 
+    #[cfg(target_os = "ios")]
+    app.add_systems(Update, configure_ios_window_system);
+
     app.run();
 
     logging::mark_clean_shutdown();
+}
+
+#[cfg(target_os = "ios")]
+fn configure_ios_window_system(
+    _main_thread: bevy::ecs::system::NonSendMarker,
+    mut applied: Local<bool>,
+) {
+    if *applied {
+        return;
+    }
+
+    let did_apply = bevy::winit::WINIT_WINDOWS.with_borrow(|winit_windows| {
+        if winit_windows.windows.is_empty() {
+            return false;
+        }
+        use winit::platform::ios::{ValidOrientations, WindowExtIOS};
+        for window in winit_windows.windows.values() {
+            window.set_valid_orientations(ValidOrientations::Landscape);
+            window.set_prefers_status_bar_hidden(true);
+            window.set_prefers_home_indicator_hidden(true);
+        }
+        true
+    });
+
+    if did_apply {
+        *applied = true;
+    }
 }
 
 fn setup_scene_system(

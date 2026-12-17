@@ -17,8 +17,8 @@ use crate::{
             draw_global_top_bar, draw_modal_backdrop, format_timestamp, trigger_load_satkers,
         },
         table::{
-            TABLE_COL_GAP, TABLE_PAD_LEFT, TABLE_PAD_RIGHT, TABLE_SCROLLBAR_RESERVE,
-            draw_aligned_row, draw_header_label, table_content_width,
+            TABLE_COL_GAP, TABLE_PAD_LEFT, TABLE_PAD_RIGHT, draw_aligned_row, draw_header_label,
+            draw_scrollable_table, table_content_width,
         },
     },
 };
@@ -37,11 +37,16 @@ pub fn draw_satker_screen(
 
     let can_manage = state.can_manage_satkers() && !state.offline_preview;
 
+    let compact_viewport = ctx.viewport_rect().width() < 1160.0;
     egui::CentralPanel::default()
         .frame(
             egui::Frame::new()
                 .fill(egui::Color32::from_rgb(10, 15, 24))
-                .inner_margin(egui::Margin::symmetric(24, 18)),
+                .inner_margin(if compact_viewport {
+                    egui::Margin::symmetric(14, 12)
+                } else {
+                    egui::Margin::symmetric(24, 18)
+                }),
         )
         .show(viewport_ui, |ui| {
             // Header
@@ -166,10 +171,11 @@ pub fn draw_satker_screen(
             let content_w = table_content_width(table_outer_w);
 
             // 6 columns: No | Kode | Nama Satker | Status | Diperbarui | Aksi
-            let col_no = 42.0_f32;
-            let col_code = 140.0_f32;
-            let col_status = 100.0_f32;
-            let col_updated = 136.0_f32;
+            let compact_table = table_outer_w < 1100.0;
+            let col_no = if compact_table { 34.0_f32 } else { 42.0_f32 };
+            let col_code = if compact_table { 120.0_f32 } else { 140.0_f32 };
+            let col_status = if compact_table { 88.0_f32 } else { 100.0_f32 };
+            let col_updated = if compact_table { 116.0_f32 } else { 136.0_f32 };
             let col_actions = 152.0_f32;
             let total_gaps = TABLE_COL_GAP * 5.0;
             let col_name =
@@ -187,87 +193,61 @@ pub fn draw_satker_screen(
             let mut open_edit: Option<Satker> = None;
             let mut open_delete: Option<Satker> = None;
 
-            egui::Frame::new()
-                .fill(egui::Color32::from_rgb(15, 23, 42))
-                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 49, 71)))
-                .corner_radius(8.0)
-                .inner_margin(egui::Margin::same(0))
-                .show(ui, |ui| {
-                    ui.set_min_width(table_outer_w);
-                    ui.set_min_height(table_height);
-                    ui.set_max_height(table_height);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-
-                    egui::Frame::new()
-                        .fill(egui::Color32::from_rgb(24, 34, 53))
-                        .inner_margin(egui::Margin {
-                            left: TABLE_PAD_LEFT as i8,
-                            right: (TABLE_PAD_RIGHT + TABLE_SCROLLBAR_RESERVE) as i8,
-                            top: 10,
-                            bottom: 10,
-                        })
-                        .show(ui, |ui| {
-                            ui.set_min_width(content_w);
-                            draw_aligned_row(
-                                ui,
-                                "satker_header_row",
-                                &col_widths,
-                                20.0,
-                                |ui, col, _| match col {
-                                    0 => draw_header_label(ui, "No"),
-                                    1 => draw_header_label(ui, "Kode"),
-                                    2 => draw_header_label(ui, "Nama Satker"),
-                                    3 => draw_header_label(ui, "Status"),
-                                    4 => draw_header_label(ui, "Diperbarui"),
-                                    5 => draw_header_label(ui, "Aksi"),
-                                    _ => {}
-                                },
+            draw_scrollable_table(
+                ui,
+                "satker_table",
+                table_outer_w,
+                table_height,
+                &col_widths,
+                |ui, col, _| match col {
+                    0 => draw_header_label(ui, "No"),
+                    1 => draw_header_label(ui, "Kode"),
+                    2 => draw_header_label(ui, "Nama Satker"),
+                    3 => draw_header_label(ui, "Status"),
+                    4 => draw_header_label(ui, "Diperbarui"),
+                    5 => draw_header_label(ui, "Aksi"),
+                    _ => {}
+                },
+                |ui, row_content_w| {
+                    if filtered.is_empty() {
+                        ui.add_space(40.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                egui::RichText::new(if state.satker_table.loading {
+                                    "Memuat data satker..."
+                                } else if !query.is_empty() {
+                                    "Tidak ada satker yang cocok dengan pencarian."
+                                } else {
+                                    "Belum ada data satker. Klik '+ Tambah Satker' untuk membuat baru."
+                                })
+                                .size(13.0)
+                                .color(egui::Color32::from_rgb(148, 163, 184)),
                             );
                         });
+                        return;
+                    }
 
-                    egui::ScrollArea::vertical()
-                        .id_salt("satker_table_scroll")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            if filtered.is_empty() {
-                                ui.add_space(40.0);
-                                ui.vertical_centered(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(if state.satker_table.loading {
-                                            "Memuat data satker..."
-                                        } else if !query.is_empty() {
-                                            "Tidak ada satker yang cocok dengan pencarian."
-                                        } else {
-                                            "Belum ada data satker. Klik '+ Tambah Satker' untuk membuat baru."
-                                        })
-                                        .size(13.0)
-                                        .color(egui::Color32::from_rgb(148, 163, 184)),
-                                    );
-                                });
-                                return;
-                            }
-
-                            for (idx, satker) in filtered.iter().enumerate() {
-                                let row_bg = if idx % 2 == 0 {
-                                    egui::Color32::from_rgb(15, 23, 42)
-                                } else {
-                                    egui::Color32::from_rgb(19, 28, 46)
-                                };
-                                egui::Frame::new()
-                                    .fill(row_bg)
-                                    .stroke(egui::Stroke::new(
-                                        0.5,
-                                        egui::Color32::from_rgb(30, 41, 59),
-                                    ))
-                                    .inner_margin(egui::Margin {
-                                        left: TABLE_PAD_LEFT as i8,
-                                        right: TABLE_PAD_RIGHT as i8,
-                                        top: 8,
-                                        bottom: 8,
-                                    })
-                                    .show(ui, |ui| {
-                                        ui.set_min_width(content_w);
-                                        draw_aligned_row(
+                    for (idx, satker) in filtered.iter().enumerate() {
+                        let row_bg = if idx % 2 == 0 {
+                            egui::Color32::from_rgb(15, 23, 42)
+                        } else {
+                            egui::Color32::from_rgb(19, 28, 46)
+                        };
+                        egui::Frame::new()
+                            .fill(row_bg)
+                            .stroke(egui::Stroke::new(
+                                0.5,
+                                egui::Color32::from_rgb(30, 41, 59),
+                            ))
+                            .inner_margin(egui::Margin {
+                                left: TABLE_PAD_LEFT as i8,
+                                right: TABLE_PAD_RIGHT as i8,
+                                top: 8,
+                                bottom: 8,
+                            })
+                            .show(ui, |ui| {
+                                ui.set_min_width(row_content_w);
+                                draw_aligned_row(
                                             ui,
                                             ("satker_row", satker.id),
                                             &col_widths,
@@ -376,9 +356,9 @@ pub fn draw_satker_screen(
                                             },
                                         );
                                     });
-                            }
-                        });
-                });
+                    }
+                },
+            );
 
             if let Some(s) = open_edit {
                 state.satker_table.open_edit(&s);

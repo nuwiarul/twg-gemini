@@ -85,11 +85,12 @@ pub fn draw_play_animation_panel(
     let is_tactical_live = state.is_tactical_live();
     let can_big_screen = is_tactical_live && state.can_control_active_big_screen();
 
+    let compact = viewport_ui.ctx().viewport_rect().width() < 1180.0;
     egui::Panel::left("play_animation_panel")
         .resizable(true)
-        .default_size(336.0)
-        .min_size(280.0)
-        .max_size(460.0)
+        .default_size(if compact { 285.0 } else { 336.0 })
+        .min_size(if compact { 245.0 } else { 280.0 })
+        .max_size(if compact { 380.0 } else { 460.0 })
         .frame(
             egui::Frame::new()
                 .fill(egui::Color32::from_rgb(13, 21, 32))

@@ -24,8 +24,8 @@ use crate::{
         pagination::draw_pagination_bar,
         spinner::{SpinnerConfig, numeric_spinner, numeric_spinner_i32},
         table::{
-            TABLE_COL_GAP, TABLE_PAD_LEFT, TABLE_PAD_RIGHT, TABLE_SCROLLBAR_RESERVE,
-            draw_aligned_row, draw_header_label, table_content_width,
+            TABLE_COL_GAP, TABLE_PAD_LEFT, TABLE_PAD_RIGHT, draw_aligned_row, draw_header_label,
+            draw_scrollable_table, table_content_width,
         },
     },
 };
@@ -195,11 +195,12 @@ pub fn draw_skenario_form_screen(
         .rect
         .height();
 
+    let compact = viewport_ui.ctx().viewport_rect().width() < 1180.0;
     let left = egui::Panel::left("skenario_form_left_panel")
         .resizable(true)
-        .default_size(415.0)
-        .min_size(340.0)
-        .max_size(540.0)
+        .default_size(if compact { 340.0 } else { 415.0 })
+        .min_size(if compact { 290.0 } else { 340.0 })
+        .max_size(if compact { 440.0 } else { 540.0 })
         .frame(
             egui::Frame::new()
                 .fill(egui::Color32::from_rgb(15, 22, 36))
@@ -1511,11 +1512,16 @@ pub fn draw_skenario_screen(
             }
         });
 
+    let compact_viewport = ctx.viewport_rect().width() < 1160.0;
     egui::CentralPanel::default()
         .frame(
             egui::Frame::new()
                 .fill(egui::Color32::from_rgb(10, 15, 24))
-                .inner_margin(egui::Margin::symmetric(24, 18)),
+                .inner_margin(if compact_viewport {
+                    egui::Margin::symmetric(14, 12)
+                } else {
+                    egui::Margin::symmetric(24, 18)
+                }),
         )
         .show(viewport_ui, |ui| {
             // Header row
@@ -1785,16 +1791,17 @@ pub fn draw_skenario_screen(
             let content_w = table_content_width(table_outer_w);
 
             // 8 columns: No | Nama Skenario | Operasi | Mode & Layer | Koordinat & Zoom | Objek | Diperbarui | Aksi
-            let col_no = 40.0_f32;
-            let col_updated = 116.0_f32;
-            let col_actions = 308.0_f32;
+            let compact_table = table_outer_w < 1100.0;
+            let col_no = if compact_table { 32.0_f32 } else { 40.0_f32 };
+            let col_updated = if compact_table { 100.0_f32 } else { 116.0_f32 };
+            let col_actions = if compact_table { 232.0_f32 } else { 308.0_f32 };
             let total_gaps = TABLE_COL_GAP * 7.0;
             let flex_w = (content_w - col_no - col_updated - col_actions - total_gaps).max(320.0);
             let col_name = (flex_w * 0.24).max(100.0);
-            let col_operasi = (flex_w * 0.20).max(90.0);
-            let col_mode = (flex_w * 0.17).max(82.0);
-            let col_coord = (flex_w * 0.17).max(82.0);
-            let col_entities = (flex_w - col_name - col_operasi - col_mode - col_coord).max(86.0);
+            let col_operasi = (flex_w * 0.20).max(88.0);
+            let col_mode = (flex_w * 0.17).max(80.0);
+            let col_coord = (flex_w * 0.17).max(80.0);
+            let col_entities = (flex_w - col_name - col_operasi - col_mode - col_coord).max(84.0);
             let col_widths = [
                 col_no,
                 col_name,
@@ -1812,122 +1819,82 @@ pub fn draw_skenario_screen(
             let mut move_target: Option<Skenario> = None;
             let mut delete_target: Option<Skenario> = None;
 
-            egui::Frame::new()
-                .fill(egui::Color32::from_rgb(15, 23, 42))
-                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 49, 71)))
-                .corner_radius(8.0)
-                .inner_margin(egui::Margin::same(0))
-                .show(ui, |ui| {
-                    ui.set_min_width(table_outer_w);
-                    ui.set_min_height(table_height);
-                    ui.set_max_height(table_height);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-
-                    // Full-width Table Header (exact same column widths as rows)
-                    egui::Frame::new()
-                        .fill(egui::Color32::from_rgb(24, 34, 53))
-                        .inner_margin(egui::Margin {
-                            left: TABLE_PAD_LEFT as i8,
-                            right: (TABLE_PAD_RIGHT + TABLE_SCROLLBAR_RESERVE) as i8,
-                            top: 10,
-                            bottom: 10,
-                        })
-                        .show(ui, |ui| {
-                            ui.set_min_width(content_w);
-                            draw_aligned_row(
-                                ui,
-                                "skenario_header_row",
-                                &col_widths,
-                                20.0,
-                                |ui, col, _| match col {
-                                    0 => draw_header_label(ui, "No"),
-                                    1 => draw_header_label(ui, "Nama Skenario"),
-                                    2 => draw_header_label(ui, "Operasi"),
-                                    3 => draw_header_label(ui, "Mode & Layer"),
-                                    4 => draw_header_label(ui, "Koordinat & Zoom"),
-                                    5 => draw_header_label(ui, "Objek Skenario"),
-                                    6 => draw_header_label(ui, "Diperbarui"),
-                                    7 => draw_header_label(ui, "Aksi"),
-                                    _ => {}
-                                },
+            draw_scrollable_table(
+                ui,
+                "skenario_table",
+                table_outer_w,
+                table_height,
+                &col_widths,
+                |ui, col, _| match col {
+                    0 => draw_header_label(ui, "No"),
+                    1 => draw_header_label(ui, "Nama Skenario"),
+                    2 => draw_header_label(ui, "Operasi"),
+                    3 => draw_header_label(ui, "Mode & Layer"),
+                    4 => draw_header_label(ui, "Koordinat & Zoom"),
+                    5 => draw_header_label(ui, "Objek Skenario"),
+                    6 => draw_header_label(ui, "Diperbarui"),
+                    7 => draw_header_label(ui, "Aksi"),
+                    _ => {}
+                },
+                |ui, row_content_w| {
+                    if state.skenarios.is_empty() {
+                        ui.add_space(48.0);
+                        ui.vertical_centered(|ui| {
+                            let msg = if state.skenario_table.loading {
+                                "Sedang memuat daftar skenario..."
+                            } else if !state.skenario_table.applied_search.is_empty() {
+                                "Tidak ada skenario yang cocok dengan pencarian."
+                            } else {
+                                "Belum ada skenario. Klik '+ Tambah Skenario' untuk membuat baru."
+                            };
+                            ui.label(
+                                egui::RichText::new(msg)
+                                    .size(13.5)
+                                    .color(egui::Color32::from_rgb(148, 163, 184)),
                             );
                         });
+                        return;
+                    }
 
-                    let (sep_rect, _) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 1.0),
-                        egui::Sense::hover(),
-                    );
-                    ui.painter().rect_filled(
-                        sep_rect,
-                        0.0,
-                        egui::Color32::from_rgb(45, 60, 86),
-                    );
+                    let base_index = (state.skenario_table.page.max(1) - 1)
+                        * state.skenario_table.per_page.max(1);
+                    let active_id = state.active_skenario.as_ref().map(|s| s.id);
+                    let items = state.skenarios.clone();
+                    let op_options = state.skenario_table.operasi_options.clone();
 
-                    // Scrollable Table Body
-                    egui::ScrollArea::vertical()
-                        .id_salt("skenario_table_scroll")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
+                    for (idx, sk) in items.iter().enumerate() {
+                        let row_no = base_index + idx as i64 + 1;
+                        let is_active = active_id == Some(sk.id);
+                        let bg = if is_active {
+                            egui::Color32::from_rgb(17, 37, 56)
+                        } else if idx % 2 == 0 {
+                            egui::Color32::from_rgb(15, 23, 42)
+                        } else {
+                            egui::Color32::from_rgb(19, 29, 49)
+                        };
 
-                            if state.skenarios.is_empty() {
-                                ui.add_space(48.0);
-                                ui.vertical_centered(|ui| {
-                                    let msg = if state.skenario_table.loading {
-                                        "Sedang memuat daftar skenario..."
-                                    } else if !state.skenario_table.applied_search.is_empty() {
-                                        "Tidak ada skenario yang cocok dengan pencarian."
-                                    } else {
-                                        "Belum ada skenario. Klik '+ Tambah Skenario' untuk membuat baru."
-                                    };
-                                    ui.label(
-                                        egui::RichText::new(msg)
-                                            .size(13.5)
-                                            .color(egui::Color32::from_rgb(148, 163, 184)),
-                                    );
-                                });
-                                return;
-                            }
+                        let op_label = sk
+                            .operasi_name
+                            .clone()
+                            .or_else(|| {
+                                op_options
+                                    .iter()
+                                    .find(|o| o.id == sk.operasi_id)
+                                    .map(|o| o.name.clone())
+                            })
+                            .unwrap_or_else(|| "—".to_string());
 
-                            let base_index = (state.skenario_table.page.max(1) - 1)
-                                * state.skenario_table.per_page.max(1);
-                            let active_id = state.active_skenario.as_ref().map(|s| s.id);
-                            let items = state.skenarios.clone();
-                            let op_options = state.skenario_table.operasi_options.clone();
-
-                            for (idx, sk) in items.iter().enumerate() {
-                                let row_no = base_index + idx as i64 + 1;
-                                let is_active = active_id == Some(sk.id);
-                                let bg = if is_active {
-                                    egui::Color32::from_rgb(17, 37, 56)
-                                } else if idx % 2 == 0 {
-                                    egui::Color32::from_rgb(15, 23, 42)
-                                } else {
-                                    egui::Color32::from_rgb(19, 29, 49)
-                                };
-
-                                let op_label = sk
-                                    .operasi_name
-                                    .clone()
-                                    .or_else(|| {
-                                        op_options
-                                            .iter()
-                                            .find(|o| o.id == sk.operasi_id)
-                                            .map(|o| o.name.clone())
-                                    })
-                                    .unwrap_or_else(|| "—".to_string());
-
-                                egui::Frame::new()
-                                    .fill(bg)
-                                    .inner_margin(egui::Margin {
-                                        left: TABLE_PAD_LEFT as i8,
-                                        right: TABLE_PAD_RIGHT as i8,
-                                        top: 10,
-                                        bottom: 10,
-                                    })
-                                    .show(ui, |ui| {
-                                        ui.set_min_width(content_w);
-                                        draw_aligned_row(
+                        egui::Frame::new()
+                            .fill(bg)
+                            .inner_margin(egui::Margin {
+                                left: TABLE_PAD_LEFT as i8,
+                                right: TABLE_PAD_RIGHT as i8,
+                                top: 10,
+                                bottom: 10,
+                            })
+                            .show(ui, |ui| {
+                                ui.set_min_width(row_content_w);
+                                draw_aligned_row(
                                             ui,
                                             sk.id,
                                             &col_widths,
@@ -2212,18 +2179,18 @@ pub fn draw_skenario_screen(
                                         );
                                     });
 
-                                let (line_rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(ui.available_width(), 1.0),
-                                    egui::Sense::hover(),
-                                );
-                                ui.painter().rect_filled(
-                                    line_rect,
-                                    0.0,
-                                    egui::Color32::from_rgb(28, 39, 59),
-                                );
-                            }
-                        });
-                });
+                        let (line_rect, _) = ui.allocate_exact_size(
+                            egui::vec2(row_content_w + TABLE_PAD_LEFT + TABLE_PAD_RIGHT, 1.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().rect_filled(
+                            line_rect,
+                            0.0,
+                            egui::Color32::from_rgb(28, 39, 59),
+                        );
+                    }
+                },
+            );
 
             if let Some(sk) = plot_target {
                 open_plot_skenario(state, playback, api, &sk);

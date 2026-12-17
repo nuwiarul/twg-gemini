@@ -256,11 +256,12 @@ fn draw_assets_left_panel(
     state: &mut AppState,
     media_player: &mut MediaPreviewPlayer,
 ) -> f32 {
+    let compact = viewport_ui.ctx().viewport_rect().width() < 1180.0;
     egui::Panel::left("assets_left_panel")
         .resizable(true)
-        .default_size(325.0)
-        .min_size(260.0)
-        .max_size(460.0)
+        .default_size(if compact { 255.0 } else { 325.0 })
+        .min_size(if compact { 210.0 } else { 260.0 })
+        .max_size(if compact { 340.0 } else { 460.0 })
         .frame(
             egui::Frame::new()
                 .fill(egui::Color32::from_rgb(17, 24, 39))
@@ -666,11 +667,12 @@ fn draw_assets_right_panel(
     stage: &mut AssetPreviewStage,
     api: &ApiClientBridge,
 ) -> f32 {
+    let compact = viewport_ui.ctx().viewport_rect().width() < 1180.0;
     egui::Panel::right("assets_right_panel")
         .resizable(true)
-        .default_size(365.0)
-        .min_size(300.0)
-        .max_size(500.0)
+        .default_size(if compact { 285.0 } else { 365.0 })
+        .min_size(if compact { 240.0 } else { 300.0 })
+        .max_size(if compact { 380.0 } else { 500.0 })
         .frame(
             egui::Frame::new()
                 .fill(egui::Color32::from_rgb(17, 24, 39))

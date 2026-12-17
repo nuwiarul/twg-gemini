@@ -127,11 +127,12 @@ pub fn draw_right_panel(
     // Reset ephemeral hover highlight before right-panel widgets re-evaluate hover this frame
     state.group_hovered_child_anim_id = None;
 
+    let compact = viewport_ui.ctx().viewport_rect().width() < 1180.0;
     egui::Panel::right("editor_right_inspector")
         .resizable(true)
-        .default_size(325.0)
-        .min_size(270.0)
-        .max_size(460.0)
+        .default_size(if compact { 275.0 } else { 325.0 })
+        .min_size(if compact { 230.0 } else { 270.0 })
+        .max_size(if compact { 360.0 } else { 460.0 })
         .frame(
             egui::Frame::new()
                 .fill(egui::Color32::from_rgb(17, 23, 35))

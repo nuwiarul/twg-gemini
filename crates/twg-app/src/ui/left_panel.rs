@@ -66,11 +66,12 @@ pub fn draw_left_panel(
     media_player: &mut crate::scene::media_preview::MediaPreviewPlayer,
     api: &ApiClientBridge,
 ) -> f32 {
+    let compact = viewport_ui.ctx().viewport_rect().width() < 1180.0;
     egui::Panel::left("editor_left_dock")
         .resizable(true)
-        .default_size(310.0)
-        .min_size(255.0)
-        .max_size(440.0)
+        .default_size(if compact { 255.0 } else { 310.0 })
+        .min_size(if compact { 215.0 } else { 255.0 })
+        .max_size(if compact { 340.0 } else { 440.0 })
         .frame(
             egui::Frame::new()
                 .fill(egui::Color32::from_rgb(17, 23, 35))

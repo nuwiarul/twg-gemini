@@ -20,8 +20,8 @@ use crate::{
         },
         pagination::draw_pagination_bar,
         table::{
-            TABLE_COL_GAP, TABLE_PAD_LEFT, TABLE_PAD_RIGHT, TABLE_SCROLLBAR_RESERVE,
-            draw_aligned_row, draw_header_label, table_content_width,
+            TABLE_COL_GAP, TABLE_PAD_LEFT, TABLE_PAD_RIGHT, draw_aligned_row, draw_header_label,
+            draw_scrollable_table, table_content_width,
         },
     },
 };
@@ -43,11 +43,16 @@ pub fn draw_operasi_screen(
         .as_ref()
         .is_some_and(|u| u.role.can_write_admin());
 
+    let compact_viewport = ctx.viewport_rect().width() < 1160.0;
     egui::CentralPanel::default()
         .frame(
             egui::Frame::new()
                 .fill(egui::Color32::from_rgb(10, 15, 24))
-                .inner_margin(egui::Margin::symmetric(24, 18)),
+                .inner_margin(if compact_viewport {
+                    egui::Margin::symmetric(14, 12)
+                } else {
+                    egui::Margin::symmetric(24, 18)
+                }),
         )
         .show(viewport_ui, |ui| {
             // Header row
@@ -176,12 +181,13 @@ pub fn draw_operasi_screen(
             let content_w = table_content_width(table_outer_w);
 
             // 7 columns: No | Nama Operasi | Deskripsi | Satker | Skenario | Diperbarui | Aksi
-            let col_no = 42.0_f32;
-            let col_satker = 132.0_f32;
-            let col_count = 96.0_f32;
-            let col_updated = 128.0_f32;
+            let compact_table = table_outer_w < 1100.0;
+            let col_no = if compact_table { 34.0_f32 } else { 42.0_f32 };
+            let col_satker = if compact_table { 116.0_f32 } else { 132.0_f32 };
+            let col_count = if compact_table { 88.0_f32 } else { 96.0_f32 };
+            let col_updated = if compact_table { 112.0_f32 } else { 128.0_f32 };
             let col_actions = if can_write && !state.offline_preview {
-                276.0_f32
+                if compact_table { 252.0_f32 } else { 276.0_f32 }
             } else {
                 164.0_f32
             };
@@ -194,7 +200,7 @@ pub fn draw_operasi_screen(
                 - col_actions
                 - total_gaps)
                 .max(180.0);
-            let col_name = (flex_w * 0.42).max(100.0);
+            let col_name = (flex_w * 0.44).max(100.0);
             let col_desc = (flex_w - col_name).max(80.0);
             let col_widths = [
                 col_no,
@@ -211,106 +217,65 @@ pub fn draw_operasi_screen(
             let mut open_edit_for: Option<Operasi> = None;
             let mut open_delete_for: Option<Operasi> = None;
 
-            egui::Frame::new()
-                .fill(egui::Color32::from_rgb(15, 23, 42))
-                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 49, 71)))
-                .corner_radius(8.0)
-                .inner_margin(egui::Margin::same(0))
-                .show(ui, |ui| {
-                    ui.set_min_width(table_outer_w);
-                    ui.set_min_height(table_height);
-                    ui.set_max_height(table_height);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-
-                    // Full-width Table Header (exact same column widths as rows)
-                    egui::Frame::new()
-                        .fill(egui::Color32::from_rgb(24, 34, 53))
-                        .inner_margin(egui::Margin {
-                            left: TABLE_PAD_LEFT as i8,
-                            right: (TABLE_PAD_RIGHT + TABLE_SCROLLBAR_RESERVE) as i8,
-                            top: 10,
-                            bottom: 10,
-                        })
-                        .show(ui, |ui| {
-                            ui.set_min_width(content_w);
-                            draw_aligned_row(
-                                ui,
-                                "operasi_header_row",
-                                &col_widths,
-                                20.0,
-                                |ui, col, _| match col {
-                                    0 => draw_header_label(ui, "No"),
-                                    1 => draw_header_label(ui, "Nama Operasi"),
-                                    2 => draw_header_label(ui, "Deskripsi"),
-                                    3 => draw_header_label(ui, "Satker"),
-                                    4 => draw_header_label(ui, "Skenario"),
-                                    5 => draw_header_label(ui, "Diperbarui"),
-                                    6 => draw_header_label(ui, "Aksi"),
-                                    _ => {}
-                                },
+            draw_scrollable_table(
+                ui,
+                "operasi_table",
+                table_outer_w,
+                table_height,
+                &col_widths,
+                |ui, col, _| match col {
+                    0 => draw_header_label(ui, "No"),
+                    1 => draw_header_label(ui, "Nama Operasi"),
+                    2 => draw_header_label(ui, "Deskripsi"),
+                    3 => draw_header_label(ui, "Satker"),
+                    4 => draw_header_label(ui, "Skenario"),
+                    5 => draw_header_label(ui, "Diperbarui"),
+                    6 => draw_header_label(ui, "Aksi"),
+                    _ => {}
+                },
+                |ui, row_content_w| {
+                    if state.operasis.is_empty() {
+                        ui.add_space(48.0);
+                        ui.vertical_centered(|ui| {
+                            let msg = if state.operasi_table.loading {
+                                "Sedang memuat daftar operasi..."
+                            } else if !state.operasi_table.applied_search.is_empty() {
+                                "Tidak ada operasi yang cocok dengan kata kunci pencarian."
+                            } else {
+                                "Belum ada data operasi. Klik '+ Tambah Operasi' untuk membuat baru."
+                            };
+                            ui.label(
+                                egui::RichText::new(msg)
+                                    .size(13.5)
+                                    .color(egui::Color32::from_rgb(148, 163, 184)),
                             );
                         });
+                        return;
+                    }
 
-                    // Crisp divider line below header
-                    let (sep_rect, _) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 1.0),
-                        egui::Sense::hover(),
-                    );
-                    ui.painter().rect_filled(
-                        sep_rect,
-                        0.0,
-                        egui::Color32::from_rgb(45, 60, 86),
-                    );
+                    let base_index =
+                        (state.operasi_table.page.max(1) - 1) * state.operasi_table.per_page.max(1);
+                    let items = state.operasis.clone();
 
-                    // Scrollable Table Body
-                    egui::ScrollArea::vertical()
-                        .id_salt("operasi_table_scroll")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
+                    for (idx, op) in items.iter().enumerate() {
+                        let row_no = base_index + idx as i64 + 1;
+                        let bg = if idx % 2 == 0 {
+                            egui::Color32::from_rgb(15, 23, 42)
+                        } else {
+                            egui::Color32::from_rgb(19, 29, 49)
+                        };
 
-                            if state.operasis.is_empty() {
-                                ui.add_space(48.0);
-                                ui.vertical_centered(|ui| {
-                                    let msg = if state.operasi_table.loading {
-                                        "Sedang memuat daftar operasi..."
-                                    } else if !state.operasi_table.applied_search.is_empty() {
-                                        "Tidak ada operasi yang cocok dengan kata kunci pencarian."
-                                    } else {
-                                        "Belum ada data operasi. Klik '+ Tambah Operasi' untuk membuat baru."
-                                    };
-                                    ui.label(
-                                        egui::RichText::new(msg)
-                                            .size(13.5)
-                                            .color(egui::Color32::from_rgb(148, 163, 184)),
-                                    );
-                                });
-                                return;
-                            }
-
-                            let base_index = (state.operasi_table.page.max(1) - 1)
-                                * state.operasi_table.per_page.max(1);
-                            let items = state.operasis.clone();
-
-                            for (idx, op) in items.iter().enumerate() {
-                                let row_no = base_index + idx as i64 + 1;
-                                let bg = if idx % 2 == 0 {
-                                    egui::Color32::from_rgb(15, 23, 42)
-                                } else {
-                                    egui::Color32::from_rgb(19, 29, 49)
-                                };
-
-                                egui::Frame::new()
-                                    .fill(bg)
-                                    .inner_margin(egui::Margin {
-                                        left: TABLE_PAD_LEFT as i8,
-                                        right: TABLE_PAD_RIGHT as i8,
-                                        top: 10,
-                                        bottom: 10,
-                                    })
-                                    .show(ui, |ui| {
-                                        ui.set_min_width(content_w);
-                                        draw_aligned_row(
+                        egui::Frame::new()
+                            .fill(bg)
+                            .inner_margin(egui::Margin {
+                                left: TABLE_PAD_LEFT as i8,
+                                right: TABLE_PAD_RIGHT as i8,
+                                top: 10,
+                                bottom: 10,
+                            })
+                            .show(ui, |ui| {
+                                ui.set_min_width(row_content_w);
+                                draw_aligned_row(
                                             ui,
                                             op.id,
                                             &col_widths,
@@ -505,18 +470,18 @@ pub fn draw_operasi_screen(
                                         );
                                     });
 
-                                let (line_rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(ui.available_width(), 1.0),
-                                    egui::Sense::hover(),
-                                );
-                                ui.painter().rect_filled(
-                                    line_rect,
-                                    0.0,
-                                    egui::Color32::from_rgb(28, 39, 59),
-                                );
-                            }
-                        });
-                });
+                        let (line_rect, _) = ui.allocate_exact_size(
+                            egui::vec2(row_content_w + TABLE_PAD_LEFT + TABLE_PAD_RIGHT, 1.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().rect_filled(
+                            line_rect,
+                            0.0,
+                            egui::Color32::from_rgb(28, 39, 59),
+                        );
+                    }
+                },
+            );
 
             if let Some(op) = open_skenarios_for {
                 navigate_to_operasi_skenarios(state, api, op);

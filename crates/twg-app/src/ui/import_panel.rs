@@ -1153,11 +1153,12 @@ pub fn draw_import_preview_right_panel(
     media_player: &mut MediaPreviewPlayer,
     api: &ApiClientBridge,
 ) -> f32 {
+    let compact = viewport_ui.ctx().viewport_rect().width() < 1180.0;
     egui::Panel::right("plot_import_preview_right_dock")
         .resizable(true)
-        .default_size(320.0)
-        .min_size(265.0)
-        .max_size(440.0)
+        .default_size(if compact { 275.0 } else { 320.0 })
+        .min_size(if compact { 230.0 } else { 265.0 })
+        .max_size(if compact { 360.0 } else { 440.0 })
         .frame(
             egui::Frame::new()
                 .fill(egui::Color32::from_rgb(17, 23, 35))

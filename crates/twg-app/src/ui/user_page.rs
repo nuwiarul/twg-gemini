@@ -22,8 +22,8 @@ use crate::{
         },
         password_input::draw_password_input,
         table::{
-            TABLE_COL_GAP, TABLE_PAD_LEFT, TABLE_PAD_RIGHT, TABLE_SCROLLBAR_RESERVE,
-            draw_aligned_row, draw_header_label, table_content_width,
+            TABLE_COL_GAP, TABLE_PAD_LEFT, TABLE_PAD_RIGHT, draw_aligned_row, draw_header_label,
+            draw_scrollable_table, table_content_width,
         },
     },
 };
@@ -88,11 +88,16 @@ pub fn draw_user_screen(
     let current_user_id = state.current_user.as_ref().map(|u| u.id);
     let my_satker_id = state.current_user.as_ref().and_then(|u| u.satker_id);
 
+    let compact_viewport = ctx.viewport_rect().width() < 1160.0;
     egui::CentralPanel::default()
         .frame(
             egui::Frame::new()
                 .fill(egui::Color32::from_rgb(10, 15, 24))
-                .inner_margin(egui::Margin::symmetric(24, 18)),
+                .inner_margin(if compact_viewport {
+                    egui::Margin::symmetric(14, 12)
+                } else {
+                    egui::Margin::symmetric(24, 18)
+                }),
         )
         .show(viewport_ui, |ui| {
             // Header
@@ -281,12 +286,13 @@ pub fn draw_user_screen(
             let content_w = table_content_width(table_outer_w);
 
             // 7 columns: No | Nama | Username | Role | Satker | Diperbarui | Aksi
-            let col_no = 40.0_f32;
-            let col_username = 148.0_f32;
-            let col_role = 132.0_f32;
-            let col_satker = 160.0_f32;
-            let col_updated = 130.0_f32;
-            let col_actions = 248.0_f32;
+            let compact_table = table_outer_w < 1100.0;
+            let col_no = if compact_table { 32.0_f32 } else { 40.0_f32 };
+            let col_username = if compact_table { 120.0_f32 } else { 148.0_f32 };
+            let col_role = if compact_table { 112.0_f32 } else { 132.0_f32 };
+            let col_satker = if compact_table { 126.0_f32 } else { 160.0_f32 };
+            let col_updated = if compact_table { 108.0_f32 } else { 130.0_f32 };
+            let col_actions = if compact_table { 216.0_f32 } else { 248.0_f32 };
             let total_gaps = TABLE_COL_GAP * 6.0;
             let col_name = (content_w
                 - col_no
@@ -311,88 +317,62 @@ pub fn draw_user_screen(
             let mut open_assets: Option<UserDto> = None;
             let mut open_delete: Option<UserDto> = None;
 
-            egui::Frame::new()
-                .fill(egui::Color32::from_rgb(15, 23, 42))
-                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 49, 71)))
-                .corner_radius(8.0)
-                .inner_margin(egui::Margin::same(0))
-                .show(ui, |ui| {
-                    ui.set_min_width(table_outer_w);
-                    ui.set_min_height(table_height);
-                    ui.set_max_height(table_height);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-
-                    egui::Frame::new()
-                        .fill(egui::Color32::from_rgb(24, 34, 53))
-                        .inner_margin(egui::Margin {
-                            left: TABLE_PAD_LEFT as i8,
-                            right: (TABLE_PAD_RIGHT + TABLE_SCROLLBAR_RESERVE) as i8,
-                            top: 10,
-                            bottom: 10,
-                        })
-                        .show(ui, |ui| {
-                            ui.set_min_width(content_w);
-                            draw_aligned_row(
-                                ui,
-                                "user_header_row",
-                                &col_widths,
-                                20.0,
-                                |ui, col, _| match col {
-                                    0 => draw_header_label(ui, "No"),
-                                    1 => draw_header_label(ui, "Nama Lengkap"),
-                                    2 => draw_header_label(ui, "Username"),
-                                    3 => draw_header_label(ui, "Role"),
-                                    4 => draw_header_label(ui, "Satker"),
-                                    5 => draw_header_label(ui, "Diperbarui"),
-                                    6 => draw_header_label(ui, "Aksi"),
-                                    _ => {}
-                                },
+            draw_scrollable_table(
+                ui,
+                "user_table",
+                table_outer_w,
+                table_height,
+                &col_widths,
+                |ui, col, _| match col {
+                    0 => draw_header_label(ui, "No"),
+                    1 => draw_header_label(ui, "Nama Lengkap"),
+                    2 => draw_header_label(ui, "Username"),
+                    3 => draw_header_label(ui, "Role"),
+                    4 => draw_header_label(ui, "Satker"),
+                    5 => draw_header_label(ui, "Diperbarui"),
+                    6 => draw_header_label(ui, "Aksi"),
+                    _ => {}
+                },
+                |ui, row_content_w| {
+                    if filtered.is_empty() {
+                        ui.add_space(40.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                egui::RichText::new(if state.user_table.loading {
+                                    "Memuat data pengguna..."
+                                } else {
+                                    "Tidak ada user yang ditemukan."
+                                })
+                                .size(13.0)
+                                .color(egui::Color32::from_rgb(148, 163, 184)),
                             );
                         });
+                        return;
+                    }
 
-                    egui::ScrollArea::vertical()
-                        .id_salt("user_table_scroll")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            if filtered.is_empty() {
-                                ui.add_space(40.0);
-                                ui.vertical_centered(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(if state.user_table.loading {
-                                            "Memuat data pengguna..."
-                                        } else {
-                                            "Tidak ada user yang ditemukan."
-                                        })
-                                        .size(13.0)
-                                        .color(egui::Color32::from_rgb(148, 163, 184)),
-                                    );
-                                });
-                                return;
-                            }
+                    for (idx, user) in filtered.iter().enumerate() {
+                        let row_bg = if idx % 2 == 0 {
+                            egui::Color32::from_rgb(15, 23, 42)
+                        } else {
+                            egui::Color32::from_rgb(19, 28, 46)
+                        };
+                        let is_self = current_user_id == Some(user.id);
 
-                            for (idx, user) in filtered.iter().enumerate() {
-                                let row_bg = if idx % 2 == 0 {
-                                    egui::Color32::from_rgb(15, 23, 42)
-                                } else {
-                                    egui::Color32::from_rgb(19, 28, 46)
-                                };
-                                let is_self = current_user_id == Some(user.id);
-
-                                egui::Frame::new()
-                                    .fill(row_bg)
-                                    .stroke(egui::Stroke::new(
-                                        0.5,
-                                        egui::Color32::from_rgb(30, 41, 59),
-                                    ))
-                                    .inner_margin(egui::Margin {
-                                        left: TABLE_PAD_LEFT as i8,
-                                        right: TABLE_PAD_RIGHT as i8,
-                                        top: 8,
-                                        bottom: 8,
-                                    })
-                                    .show(ui, |ui| {
-                                        ui.set_min_width(content_w);
-                                        draw_aligned_row(
+                        egui::Frame::new()
+                            .fill(row_bg)
+                            .stroke(egui::Stroke::new(
+                                0.5,
+                                egui::Color32::from_rgb(30, 41, 59),
+                            ))
+                            .inner_margin(egui::Margin {
+                                left: TABLE_PAD_LEFT as i8,
+                                right: TABLE_PAD_RIGHT as i8,
+                                top: 8,
+                                bottom: 8,
+                            })
+                            .show(ui, |ui| {
+                                ui.set_min_width(row_content_w);
+                                draw_aligned_row(
                                             ui,
                                             ("user_row", user.id),
                                             &col_widths,
@@ -548,9 +528,9 @@ pub fn draw_user_screen(
                                             },
                                         );
                                     });
-                            }
-                        });
-                });
+                    }
+                },
+            );
 
             if let Some(u) = open_assets {
                 if state.model_assets.is_empty() {
@@ -807,11 +787,12 @@ pub fn draw_user_assign_assets_screen(
         .rect
         .height();
 
+    let compact = viewport_ui.ctx().viewport_rect().width() < 1180.0;
     let left = egui::Panel::left("user_assign_assets_left_panel")
         .resizable(true)
-        .default_size(400.0)
-        .min_size(320.0)
-        .max_size(540.0)
+        .default_size(if compact { 300.0 } else { 400.0 })
+        .min_size(if compact { 250.0 } else { 320.0 })
+        .max_size(if compact { 400.0 } else { 540.0 })
         .frame(
             egui::Frame::new()
                 .fill(egui::Color32::from_rgb(17, 24, 39))
@@ -1123,9 +1104,9 @@ pub fn draw_user_assign_assets_screen(
 
     let right = egui::Panel::right("user_assign_assets_right_panel")
         .resizable(true)
-        .default_size(310.0)
-        .min_size(260.0)
-        .max_size(420.0)
+        .default_size(if compact { 265.0 } else { 310.0 })
+        .min_size(if compact { 225.0 } else { 260.0 })
+        .max_size(if compact { 350.0 } else { 420.0 })
         .frame(
             egui::Frame::new()
                 .fill(egui::Color32::from_rgb(17, 24, 39))

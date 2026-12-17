@@ -26,30 +26,44 @@ pub fn draw_login_screen(
                 .id_salt("login_page_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    let avail_w = ui.available_width();
+                    let avail_h = ui.available_height();
+                    let has_logos = branding::has_logos();
+                    let top_pad = if state.show_server_settings {
+                        (avail_h * 0.04).max(16.0)
+                    } else if has_logos {
+                        (avail_h * 0.09).max(22.0)
+                    } else {
+                        (avail_h * 0.16).max(32.0)
+                    };
+                    ui.add_space(top_pad);
+
+                    // Institutional distribution logos (1..=3 PNGs: 1.png, 2.png, 3.png left-to-right)
+                    let mut drew_logos = false;
                     ui.vertical_centered(|ui| {
-                        let has_logos = branding::has_logos();
-                        let top_pad = if state.show_server_settings {
-                            (ui.available_height() * 0.04).max(16.0)
-                        } else if has_logos {
-                            (ui.available_height() * 0.09).max(22.0)
-                        } else {
-                            (ui.available_height() * 0.16).max(32.0)
-                        };
-                        ui.add_space(top_pad);
+                        drew_logos = branding::draw_brand_logos_centered(ui, 60.0, 20.0);
+                    });
+                    if drew_logos {
+                        ui.add_space(14.0);
+                    }
 
-                        // Institutional distribution logos (1..=3 PNGs: 1.png, 2.png, 3.png left-to-right)
-                        if branding::draw_brand_logos_centered(ui, 60.0, 20.0) {
-                            ui.add_space(14.0);
-                        }
+                    let card_inner_w = (avail_w - 88.0).clamp(260.0, 420.0);
+                    let card_outer_w = card_inner_w + 56.0;
+                    let side_pad = ((avail_w - card_outer_w) * 0.5).max(0.0);
 
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(side_pad);
                         egui::Frame::new()
                             .fill(egui::Color32::from_rgb(17, 24, 39))
                             .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(51, 65, 85)))
                             .corner_radius(10.0)
                             .inner_margin(egui::Margin::same(28))
                             .show(ui, |ui| {
-                                ui.set_max_width(420.0);
-                                ui.set_min_width(360.0);
+                                ui.set_width(card_inner_w);
+                                ui.set_max_width(card_inner_w);
+                                ui.vertical(|ui| {
+                                    ui.set_width(card_inner_w);
 
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 12.0;
@@ -250,10 +264,11 @@ pub fn draw_login_screen(
                                 // Subtle, unobtrusive trigger to reveal Publik / Lokal server settings (hidden by default)
                                 ui.add_space(12.0);
                                 draw_hidden_server_settings_section(ui, state, api, sync_bridge);
+                                });
                             });
-
-                        ui.add_space(24.0);
                     });
+
+                    ui.add_space(24.0);
                 });
         });
 }
