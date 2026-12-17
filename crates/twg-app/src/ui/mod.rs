@@ -679,7 +679,15 @@ pub fn egui_root_system(
     {
         ui_state.overlay_rects.push(r);
     }
-    if let Some(r) = overlays::draw_editor_touch_bar(ctx, center_rect, &mut state, &playback) {
+    if let Some(r) = overlays::draw_editor_touch_bar(
+        ctx,
+        center_rect,
+        &mut state,
+        &playback,
+        &mut poly_edit,
+        &mut route_edit,
+        &api,
+    ) {
         ui_state.overlay_rects.push(r);
     }
     overlays::draw_terrain_sculpt_hud(ctx, center_rect, &terrain_sculpt);

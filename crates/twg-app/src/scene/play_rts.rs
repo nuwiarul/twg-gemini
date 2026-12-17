@@ -171,7 +171,7 @@ impl Default for PlayRtsState {
             formation_spacing: RtsFormationSpacing::Normal,
             speed_mode: RtsSpeedMode::Auto,
             custom_speed_mps: 8.0,
-            control_panel_collapsed: false,
+            control_panel_collapsed: crate::platform::IS_MOBILE,
             active_group_goal: None,
             active_group_heading: None,
             pending_reformation: false,

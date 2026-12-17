@@ -1568,18 +1568,26 @@ pub fn draw_play_rts_touch_bar(
     Some(area_resp.response.rect)
 }
 
-/// Floating tablet/touch pill for Plot Editor:
-/// - Shows prominent Tap-to-Place banner (`Taruh di Peta` + `Batal`) whenever placement is armed
-/// - Shows a 1-tap `Lepas Pilihan` pill on mobile when an entity is selected
+/// Floating Plot Editor action toolbar (bottom-center of 3D viewport):
+/// - Shows Tap-to-Place banner (`Taruh di Peta` + `Batal`) whenever placement is armed
+/// - Shows Drawing Controls (`Undo`, `Selesai`, `Batal`) for Free Polygon, Ground Polygon,
+///   Route, Plot Line, Traffic Lanes, Water/Disaster paths, etc. (replaces Enter/Backspace/Esc)
+/// - Shows `Selesai` / `Batal` for Pick/Place/Measure and add-point modes
+/// - Shows a 1-tap `Lepas Pilihan` pill on mobile when an entity is selected in transform mode
 pub fn draw_editor_touch_bar(
     ctx: &egui::Context,
     clip_rect: egui::Rect,
     state: &mut AppState,
     playback: &PlaybackState,
+    poly_edit: &mut crate::scene::polygon_edit::PolygonEditState,
+    route_edit: &mut crate::scene::route_edit::RouteEditState,
+    api: &crate::net::client::ApiClientBridge,
 ) -> Option<egui::Rect> {
     if playback.play_test_mode || state.is_big_screen() {
         return None;
     }
+
+    use crate::state::ToolMode;
 
     let placing_label: Option<String> = state
         .placing_catalog_entry
@@ -1588,8 +1596,18 @@ pub fn draw_editor_touch_bar(
         .or_else(|| state.placing_basic_mesh.map(|s| s.label().to_string()))
         .or_else(|| state.placing_terrain_preset.map(|p| p.label().to_string()));
 
+    let is_draft_draw = state.tool_mode.is_draft_drawing_tool();
+    let is_other_tool = !state.tool_mode.is_transform_tool() && !is_draft_draw;
+    let is_add_vertex_mode = route_edit.add_point_on_map_mode || poly_edit.add_point_on_map_mode;
     let has_selection = state.selected != crate::state::SelectedEntity::None;
-    if placing_label.is_none() && (!crate::platform::IS_MOBILE || !has_selection) {
+
+    let should_show = placing_label.is_some()
+        || is_draft_draw
+        || is_other_tool
+        || is_add_vertex_mode
+        || (crate::platform::IS_MOBILE && has_selection);
+
+    if !should_show {
         return None;
     }
 
@@ -1599,26 +1617,26 @@ pub fn draw_editor_touch_bar(
         .pivot(egui::Align2::CENTER_BOTTOM)
         .fixed_pos(egui::pos2(clip_rect.center().x, clip_rect.bottom() - 14.0))
         .show(ctx, |ui| {
-            let is_placing = placing_label.is_some();
+            let accent = if placing_label.is_some() || is_draft_draw || is_add_vertex_mode {
+                egui::Color32::from_rgb(16, 185, 129)
+            } else if is_other_tool {
+                egui::Color32::from_rgb(245, 158, 11)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(56, 189, 248, 175)
+            };
+
             egui::Frame::new()
-                .fill(egui::Color32::from_rgba_unmultiplied(11, 18, 30, 238))
-                .stroke(egui::Stroke::new(
-                    1.3,
-                    if is_placing {
-                        egui::Color32::from_rgb(16, 185, 129)
-                    } else {
-                        egui::Color32::from_rgba_unmultiplied(56, 189, 248, 175)
-                    },
-                ))
+                .fill(egui::Color32::from_rgba_unmultiplied(11, 18, 30, 240))
+                .stroke(egui::Stroke::new(1.3, accent))
                 .corner_radius(8.0)
                 .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.spacing_mut().item_spacing.x = 7.0;
                         if let Some(name) = placing_label {
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "Tap lokasi di peta 3D untuk menaruh '{name}'"
+                                    "Tap peta untuk taruh '{name}' • Geser 1 jari = Peta"
                                 ))
                                 .size(11.5)
                                 .strong()
@@ -1636,6 +1654,142 @@ pub fn draw_editor_touch_bar(
                                 state.placing_catalog_entry = None;
                                 state.placing_basic_mesh = None;
                                 state.placing_terrain_preset = None;
+                            }
+                        } else if is_draft_draw {
+                            let pt_count = state.draft_points_lnglat.len();
+                            let min_pts = state.tool_mode.draft_min_points();
+                            let can_finish = pt_count >= min_pts;
+
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} ({pt_count} titik)",
+                                    state.tool_mode.label()
+                                ))
+                                .size(11.5)
+                                .strong()
+                                .color(egui::Color32::from_rgb(167, 243, 208)),
+                            );
+                            ui.label(
+                                egui::RichText::new("Tap = titik • Geser = peta")
+                                    .size(10.5)
+                                    .color(egui::Color32::from_rgb(148, 163, 184)),
+                            );
+
+                            let undo_btn = egui::Button::new(
+                                egui::RichText::new("Undo")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(if pt_count > 0 {
+                                egui::Color32::from_rgb(51, 65, 85)
+                            } else {
+                                egui::Color32::from_rgb(24, 34, 53)
+                            })
+                            .min_size(egui::vec2(56.0, 28.0));
+                            if ui.add_enabled(pt_count > 0, undo_btn).clicked() {
+                                state.draft_points_lnglat.pop();
+                            }
+
+                            let finish_btn = egui::Button::new(
+                                egui::RichText::new("Selesai")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(if can_finish {
+                                egui::Color32::from_rgb(5, 150, 105)
+                            } else {
+                                egui::Color32::from_rgb(30, 41, 59)
+                            })
+                            .min_size(egui::vec2(68.0, 28.0));
+                            if ui
+                                .add_enabled(can_finish, finish_btn)
+                                .on_disabled_hover_text(format!("Minimal {min_pts} titik"))
+                                .clicked()
+                            {
+                                crate::scene::markers::finish_active_draft(state, api);
+                            }
+
+                            let cancel_btn = egui::Button::new(
+                                egui::RichText::new("Batal")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(egui::Color32::from_rgb(185, 28, 28))
+                            .min_size(egui::vec2(58.0, 28.0));
+                            if ui.add(cancel_btn).clicked() {
+                                crate::scene::markers::cancel_active_tool_mode(state);
+                            }
+                        } else if is_add_vertex_mode {
+                            let label = if route_edit.add_point_on_map_mode {
+                                "Mode Tambah Titik Rute: Tap peta • Geser = Peta"
+                            } else {
+                                "Mode Tambah Titik Polygon: Tap peta • Geser = Peta"
+                            };
+                            ui.label(
+                                egui::RichText::new(label)
+                                    .size(11.5)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(167, 243, 208)),
+                            );
+                            let done_btn = egui::Button::new(
+                                egui::RichText::new("Selesai")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(egui::Color32::from_rgb(5, 150, 105))
+                            .min_size(egui::vec2(68.0, 28.0));
+                            if ui.add(done_btn).clicked() {
+                                route_edit.add_point_on_map_mode = false;
+                                poly_edit.add_point_on_map_mode = false;
+                            }
+                        } else if is_other_tool {
+                            let is_multi_pick = matches!(
+                                state.tool_mode,
+                                ToolMode::PickRouteMarker
+                                    | ToolMode::PickSpawnHideMarker
+                                    | ToolMode::PickWaterObject
+                                    | ToolMode::PickTsunamiObject
+                                    | ToolMode::PickLandslideObject
+                                    | ToolMode::AddCameraCinematicPoint
+                                    | ToolMode::PlaceTrafficLight
+                            );
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} • Tap peta/objek • Geser = peta",
+                                    state.tool_mode.label()
+                                ))
+                                .size(11.5)
+                                .strong()
+                                .color(egui::Color32::from_rgb(253, 230, 138)),
+                            );
+                            if is_multi_pick {
+                                let done_btn = egui::Button::new(
+                                    egui::RichText::new("Selesai")
+                                        .size(11.0)
+                                        .strong()
+                                        .color(egui::Color32::WHITE),
+                                )
+                                .fill(egui::Color32::from_rgb(5, 150, 105))
+                                .min_size(egui::vec2(68.0, 28.0));
+                                if ui.add(done_btn).clicked() {
+                                    crate::scene::markers::cancel_active_tool_mode(state);
+                                }
+                            } else {
+                                let cancel_btn = egui::Button::new(
+                                    egui::RichText::new("Batal")
+                                        .size(11.0)
+                                        .strong()
+                                        .color(egui::Color32::WHITE),
+                                )
+                                .fill(egui::Color32::from_rgb(185, 28, 28))
+                                .min_size(egui::vec2(60.0, 28.0));
+                                if ui.add(cancel_btn).clicked() {
+                                    crate::scene::markers::cancel_active_tool_mode(state);
+                                }
                             }
                         } else if has_selection {
                             ui.label(

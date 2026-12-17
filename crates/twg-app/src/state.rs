@@ -1292,6 +1292,41 @@ impl ToolMode {
             Self::Select | Self::MoveMarker | Self::RotateMarker | Self::ScaleMarker
         )
     }
+
+    pub fn is_draft_drawing_tool(&self) -> bool {
+        matches!(
+            self,
+            Self::DrawLine
+                | Self::DrawBuilding
+                | Self::DrawBasicPolygon
+                | Self::DrawGroundPolygon
+                | Self::DrawWaterPolygon
+                | Self::DrawTacticalArrow
+                | Self::DrawTornadoPath
+                | Self::DrawTsunamiSweep
+                | Self::DrawLandslidePath
+                | Self::DrawRoute
+                | Self::DrawTrafficLane
+                | Self::DrawTrafficQueueLane
+                | Self::DrawTrafficDiversionLane
+                | Self::DrawTrafficStagingLane
+                | Self::DrawTrafficGateLane
+                | Self::DrawTrafficBoardingLane
+                | Self::DrawTrafficLinkLane
+                | Self::DrawTrafficPortLane
+                | Self::DrawTrafficCorridorLane
+        )
+    }
+
+    pub fn draft_min_points(&self) -> usize {
+        match self {
+            Self::DrawBuilding
+            | Self::DrawBasicPolygon
+            | Self::DrawGroundPolygon
+            | Self::DrawWaterPolygon => 3,
+            _ => 2,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

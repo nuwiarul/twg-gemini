@@ -4832,7 +4832,9 @@ fn draw_3d_corner_brackets(gizmos: &mut Gizmos, min: Vec3, max: Vec3, color: Col
 #[derive(Default)]
 pub struct EditorTouchPointerState {
     active_id: Option<u64>,
+    start_pos: Vec2,
     last_pos: Vec2,
+    moved: bool,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -5076,10 +5078,12 @@ pub fn map_interaction_system(
     let mut primary_pressed = false;
     let mut primary_just_pressed = false;
     let mut primary_just_released = false;
+    let mut touch_clean_tap = false;
 
     if active_touch_count >= 2 {
         // Multi-touch belongs to 2-finger pinch/twist/tilt camera gestures
         touch_ptr.active_id = None;
+        touch_ptr.moved = false;
         gizmo_state.empty_click_start_px = None;
         using_touch = true;
     } else if active_touch_count == 1
@@ -5094,13 +5098,18 @@ pub fn map_interaction_system(
             && ui_state.touch_in_3d_viewport(t.position())
         {
             touch_ptr.active_id = Some(t.id());
+            touch_ptr.start_pos = t.position();
             touch_ptr.last_pos = t.position();
+            touch_ptr.moved = false;
             pointer_pos = Some(t.position());
             primary_pressed = true;
             primary_just_pressed = true;
         } else if let Some(tid) = touch_ptr.active_id {
             if let Some(t) = touches.get_pressed(tid) {
                 touch_ptr.last_pos = t.position();
+                if t.position().distance(touch_ptr.start_pos) > 12.0 {
+                    touch_ptr.moved = true;
+                }
                 pointer_pos = Some(t.position());
                 primary_pressed = true;
             } else {
@@ -5109,9 +5118,16 @@ pub fn map_interaction_system(
                     .map(|t| t.position())
                     .unwrap_or(touch_ptr.last_pos);
                 let canceled = touches.just_canceled(tid);
+                let was_moved = touch_ptr.moved;
+                let start_pos = touch_ptr.start_pos;
                 touch_ptr.active_id = None;
+                touch_ptr.moved = false;
                 pointer_pos = Some(rel_pos);
                 primary_just_released = !canceled;
+                touch_clean_tap = !canceled
+                    && !was_moved
+                    && rel_pos.distance(start_pos) <= 12.0
+                    && ui_state.touch_in_3d_viewport(rel_pos);
             }
         }
     } else {
@@ -6068,7 +6084,23 @@ pub fn map_interaction_system(
         None
     };
 
-    if !primary_just_pressed {
+    // In drawing / picking / Tap-to-Place modes on touch screens, trigger on clean tap release
+    // (<= 12 px drift) so 1-finger drag can pan the map freely without accidentally adding points!
+    let defer_touch_to_tap_release = using_touch
+        && (!state.tool_mode.is_transform_tool()
+            || state.placing_catalog_entry.is_some()
+            || state.placing_basic_mesh.is_some()
+            || state.placing_terrain_preset.is_some()
+            || route_edit.add_point_on_map_mode
+            || poly_edit.add_point_on_map_mode);
+
+    let action_triggered = if defer_touch_to_tap_release {
+        touch_clean_tap
+    } else {
+        primary_just_pressed
+    };
+
+    if !action_triggered {
         return;
     }
 
@@ -8910,6 +8942,154 @@ pub fn map_interaction_system(
             state.measure_points_lnglat.push([lng, lat]);
         }
     }
+}
+
+pub fn cancel_active_tool_mode(state: &mut AppState) {
+    let mode = state.tool_mode;
+    state.draft_points_lnglat.clear();
+    state.measure_points_lnglat.clear();
+    state.placing_catalog_entry = None;
+    state.placing_basic_mesh = None;
+    state.placing_terrain_preset = None;
+    state.dragging_catalog_entry = None;
+    state.dragging_basic_mesh = None;
+    state.dragging_terrain_preset = None;
+    state.catalog_drop_world_pos = None;
+
+    match mode {
+        ToolMode::DrawTacticalArrow => {
+            state.redrawing_tactical_arrow_anim_id = None;
+            state.status_banner = Some("Penggambaran Panah Taktis dibatalkan.".into());
+        }
+        ToolMode::DrawTrafficLane => {
+            state.drawing_traffic_lane_for_anim_id = None;
+            state.drawing_traffic_is_signal = false;
+            state.status_banner = Some("Penggambaran Jalur Traffic dibatalkan.".into());
+        }
+        ToolMode::PlaceTrafficLight => {
+            state.placing_traffic_light_for_anim_id = None;
+            state.status_banner = Some("Selesai memasang Lampu Merah 3D.".into());
+        }
+        ToolMode::DrawTrafficQueueLane => {
+            state.drawing_traffic_queue_target = None;
+            state.drawing_traffic_queue_is_gridlock = false;
+            state.drawing_traffic_queue_is_manual = false;
+            state.status_banner = Some("Penggambaran Jalur Antrean / Simpang dibatalkan.".into());
+        }
+        ToolMode::DrawTrafficDiversionLane => {
+            state.drawing_diversion_target = None;
+            state.status_banner = Some("Pengalihan Arus: Penggambaran dibatalkan.".into());
+        }
+        ToolMode::DrawTrafficStagingLane => {
+            state.drawing_staging_target = None;
+            state.status_banner = Some("Penggambaran Jalur Antrean Berantai dibatalkan.".into());
+        }
+        ToolMode::DrawTrafficGateLane => {
+            state.drawing_gate_target = None;
+            state.status_banner = Some("Penggambaran Jalur Gate Tiket dibatalkan.".into());
+        }
+        ToolMode::DrawTrafficBoardingLane => {
+            state.drawing_boarding_target = None;
+            state.status_banner = Some("Penggambaran Jalur Masuk Kapal / Gedung dibatalkan.".into());
+        }
+        ToolMode::DrawTrafficLinkLane => {
+            state.drawing_link_target = None;
+            state.status_banner = Some("Penggambaran Jalur Penghubung Pelabuhan dibatalkan.".into());
+        }
+        ToolMode::DrawTrafficCorridorLane => {
+            state.drawing_corridor_target = None;
+            state.status_banner = Some("Penggambaran Rute Salip & Tahan dibatalkan.".into());
+        }
+        ToolMode::DrawTrafficPortLane => {
+            state.drawing_port_target = None;
+            state.status_banner = Some("Penggambaran Jalur Pelabuhan Terpadu dibatalkan.".into());
+        }
+        ToolMode::PickShootMarker => {
+            state.picking_shoot_for_anim_id = None;
+            state.status_banner = Some("Pemilihan unit Shoot dibatalkan.".into());
+        }
+        ToolMode::PickPointerMarker => {
+            state.picking_pointer_for_anim_id = None;
+            state.status_banner = Some("Pemilihan target Panah Penunjuk 3D dibatalkan.".into());
+        }
+        ToolMode::PickCameraFollowMarker => {
+            state.picking_camera_follow_for_anim_id = None;
+            state.status_banner = Some("Pemilihan objek target Camera Follow dibatalkan.".into());
+        }
+        ToolMode::AddCameraCinematicPoint => {
+            state.cinematic_add_point_for_anim_id = None;
+            state.status_banner = Some("Mode tambah titik Camera Cinematic selesai.".into());
+        }
+        ToolMode::PickCameraCinematicPoi => {
+            state.picking_camera_cinematic_poi_for_anim_id = None;
+            state.status_banner = Some("Pemilihan target POI Camera Cinematic dibatalkan.".into());
+        }
+        ToolMode::PickVolcanoTerrain => {
+            state.picking_volcano_terrain_for_anim_id = None;
+            state.picking_volcano_create_immediately = false;
+            state.status_banner = Some("Pemilihan Terrain 3D Gunung Meletus dibatalkan.".into());
+        }
+        ToolMode::PlaceEarthquake => {
+            state.relocating_earthquake_anim_id = None;
+            state.status_banner = Some("Penempatan titik pusat gempa dibatalkan.".into());
+        }
+        ToolMode::PlaceWindZone => {
+            state.relocating_wind_anim_id = None;
+            state.status_banner = Some("Penempatan lokasi angin / puting beliung dibatalkan.".into());
+        }
+        ToolMode::DrawTornadoPath => {
+            state.redrawing_tornado_path_anim_id = None;
+            state.status_banner = Some("Penggambaran jalur puting beliung dibatalkan.".into());
+        }
+        ToolMode::DrawTsunamiSweep => {
+            state.redrawing_tsunami_anim_id = None;
+            state.status_banner = Some("Penggambaran arah Tsunami dibatalkan.".into());
+        }
+        ToolMode::PickTsunamiObject => {
+            state.picking_tsunami_objects_for_anim_id = None;
+            state.status_banner = Some("Selesai memilih objek tersapu Tsunami.".into());
+        }
+        ToolMode::PickWaterObject => {
+            state.picking_water_objects_for_anim_id = None;
+            state.status_banner = Some("Selesai memilih objek 3D di perairan.".into());
+        }
+        ToolMode::DrawLandslidePath => {
+            state.redrawing_landslide_anim_id = None;
+            state.status_banner = Some("Penggambaran jalur Tanah Longsor dibatalkan.".into());
+        }
+        ToolMode::PickLandslideTerrain => {
+            state.picking_landslide_terrain_for_anim_id = None;
+            state.status_banner = Some("Pemilihan Terrain 3D Tanah Longsor dibatalkan.".into());
+        }
+        ToolMode::PickLandslideObject => {
+            state.picking_landslide_objects_for_anim_id = None;
+            state.status_banner = Some("Selesai memilih objek terdampak Tanah Longsor.".into());
+        }
+        ToolMode::PickModelActionMarker => {
+            state.picking_model_action_for_anim_id = None;
+            state.status_banner = Some("Pemilihan objek target Aksi Model 3D dibatalkan.".into());
+        }
+        ToolMode::PickDialogSpeaker => {
+            state.picking_dialog_speaker = None;
+            state.status_banner = Some("Pemilihan pembicara Dialog 3D dibatalkan.".into());
+        }
+        ToolMode::PickSpawnHideMarker => {
+            state.picking_spawn_hide_for_anim_id = None;
+            state.status_banner = Some("Pemilihan objek Spawn/Hide selesai.".into());
+        }
+        ToolMode::PickRouteMarker => {
+            state.picking_marker_for_anim_id = None;
+            state.status_banner = Some("Pemilihan unit rute selesai.".into());
+        }
+        _ => {
+            state.picking_marker_for_anim_id = None;
+            state.picking_shoot_for_anim_id = None;
+            state.picking_pointer_for_anim_id = None;
+            state.picking_spawn_hide_for_anim_id = None;
+            state.status_banner = Some("Mode gambar dibatalkan.".into());
+        }
+    }
+    state.tool_mode = ToolMode::Select;
 }
 
 pub fn finish_active_draft(state: &mut AppState, api: &ApiClientBridge) {

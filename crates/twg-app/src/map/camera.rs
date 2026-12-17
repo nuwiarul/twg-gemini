@@ -504,7 +504,6 @@ pub fn camera_control_system(
                 && !gizmo_state.suppress_camera_pan
                 && !gizmo_state.is_dragging())
             || (!in_play_mode
-                && state.tool_mode.is_transform_tool()
                 && no_active_edit_drag
                 && !gizmo_state.suppress_camera_pan);
 
