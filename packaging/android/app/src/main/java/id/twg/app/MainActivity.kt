@@ -100,6 +100,29 @@ class MainActivity : GameActivity() {
         }
     }
 
+    /**
+     * Native MediaCodec video & audio decoder entrypoints called via JNI from Rust (`android_jni.rs`).
+     */
+    @Suppress("unused")
+    fun nativeProbeVideo(path: String): DoubleArray? = NativeMediaDecoder.probeVideo(path)
+
+    @Suppress("unused")
+    fun nativeOpenVideo(path: String, outW: Int, outH: Int, startSec: Double): Long =
+        NativeMediaDecoder.openVideo(path, outW, outH, startSec)
+
+    @Suppress("unused")
+    fun nativeReadVideoFrame(handle: Long, dstRgba: ByteArray, outPts: DoubleArray): Int =
+        NativeMediaDecoder.readVideoFrame(handle, dstRgba, outPts)
+
+    @Suppress("unused")
+    fun nativeCloseVideo(handle: Long) {
+        NativeMediaDecoder.closeVideo(handle)
+    }
+
+    @Suppress("unused")
+    fun nativeExtractAudioPcm(path: String, startSec: Double): ByteArray? =
+        NativeMediaDecoder.extractAudioPcm(path, startSec)
+
     @Deprecated("Handled for GameActivity compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")

@@ -193,6 +193,7 @@ TwgIosBridge.shared.installOrientationObservers()
 twg_mobile_register_file_picker(iosFilePickerCallback)
 twg_mobile_register_keyboard_handler(iosKeyboardCallback)
 twg_mobile_register_orientation_handler(iosOrientationCallback)
+TwgNativeMedia.registerCallbacks()
 
 // Hand off main thread to Bevy + winit iOS application loop.
 twg_ios_main()

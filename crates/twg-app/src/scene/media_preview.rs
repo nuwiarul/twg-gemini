@@ -104,7 +104,7 @@ pub struct MediaPreviewPlayer {
 
 impl Default for MediaPreviewPlayer {
     fn default() -> Self {
-        let ffmpeg_available = check_command_exists("ffmpeg") && check_command_exists("ffprobe");
+        let ffmpeg_available = video_decoder_available();
         Self {
             tex_cache_key: None,
             tex_handle: None,
@@ -230,12 +230,18 @@ impl MediaPreviewPlayer {
         self.video_error = None;
 
         if !self.ffmpeg_available {
-            self.video_error = Some(
-                "ffmpeg/ffprobe tidak ditemukan di PATH. Install ffmpeg untuk memutar video langsung, atau klik 'Buka di Pemutar Sistem'.".into(),
-            );
+            self.ffmpeg_available = video_decoder_available();
+        }
+        if !self.ffmpeg_available {
+            self.video_error = Some(if crate::platform::IS_MOBILE {
+                "Decoder video native tablet tidak tersedia untuk file ini.".into()
+            } else {
+                "ffmpeg/ffprobe tidak ditemukan di PATH. Install ffmpeg untuk memutar video langsung, atau klik 'Buka di Pemutar Sistem'.".into()
+            });
             return;
         }
 
+        let use_native_decoder = crate::platform::native_media_decoder_available();
         let probe = probe_video_stream(&abs);
         let src_w = probe.width.unwrap_or(640).max(64);
         let src_h = probe.height.unwrap_or(360).max(64);
@@ -272,12 +278,19 @@ impl MediaPreviewPlayer {
             }
             let wav_rel = format!(".preview_cache/video_audio_{}.wav", self.video_audio_nonce);
             let wav_abs = assets_root.join(&wav_rel);
-            let mut acmd = silent_command("ffmpeg");
-            acmd.args(["-y", "-v", "quiet", "-ss", &format!("{start_sec:.3}"), "-i"])
-                .arg(&abs)
-                .args(["-vn", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2"])
-                .arg(&wav_abs);
-            if acmd.status().is_ok_and(|s| s.success()) && wav_abs.exists() {
+            let audio_ready = if use_native_decoder {
+                crate::platform::native_extract_audio_pcm_s16le_44100_stereo(&abs, start_sec)
+                    .map(|pcm| wrap_pcm_s16le_as_wav(&pcm, 44_100, 2))
+                    .is_some_and(|wav| std::fs::write(&wav_abs, &wav).is_ok())
+            } else {
+                let mut acmd = silent_command("ffmpeg");
+                acmd.args(["-y", "-v", "quiet", "-ss", &format!("{start_sec:.3}"), "-i"])
+                    .arg(&abs)
+                    .args(["-vn", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2"])
+                    .arg(&wav_abs);
+                acmd.status().is_ok_and(|s| s.success()) && wav_abs.exists()
+            };
+            if audio_ready {
                 self.pending_audio_cmds.push(AudioControlCmd::Play {
                     rel_path: wav_rel,
                     looping: false,
@@ -300,6 +313,83 @@ impl MediaPreviewPlayer {
         std::thread::Builder::new()
             .name("twg-video-decoder".into())
             .spawn(move || {
+                let frame_bytes = (out_w as usize) * (out_h as usize) * 4;
+                let frame_dur = Duration::from_secs_f64(1.0 / (fps as f64));
+                let mut frame_idx = 0u64;
+                let mut stream_start = Instant::now();
+                let mut total_paused = Duration::ZERO;
+
+                if use_native_decoder {
+                    let Some(mut stream) =
+                        crate::platform::NativeVideoStream::open(&abs, out_w, out_h, start_sec)
+                    else {
+                        ended_c.store(true, Ordering::SeqCst);
+                        return;
+                    };
+                    let mut first_pts: Option<f64> = None;
+
+                    loop {
+                        if stop_c.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if pause_c.load(Ordering::Relaxed) {
+                            let p_start = Instant::now();
+                            while pause_c.load(Ordering::Relaxed) && !stop_c.load(Ordering::Relaxed)
+                            {
+                                std::thread::sleep(Duration::from_millis(20));
+                            }
+                            total_paused += p_start.elapsed();
+                            continue;
+                        }
+
+                        let mut buf = vec![0u8; frame_bytes];
+                        let Some(native_pts) = stream.read_frame(&mut buf) else {
+                            break;
+                        };
+
+                        let target_time = if native_pts >= 0.0 && native_pts.is_finite() {
+                            let base = *first_pts.get_or_insert(native_pts);
+                            Duration::from_secs_f64((native_pts - base).max(0.0))
+                        } else {
+                            frame_dur.mul_f64(frame_idx as f64)
+                        };
+                        let elapsed = stream_start.elapsed().saturating_sub(total_paused);
+                        if target_time > elapsed {
+                            let wait = target_time - elapsed;
+                            if wait > Duration::from_millis(2) {
+                                std::thread::sleep(wait.min(Duration::from_millis(120)));
+                            }
+                        } else if elapsed.saturating_sub(target_time) > Duration::from_secs(2) {
+                            stream_start = Instant::now();
+                            total_paused = Duration::ZERO;
+                            first_pts = (native_pts >= 0.0 && native_pts.is_finite())
+                                .then_some(native_pts);
+                            frame_idx = 0;
+                        }
+
+                        let pts_sec = if native_pts >= 0.0 && native_pts.is_finite() {
+                            native_pts as f32
+                        } else {
+                            start_sec + (frame_idx as f32 / fps)
+                        };
+                        frame_idx += 1;
+
+                        let frame = DecodedVideoFrame {
+                            width: out_w as usize,
+                            height: out_h as usize,
+                            rgba: buf,
+                            pts_sec,
+                        };
+                        if frame_tx.send(frame).is_err() {
+                            break;
+                        }
+                    }
+
+                    drop(stream);
+                    ended_c.store(true, Ordering::SeqCst);
+                    return;
+                }
+
                 let mut cmd = silent_command("ffmpeg");
                 cmd.args(["-v", "quiet", "-ss", &format!("{start_sec:.3}"), "-i"])
                     .arg(&abs)
@@ -326,12 +416,6 @@ impl MediaPreviewPlayer {
                     ended_c.store(true, Ordering::SeqCst);
                     return;
                 };
-
-                let frame_bytes = (out_w as usize) * (out_h as usize) * 4;
-                let frame_dur = Duration::from_secs_f64(1.0 / (fps as f64));
-                let mut frame_idx = 0u64;
-                let mut stream_start = Instant::now();
-                let mut total_paused = Duration::ZERO;
 
                 loop {
                     if stop_c.load(Ordering::Relaxed) {
@@ -535,13 +619,16 @@ pub fn media_preview_audio_system(
                     .unwrap_or_default();
 
                 // Native pure-Rust decode via rodio (mp3 via minimp3, wav via hound, ogg via lewton, flac via claxon).
-                // For aac/m4a fallback to ffmpeg -> WAV PCM bytes.
+                // For aac/m4a use native OS decoder on iPad/Android or FFmpeg on desktop -> WAV PCM bytes.
                 let audio_bytes_opt: Option<Vec<u8>> = if matches!(
                     ext.as_str(),
                     "mp3" | "wav" | "ogg" | "oga" | "flac"
                 ) {
                     std::fs::read(&abs).ok()
-                } else if player.ffmpeg_available {
+                } else if crate::platform::native_media_decoder_available() {
+                    crate::platform::native_extract_audio_pcm_s16le_44100_stereo(&abs, 0.0)
+                        .map(|pcm| wrap_pcm_s16le_as_wav(&pcm, 44_100, 2))
+                } else if player.ffmpeg_available && !crate::platform::IS_MOBILE {
                     silent_command("ffmpeg")
                         .args(["-v", "quiet", "-nostdin", "-i"])
                         .arg(&abs)
@@ -640,7 +727,35 @@ pub struct VideoStreamProbe {
     pub has_audio: bool,
 }
 
+/// Returns `true` when video decoding is supported on this platform:
+/// - On iPadOS / Android: via the registered native OS decoder (`AVFoundation` / `MediaCodec`).
+/// - On Desktop: via bundled or system `ffmpeg` + `ffprobe`.
+pub fn video_decoder_available() -> bool {
+    if crate::platform::native_media_decoder_available() {
+        return true;
+    }
+    if crate::platform::IS_MOBILE {
+        return false;
+    }
+    check_command_exists("ffmpeg") && check_command_exists("ffprobe")
+}
+
 pub fn probe_video_stream(path: &Path) -> VideoStreamProbe {
+    if let Some(p) = crate::platform::native_probe_video(path) {
+        return VideoStreamProbe {
+            width: (p.width > 0).then_some(p.width),
+            height: (p.height > 0).then_some(p.height),
+            fps: if p.fps.is_finite() && p.fps > 0.5 {
+                p.fps
+            } else {
+                24.0
+            },
+            duration_sec: (p.duration_sec.is_finite() && p.duration_sec > 0.0)
+                .then_some(p.duration_sec),
+            has_audio: p.has_audio,
+        };
+    }
+
     let mut out = VideoStreamProbe {
         width: None,
         height: None,
@@ -648,6 +763,10 @@ pub fn probe_video_stream(path: &Path) -> VideoStreamProbe {
         duration_sec: None,
         has_audio: false,
     };
+
+    if crate::platform::IS_MOBILE {
+        return out;
+    }
 
     let Ok(res) = silent_command("ffprobe")
         .args([

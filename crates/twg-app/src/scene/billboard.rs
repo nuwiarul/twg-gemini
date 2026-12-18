@@ -33,7 +33,9 @@ use uuid::Uuid;
 use crate::{
     net::asset_sync::{AssetSyncBridge, AssetSyncCommand},
     scene::{
-        media_preview::{DecodedVideoFrame, check_command_exists, probe_video_stream, silent_command},
+        media_preview::{
+            DecodedVideoFrame, probe_video_stream, silent_command, video_decoder_available,
+        },
         parse_hex_color,
     },
     state::{AnimRunStatus, AppState, PlaybackState},
@@ -218,7 +220,7 @@ pub struct BillboardRuntimePool {
 impl Default for BillboardRuntimePool {
     fn default() -> Self {
         Self {
-            ffmpeg_available: check_command_exists("ffmpeg") && check_command_exists("ffprobe"),
+            ffmpeg_available: video_decoder_available(),
             session_generation: None,
             slots: HashMap::new(),
             runs: HashMap::new(),
@@ -275,6 +277,18 @@ fn extract_video_first_frame_rgba(path: PathBuf) -> LoadedImageBytes {
     let scale_f = (720.0_f32 / src_w as f32).min(1.0);
     let out_w = ((src_w as f32 * scale_f) as u32 / 2 * 2).max(16);
     let out_h = ((src_h as f32 * scale_f) as u32 / 2 * 2).max(16);
+    let expected = (out_w as usize) * (out_h as usize) * 4;
+
+    if crate::platform::native_media_decoder_available() {
+        let mut stream = crate::platform::NativeVideoStream::open(&path, out_w, out_h, 0.0)
+            .ok_or_else(|| "Gagal membuka video dengan decoder native.".to_string())?;
+        let mut bytes = vec![0u8; expected];
+        if stream.read_frame(&mut bytes).is_none() {
+            return Err("Gagal mengambil frame awal video.".into());
+        }
+        return Ok((out_w, out_h, bytes));
+    }
+
     let output = silent_command("ffmpeg")
         .args(["-v", "error", "-nostdin", "-i"])
         .arg(&path)
@@ -291,7 +305,6 @@ fn extract_video_first_frame_rgba(path: PathBuf) -> LoadedImageBytes {
         ])
         .output()
         .map_err(|e| format!("FFmpeg thumbnail gagal: {e}"))?;
-    let expected = (out_w as usize) * (out_h as usize) * 4;
     if !output.status.success() || output.stdout.len() < expected {
         return Err("Gagal mengambil frame awal video.".into());
     }
@@ -307,27 +320,36 @@ fn extract_video_audio_wav(path: PathBuf) -> LoadedVideoAudio {
     }
     const SAMPLE_RATE: u32 = 44_100;
     const CHANNELS: u16 = 2;
-    let output = silent_command("ffmpeg")
-        .args(["-v", "error", "-nostdin", "-i"])
-        .arg(&path)
-        .args([
-            "-vn",
-            "-f",
-            "s16le",
-            "-acodec",
-            "pcm_s16le",
-            "-ar",
-            "44100",
-            "-ac",
-            "2",
-            "pipe:1",
-        ])
-        .output()
-        .map_err(|e| format!("Ekstrak audio video gagal: {e}"))?;
-    if !output.status.success() || output.stdout.is_empty() {
-        return Ok(None);
-    }
-    let wav = super::media_preview::wrap_pcm_s16le_as_wav(&output.stdout, SAMPLE_RATE, CHANNELS);
+    let pcm_bytes = if crate::platform::native_media_decoder_available() {
+        let Some(pcm) = crate::platform::native_extract_audio_pcm_s16le_44100_stereo(&path, 0.0)
+        else {
+            return Ok(None);
+        };
+        pcm
+    } else {
+        let output = silent_command("ffmpeg")
+            .args(["-v", "error", "-nostdin", "-i"])
+            .arg(&path)
+            .args([
+                "-vn",
+                "-f",
+                "s16le",
+                "-acodec",
+                "pcm_s16le",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                "pipe:1",
+            ])
+            .output()
+            .map_err(|e| format!("Ekstrak audio video gagal: {e}"))?;
+        if !output.status.success() || output.stdout.is_empty() {
+            return Ok(None);
+        }
+        output.stdout
+    };
+    let wav = super::media_preview::wrap_pcm_s16le_as_wav(&pcm_bytes, SAMPLE_RATE, CHANNELS);
     let data_bytes = wav.len().saturating_sub(44);
     let duration_sec = data_bytes as f64 / (SAMPLE_RATE as f64 * CHANNELS as f64 * 2.0);
     if duration_sec <= 0.001 || !duration_sec.is_finite() {
@@ -349,6 +371,7 @@ fn spawn_video_decoder_thread(abs: PathBuf) -> ActiveBillboardDecoder {
     let out_h = ((src_h as f32 * scale_f) as u32 / 2 * 2).max(16);
     let fps = probe.fps.clamp(5.0, 60.0);
     let duration_sec = probe.duration_sec.unwrap_or(0.0);
+    let use_native_decoder = crate::platform::native_media_decoder_available();
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     let pause_flag = Arc::new(AtomicBool::new(false));
@@ -362,6 +385,82 @@ fn spawn_video_decoder_thread(abs: PathBuf) -> ActiveBillboardDecoder {
     std::thread::Builder::new()
         .name("twg-billboard-video".into())
         .spawn(move || {
+            let frame_bytes = (out_w as usize) * (out_h as usize) * 4;
+            let frame_dur = Duration::from_secs_f64(1.0 / (fps as f64));
+            let mut frame_idx = 0u64;
+            let mut stream_start = Instant::now();
+            let mut total_paused = Duration::ZERO;
+
+            if use_native_decoder {
+                let Some(mut stream) =
+                    crate::platform::NativeVideoStream::open(&abs, out_w, out_h, 0.0)
+                else {
+                    ended_c.store(true, Ordering::SeqCst);
+                    return;
+                };
+                let mut first_pts: Option<f64> = None;
+
+                loop {
+                    if stop_c.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if pause_c.load(Ordering::Relaxed) {
+                        let p_start = Instant::now();
+                        while pause_c.load(Ordering::Relaxed) && !stop_c.load(Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        total_paused += p_start.elapsed();
+                        continue;
+                    }
+
+                    let mut buf = vec![0u8; frame_bytes];
+                    let Some(native_pts) = stream.read_frame(&mut buf) else {
+                        break;
+                    };
+
+                    let target_time = if native_pts >= 0.0 && native_pts.is_finite() {
+                        let base = *first_pts.get_or_insert(native_pts);
+                        Duration::from_secs_f64((native_pts - base).max(0.0))
+                    } else {
+                        frame_dur.mul_f64(frame_idx as f64)
+                    };
+                    let elapsed = stream_start.elapsed().saturating_sub(total_paused);
+                    if target_time > elapsed {
+                        let wait = target_time - elapsed;
+                        if wait > Duration::from_millis(2) {
+                            std::thread::sleep(wait.min(Duration::from_millis(120)));
+                        }
+                    } else if elapsed.saturating_sub(target_time) > Duration::from_secs(2) {
+                        stream_start = Instant::now();
+                        total_paused = Duration::ZERO;
+                        first_pts =
+                            (native_pts >= 0.0 && native_pts.is_finite()).then_some(native_pts);
+                        frame_idx = 0;
+                    }
+
+                    let pts_sec = if native_pts >= 0.0 && native_pts.is_finite() {
+                        native_pts as f32
+                    } else {
+                        frame_idx as f32 / fps
+                    };
+                    frame_idx += 1;
+
+                    let frame = DecodedVideoFrame {
+                        width: out_w as usize,
+                        height: out_h as usize,
+                        rgba: buf,
+                        pts_sec,
+                    };
+                    if frame_tx.send(frame).is_err() {
+                        break;
+                    }
+                }
+
+                drop(stream);
+                ended_c.store(true, Ordering::SeqCst);
+                return;
+            }
+
             let mut cmd = silent_command("ffmpeg");
             cmd.args(["-v", "quiet", "-nostdin", "-i"])
                 .arg(&abs)
@@ -388,12 +487,6 @@ fn spawn_video_decoder_thread(abs: PathBuf) -> ActiveBillboardDecoder {
                 ended_c.store(true, Ordering::SeqCst);
                 return;
             };
-
-            let frame_bytes = (out_w as usize) * (out_h as usize) * 4;
-            let frame_dur = Duration::from_secs_f64(1.0 / (fps as f64));
-            let mut frame_idx = 0u64;
-            let mut stream_start = Instant::now();
-            let mut total_paused = Duration::ZERO;
 
             loop {
                 if stop_c.load(Ordering::Relaxed) {
@@ -647,13 +740,16 @@ fn ensure_static_image_texture(
 
     let (tx, rx) = bounded::<LoadedImageBytes>(1);
     let path_owned = abs_path.to_path_buf();
+    if !pool.ffmpeg_available {
+        pool.ffmpeg_available = video_decoder_available();
+    }
     let ffmpeg_ok = pool.ffmpeg_available;
     std::thread::spawn(move || {
         let res = if extract_video_frame {
             if ffmpeg_ok {
                 extract_video_first_frame_rgba(path_owned)
             } else {
-                Err("FFmpeg belum tersedia.".into())
+                Err("Decoder video belum tersedia.".into())
             }
         } else {
             load_image_rgba_file(path_owned)
@@ -940,9 +1036,16 @@ pub fn billboard_visual_system(
                     }
 
                     if !pool.ffmpeg_available {
+                        pool.ffmpeg_available = video_decoder_available();
+                    }
+                    if !pool.ffmpeg_available {
                         state.billboard_status.insert(
                             anim.id,
-                            "FFmpeg/FFprobe belum ditemukan (taruh di folder bin/)".into(),
+                            if crate::platform::IS_MOBILE {
+                                "Decoder video native tidak tersedia di perangkat ini.".into()
+                            } else {
+                                "FFmpeg/FFprobe belum ditemukan (taruh di folder bin/)".into()
+                            },
                         );
                     } else if cfg.video_asset_id.is_none() {
                         state
@@ -988,10 +1091,15 @@ pub fn billboard_visual_system(
                     let run_cfg = run.config.clone();
                     let step_res: Result<bool, String> = (|| {
                         if !pool.ffmpeg_available {
-                            return Err(
+                            pool.ffmpeg_available = video_decoder_available();
+                        }
+                        if !pool.ffmpeg_available {
+                            return Err(if crate::platform::IS_MOBILE {
+                                "Decoder video native tidak tersedia di perangkat ini.".into()
+                            } else {
                                 "FFmpeg/FFprobe tidak ditemukan. Letakkan di folder bin/ aplikasi atau instal FFmpeg."
-                                    .into(),
-                            );
+                                    .into()
+                            });
                         }
                         let Some(vid_id) = run_cfg.video_asset_id else {
                             return Err("Pilih Video dari Assets terlebih dahulu.".into());

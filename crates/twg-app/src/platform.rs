@@ -1,14 +1,12 @@
 use std::{
     collections::HashMap,
-    ffi::{CStr, c_char},
-    path::PathBuf,
+    ffi::{CStr, CString, c_char, c_void},
+    path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
-#[cfg(any(target_os = "android", target_os = "ios"))]
-use std::ffi::CString;
 
 /// `true` when compiled for Android Tablet or iPadOS/iOS.
 pub const IS_MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
@@ -283,5 +281,288 @@ pub fn enforce_landscape_orientation() {
         && let Some(cb) = *guard
     {
         cb();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Native Mobile Media Decoder Bridge (AVFoundation on iPadOS, MediaCodec on Android)
+// ---------------------------------------------------------------------------
+
+/// Video stream metadata probed directly by the native mobile OS decoder
+/// (`AVURLAsset` on iPadOS, `MediaMetadataRetriever` + `MediaExtractor` on Android).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeVideoProbe {
+    pub width: u32,
+    pub height: u32,
+    pub fps: f32,
+    pub duration_sec: f64,
+    pub has_audio: bool,
+    pub ok: bool,
+}
+
+/// Sink callback passed to `MobileAudioExtractPcmCallback` so native OS audio decoders
+/// can stream decoded `s16le` 44.1kHz stereo PCM chunks directly into a Rust `Vec<u8>`.
+pub type MobileBytesSinkCallback =
+    extern "C" fn(user_data: *mut c_void, data: *const u8, len: usize);
+
+pub type MobileVideoProbeCallback =
+    extern "C" fn(path: *const c_char, out_probe: *mut NativeVideoProbe) -> bool;
+
+pub type MobileVideoOpenCallback =
+    extern "C" fn(path: *const c_char, out_w: u32, out_h: u32, start_sec: f64) -> u64;
+
+/// Returns `1` when a frame was written into `dst_rgba`, `0` on clean EOF, `-1` on error.
+pub type MobileVideoReadFrameCallback =
+    extern "C" fn(handle: u64, dst_rgba: *mut u8, dst_len: usize, out_pts_sec: *mut f64) -> i32;
+
+pub type MobileVideoCloseCallback = extern "C" fn(handle: u64);
+
+pub type MobileAudioExtractPcmCallback = extern "C" fn(
+    path: *const c_char,
+    start_sec: f64,
+    sink_cb: MobileBytesSinkCallback,
+    user_data: *mut c_void,
+) -> bool;
+
+#[derive(Clone, Copy)]
+struct NativeVideoDecoderVtable {
+    probe: MobileVideoProbeCallback,
+    open: MobileVideoOpenCallback,
+    read_frame: MobileVideoReadFrameCallback,
+    close: MobileVideoCloseCallback,
+    extract_audio_pcm: MobileAudioExtractPcmCallback,
+}
+
+static VIDEO_DECODER_VTABLE: OnceLock<Mutex<Option<NativeVideoDecoderVtable>>> = OnceLock::new();
+
+fn video_decoder_slot() -> &'static Mutex<Option<NativeVideoDecoderVtable>> {
+    VIDEO_DECODER_VTABLE.get_or_init(|| Mutex::new(None))
+}
+
+/// Registers the native mobile OS video & audio decoder callbacks from Swift (iPadOS `AVFoundation`)
+/// or Kotlin/JNI (Android `MediaExtractor` + `MediaCodec`).
+#[unsafe(no_mangle)]
+pub extern "C" fn twg_mobile_register_video_decoder(
+    probe_cb: MobileVideoProbeCallback,
+    open_cb: MobileVideoOpenCallback,
+    read_cb: MobileVideoReadFrameCallback,
+    close_cb: MobileVideoCloseCallback,
+    audio_pcm_cb: MobileAudioExtractPcmCallback,
+) {
+    if let Ok(mut guard) = video_decoder_slot().lock() {
+        *guard = Some(NativeVideoDecoderVtable {
+            probe: probe_cb,
+            open: open_cb,
+            read_frame: read_cb,
+            close: close_cb,
+            extract_audio_pcm: audio_pcm_cb,
+        });
+    }
+}
+
+/// Returns `true` if a native OS hardware video/audio decoder bridge has been registered
+/// (iPadOS AVFoundation or Android MediaCodec).
+pub fn native_media_decoder_available() -> bool {
+    video_decoder_slot()
+        .lock()
+        .ok()
+        .is_some_and(|g| g.is_some())
+}
+
+/// Probes video dimensions, FPS, duration, and audio presence via the registered native OS decoder.
+pub fn native_probe_video(path: &Path) -> Option<NativeVideoProbe> {
+    let vtable = video_decoder_slot().lock().ok().and_then(|g| *g)?;
+    let path_str = path.to_str()?;
+    let c_path = CString::new(path_str).ok()?;
+    let mut probe = NativeVideoProbe::default();
+    let ok = (vtable.probe)(c_path.as_ptr(), &mut probe);
+    if ok && probe.ok {
+        Some(probe)
+    } else {
+        None
+    }
+}
+
+const MAX_EXTRACTED_PCM_BYTES: usize = 64 * 1024 * 1024; // ~6 minutes @ 44.1kHz stereo s16le
+
+extern "C" fn append_pcm_bytes(user_data: *mut c_void, data: *const u8, len: usize) {
+    if user_data.is_null() || data.is_null() || len == 0 {
+        return;
+    }
+    let out = unsafe { &mut *(user_data as *mut Vec<u8>) };
+    let remaining = MAX_EXTRACTED_PCM_BYTES.saturating_sub(out.len());
+    let to_copy = len.min(remaining);
+    if to_copy > 0 {
+        let slice = unsafe { std::slice::from_raw_parts(data, to_copy) };
+        out.extend_from_slice(slice);
+    }
+}
+
+/// Extracts decoded signed 16-bit little-endian PCM audio (`44100 Hz`, `2 channels`) from a video
+/// or audio file using the registered native OS decoder (`AVAssetReader` / `MediaCodec`).
+pub fn native_extract_audio_pcm_s16le_44100_stereo(path: &Path, start_sec: f32) -> Option<Vec<u8>> {
+    let vtable = video_decoder_slot().lock().ok().and_then(|g| *g)?;
+    let path_str = path.to_str()?;
+    let c_path = CString::new(path_str).ok()?;
+    let mut pcm = Vec::<u8>::new();
+    let ok = (vtable.extract_audio_pcm)(
+        c_path.as_ptr(),
+        (start_sec.max(0.0)) as f64,
+        append_pcm_bytes,
+        (&mut pcm as *mut Vec<u8>).cast::<c_void>(),
+    );
+    if ok && !pcm.is_empty() {
+        // Ensure frame alignment (4 bytes per 16-bit stereo sample frame)
+        let aligned = pcm.len() - (pcm.len() % 4);
+        pcm.truncate(aligned);
+        if pcm.is_empty() { None } else { Some(pcm) }
+    } else {
+        None
+    }
+}
+
+/// RAII handle to an active native OS pull-based video frame decoder stream.
+/// Guarantees native decoder resources (`AVAssetReader` / `MediaCodec`) are released on drop.
+pub struct NativeVideoStream {
+    handle: u64,
+    vtable: NativeVideoDecoderVtable,
+}
+
+impl NativeVideoStream {
+    pub fn open(path: &Path, out_w: u32, out_h: u32, start_sec: f32) -> Option<Self> {
+        let vtable = video_decoder_slot().lock().ok().and_then(|g| *g)?;
+        let path_str = path.to_str()?;
+        let c_path = CString::new(path_str).ok()?;
+        let handle = (vtable.open)(c_path.as_ptr(), out_w, out_h, (start_sec.max(0.0)) as f64);
+        if handle == 0 {
+            return None;
+        }
+        Some(Self { handle, vtable })
+    }
+
+    /// Reads the next RGBA8 frame into `dst_rgba` (must have length `out_w * out_h * 4`).
+    /// Returns `Some(pts_sec)` when a frame was decoded, or `None` on EOF/error.
+    pub fn read_frame(&mut self, dst_rgba: &mut [u8]) -> Option<f64> {
+        let mut pts_sec = -1.0_f64;
+        let rc = (self.vtable.read_frame)(
+            self.handle,
+            dst_rgba.as_mut_ptr(),
+            dst_rgba.len(),
+            &mut pts_sec,
+        );
+        if rc == 1 { Some(pts_sec) } else { None }
+    }
+}
+
+impl Drop for NativeVideoStream {
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            (self.vtable.close)(self.handle);
+            self.handle = 0;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    static MOCK_CLOSES: AtomicUsize = AtomicUsize::new(0);
+    static MOCK_FRAMES_LEFT: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C" fn mock_probe(_path: *const c_char, out_probe: *mut NativeVideoProbe) -> bool {
+        unsafe {
+            *out_probe = NativeVideoProbe {
+                width: 1280,
+                height: 720,
+                fps: 30.0,
+                duration_sec: 12.5,
+                has_audio: true,
+                ok: true,
+            };
+        }
+        true
+    }
+
+    extern "C" fn mock_open(_path: *const c_char, _w: u32, _h: u32, _start: f64) -> u64 {
+        MOCK_FRAMES_LEFT.store(2, Ordering::SeqCst);
+        99
+    }
+
+    extern "C" fn mock_read(
+        handle: u64,
+        dst: *mut u8,
+        dst_len: usize,
+        out_pts: *mut f64,
+    ) -> i32 {
+        assert_eq!(handle, 99);
+        let left = MOCK_FRAMES_LEFT.load(Ordering::SeqCst);
+        if left == 0 {
+            return 0;
+        }
+        MOCK_FRAMES_LEFT.store(left - 1, Ordering::SeqCst);
+        let slice = unsafe { std::slice::from_raw_parts_mut(dst, dst_len) };
+        slice.fill(0xAB);
+        unsafe {
+            *out_pts = if left == 2 { 0.0 } else { 0.033 };
+        }
+        1
+    }
+
+    extern "C" fn mock_close(handle: u64) {
+        if handle == 99 {
+            MOCK_CLOSES.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    extern "C" fn mock_audio(
+        _path: *const c_char,
+        _start: f64,
+        sink: MobileBytesSinkCallback,
+        user_data: *mut c_void,
+    ) -> bool {
+        let sample_chunk: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+        sink(user_data, sample_chunk.as_ptr(), sample_chunk.len());
+        true
+    }
+
+    #[test]
+    fn native_media_decoder_bridge_roundtrips_probe_stream_audio_and_drop() {
+        let prev = video_decoder_slot().lock().unwrap().take();
+        MOCK_CLOSES.store(0, Ordering::SeqCst);
+
+        twg_mobile_register_video_decoder(
+            mock_probe,
+            mock_open,
+            mock_read,
+            mock_close,
+            mock_audio,
+        );
+        assert!(native_media_decoder_available());
+
+        let probe = native_probe_video(Path::new("demo.mp4")).expect("probe should succeed");
+        assert_eq!(probe.width, 1280);
+        assert_eq!(probe.height, 720);
+        assert!(probe.has_audio);
+
+        {
+            let mut stream =
+                NativeVideoStream::open(Path::new("demo.mp4"), 4, 4, 0.0).expect("open stream");
+            let mut buf = vec![0u8; 4 * 4 * 4];
+            assert_eq!(stream.read_frame(&mut buf), Some(0.0));
+            assert!(buf.iter().all(|&b| b == 0xAB));
+            assert_eq!(stream.read_frame(&mut buf), Some(0.033));
+            assert_eq!(stream.read_frame(&mut buf), None);
+        }
+        assert_eq!(MOCK_CLOSES.load(Ordering::SeqCst), 1);
+
+        let pcm = native_extract_audio_pcm_s16le_44100_stereo(Path::new("demo.mp4"), 0.0)
+            .expect("audio pcm");
+        assert_eq!(pcm, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+
+        // Restore previous state so other tests are unaffected
+        *video_decoder_slot().lock().unwrap() = prev;
     }
 }

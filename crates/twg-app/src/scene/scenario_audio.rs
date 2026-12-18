@@ -60,10 +60,15 @@ fn load_sound(path: PathBuf) -> LoadedSound {
     } else {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
-            return Err(
-                "Format suara ini belum didukung di tablet (gunakan MP3 / WAV / OGG / FLAC)."
-                    .into(),
-            );
+            let Some(pcm) =
+                crate::platform::native_extract_audio_pcm_s16le_44100_stereo(&path, 0.0)
+            else {
+                return Err(
+                    "Decoder audio native tidak dapat membaca format suara ini (gunakan MP3 / WAV / AAC / M4A / OGG / FLAC)."
+                        .into(),
+                );
+            };
+            super::media_preview::wrap_pcm_s16le_as_wav(&pcm, 44_100, 2)
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
