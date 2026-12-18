@@ -774,10 +774,7 @@ fn draw_operasi_form_modal(
                     let modal_w = (safe_rect.width() - 48.0).clamp(320.0, 520.0);
                     ui.set_min_width(modal_w.min(460.0));
                     ui.set_max_width(modal_w);
-                    egui::ScrollArea::vertical()
-                        .id_salt("operasi_form_modal_scroll")
-                        .max_height(max_body_h)
-                        .show(ui, |ui| {
+                    super::draw_keyboard_safe_modal_body(ui, "operasi_form_modal_scroll", max_body_h, |ui| {
 
                     let title = if editing_id.is_some() {
                         "Edit Operasi"
@@ -910,7 +907,6 @@ fn draw_operasi_form_modal(
                             }
                         });
                     });
-                    super::scroll_focused_ime_into_view(ui);
                     });
                 });
         });

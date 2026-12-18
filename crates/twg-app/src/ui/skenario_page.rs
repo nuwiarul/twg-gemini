@@ -2878,10 +2878,7 @@ fn draw_skenario_modals(ctx: &egui::Context, state: &mut AppState, api: &ApiClie
                             let modal_w = (safe_rect.width() - 48.0).clamp(320.0, 520.0);
                             ui.set_min_width(modal_w.min(460.0));
                             ui.set_max_width(modal_w);
-                            egui::ScrollArea::vertical()
-                                .id_salt("skenario_copy_modal_scroll")
-                                .max_height(max_body_h)
-                                .show(ui, |ui| {
+                            super::draw_keyboard_safe_modal_body(ui, "skenario_copy_modal_scroll", max_body_h, |ui| {
 
                             ui.label(
                                 egui::RichText::new("Salin Skenario & Seluruh Isinya")
@@ -3008,7 +3005,6 @@ fn draw_skenario_modals(ctx: &egui::Context, state: &mut AppState, api: &ApiClie
                                     },
                                 );
                             });
-                            super::scroll_focused_ime_into_view(ui);
                             });
                         });
                 });

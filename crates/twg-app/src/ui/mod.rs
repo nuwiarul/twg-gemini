@@ -528,8 +528,11 @@ pub fn egui_root_system(
         state.import_panel.close_preview();
     }
 
-    let bottom =
-        bottom_bar::draw_bottom_bar(&mut viewport_ui, &mut state, &tcam, &mut playback, &ws);
+    let bottom = if crate::platform::IS_MOBILE && kb_inset > 1.0 {
+        0.0
+    } else {
+        bottom_bar::draw_bottom_bar(&mut viewport_ui, &mut state, &tcam, &mut playback, &ws)
+    };
     let (left, right) = if playback.play_test_mode {
         // Play Skenario Mode: hide Editor panels (Layers, 3D Catalog, Basic Mesh, Inspector)
         // and show the dedicated Animation Player panel on the left.
@@ -1727,6 +1730,33 @@ pub fn scroll_focused_ime_into_view(ui: &mut egui::Ui) {
             ime_rect.expand2(egui::vec2(0.0, 28.0)),
             Some(egui::Align::Center),
         );
+    }
+}
+
+/// Wraps modal form contents in a bounded vertical `ScrollArea` **only** when the mobile
+/// virtual keyboard is open (or the viewport is very short). On Desktop and normal tablet
+/// screens, renders `body(ui)` directly with zero `ScrollArea` wrapping so `egui::Window`
+/// and `egui::Area` auto-size cleanly to their full form height.
+pub fn draw_keyboard_safe_modal_body(
+    ui: &mut egui::Ui,
+    scroll_id: &str,
+    max_body_h: f32,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    let kb_open = keyboard_safe_inset(ui.ctx()) > 1.0;
+    let short_screen = ui.ctx().viewport_rect().height() < 620.0;
+    if kb_open || short_screen {
+        egui::ScrollArea::vertical()
+            .id_salt(scroll_id)
+            .auto_shrink([false, true])
+            .min_scrolled_height(max_body_h.min(260.0))
+            .max_height(max_body_h)
+            .show(ui, |ui| {
+                body(ui);
+                scroll_focused_ime_into_view(ui);
+            });
+    } else {
+        body(ui);
     }
 }
 

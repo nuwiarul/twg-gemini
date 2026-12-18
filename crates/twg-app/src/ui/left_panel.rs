@@ -244,19 +244,47 @@ pub fn draw_left_panel(
 
             ui.add_space(6.0);
 
-            match state.left_tab {
-                LeftTab::Layers => draw_layers_tab(ui, state, tcam, playback, api),
-                LeftTab::Catalog => draw_catalog_tab(ui, state, tcam, playback, api),
-                LeftTab::BasicMesh => draw_basic_mesh_tab(ui, state, tcam, playback, api),
-                LeftTab::Animations => draw_animations_tab(ui, state, tcam, playback, api),
-                LeftTab::Import => crate::ui::import_panel::draw_import_tab(
-                    ui,
-                    state,
-                    tcam,
-                    playback,
-                    media_player,
-                    api,
-                ),
+            let kb_open = super::keyboard_safe_inset(ui.ctx()) > 1.0;
+            if kb_open {
+                egui::ScrollArea::vertical()
+                    .id_salt("editor_left_keyboard_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        match state.left_tab {
+                            LeftTab::Layers => draw_layers_tab(ui, state, tcam, playback, api),
+                            LeftTab::Catalog => draw_catalog_tab(ui, state, tcam, playback, api),
+                            LeftTab::BasicMesh => {
+                                draw_basic_mesh_tab(ui, state, tcam, playback, api)
+                            }
+                            LeftTab::Animations => {
+                                draw_animations_tab(ui, state, tcam, playback, api)
+                            }
+                            LeftTab::Import => crate::ui::import_panel::draw_import_tab(
+                                ui,
+                                state,
+                                tcam,
+                                playback,
+                                media_player,
+                                api,
+                            ),
+                        }
+                        super::scroll_focused_ime_into_view(ui);
+                    });
+            } else {
+                match state.left_tab {
+                    LeftTab::Layers => draw_layers_tab(ui, state, tcam, playback, api),
+                    LeftTab::Catalog => draw_catalog_tab(ui, state, tcam, playback, api),
+                    LeftTab::BasicMesh => draw_basic_mesh_tab(ui, state, tcam, playback, api),
+                    LeftTab::Animations => draw_animations_tab(ui, state, tcam, playback, api),
+                    LeftTab::Import => crate::ui::import_panel::draw_import_tab(
+                        ui,
+                        state,
+                        tcam,
+                        playback,
+                        media_player,
+                        api,
+                    ),
+                }
             }
         })
         .response
