@@ -389,7 +389,7 @@ pub fn camera_control_system(
         let no_active_edit_drag = !gizmo_state.is_dragging()
             && !poly_edit.is_dragging()
             && !route_edit.is_dragging()
-            && !terrain_sculpt.is_active()
+            && (!terrain_sculpt.is_active() || terrain_sculpt.touch_pan_mode)
             && state.dragging_catalog_entry.is_none()
             && state.dragging_basic_mesh.is_none()
             && state.dragging_terrain_preset.is_none();
@@ -482,7 +482,7 @@ pub fn camera_control_system(
         let no_active_edit_drag = !gizmo_state.is_dragging()
             && !poly_edit.is_dragging()
             && !route_edit.is_dragging()
-            && !terrain_sculpt.is_active()
+            && (!terrain_sculpt.is_active() || terrain_sculpt.touch_pan_mode)
             && state.dragging_catalog_entry.is_none()
             && state.dragging_basic_mesh.is_none()
             && state.dragging_terrain_preset.is_none();

@@ -27,6 +27,8 @@ fn terrain_card(
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.visuals_mut().indent_has_left_vline = false;
+            ui.spacing_mut().indent = 6.0;
             egui::CollapsingHeader::new(
                 egui::RichText::new(title)
                     .size(12.0)
@@ -316,9 +318,14 @@ pub fn draw_terrain_inspector_cards(
     let is_sculpting = terrain_sculpt.is_active_for(m.id);
     terrain_card(ui, "Pahat Terrain 3D (Sculpt Brush)", true, |ui| {
         ui.add_enabled_ui(editable, |ui| {
+            let is_mobile = crate::platform::IS_MOBILE;
             let toggle_btn = egui::Button::new(
                 egui::RichText::new(if is_sculpting {
-                    "Selesai Pahat Terrain (Esc)"
+                    if is_mobile {
+                        "Selesai Pahat Terrain"
+                    } else {
+                        "Selesai Pahat Terrain (Esc)"
+                    }
                 } else {
                     "Mulai Pahat Terrain 3D"
                 })
@@ -336,7 +343,7 @@ pub fn draw_terrain_inspector_cards(
             if ui
                 .add(toggle_btn)
                 .on_hover_text(
-                    "Aktifkan kuas pahat 3D langsung di permukaan terrain:\n• Drag Kiri: Pahat kontur\n• Tahan Shift: Balik Naik/Turun\n• [ / ]: Ubah radius kuas\n• Ctrl+Z: Undo",
+                    "Aktifkan kuas pahat 3D langsung di permukaan terrain:\n• 1 Jari / Drag Kiri: Pahat kontur\n• Shift / Tombol Balik: Balik Naik/Turun\n• [ / ] atau - / +: Ubah radius kuas\n• Ctrl+Z / Tombol Undo: Undo",
                 )
                 .clicked()
             {
@@ -345,11 +352,73 @@ pub fn draw_terrain_inspector_cards(
                     state.status_banner = Some("Keluar dari Mode Pahat Terrain.".into());
                 } else {
                     terrain_sculpt.active_terrain_id = Some(m.id);
-                    state.status_banner = Some(
+                    terrain_sculpt.touch_pan_mode = false;
+                    state.status_banner = Some(if is_mobile {
+                        "Mode Pahat Terrain aktif! Gosok terrain 1 jari untuk memahat, gunakan toolbar atas untuk Balik / Geser / Undo / Selesai."
+                            .into()
+                    } else {
                         "Mode Pahat Terrain aktif! Drag Kiri di permukaan terrain untuk memahat, Esc selesai."
-                            .into(),
-                    );
+                            .into()
+                    });
                 }
+            }
+
+            if is_sculpting {
+                ui.add_space(5.0);
+                ui.columns(2, |cols| {
+                    let can_invert = matches!(
+                        terrain_sculpt.brush,
+                        TerrainBrushKind::Raise | TerrainBrushKind::Lower
+                    );
+                    let inv_btn = egui::Button::new(
+                        egui::RichText::new(if terrain_sculpt.invert_brush && can_invert {
+                            "Balik Arah: ON"
+                        } else {
+                            "Balik Arah"
+                        })
+                        .size(10.5)
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                    )
+                    .fill(if terrain_sculpt.invert_brush && can_invert {
+                        egui::Color32::from_rgb(190, 24, 93)
+                    } else {
+                        egui::Color32::from_rgb(38, 49, 71)
+                    })
+                    .min_size(egui::vec2(cols[0].available_width(), 24.0));
+                    if cols[0]
+                        .add_enabled(can_invert, inv_btn)
+                        .on_hover_text("Balik arah Naik <-> Turun tanpa menekan Shift")
+                        .clicked()
+                    {
+                        terrain_sculpt.invert_brush = !terrain_sculpt.invert_brush;
+                    }
+
+                    let pan_btn = egui::Button::new(
+                        egui::RichText::new(if terrain_sculpt.touch_pan_mode {
+                            "1-Jari: Geser"
+                        } else {
+                            "1-Jari: Pahat"
+                        })
+                        .size(10.5)
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                    )
+                    .fill(if terrain_sculpt.touch_pan_mode {
+                        egui::Color32::from_rgb(2, 132, 199)
+                    } else {
+                        egui::Color32::from_rgb(5, 150, 105)
+                    })
+                    .min_size(egui::vec2(cols[1].available_width(), 24.0));
+                    if cols[1]
+                        .add(pan_btn)
+                        .on_hover_text("Ganti fungsi drag 1 jari antara Pahat Terrain dan Geser Peta")
+                        .clicked()
+                    {
+                        terrain_sculpt.touch_pan_mode = !terrain_sculpt.touch_pan_mode;
+                        terrain_sculpt.touch_active_id = None;
+                    }
+                });
             }
 
             ui.add_space(6.0);
@@ -446,7 +515,7 @@ pub fn draw_terrain_inspector_cards(
                 if cols[0]
                     .add_enabled(
                         can_undo,
-                        egui::Button::new("Undo (Ctrl+Z)")
+                        egui::Button::new(if is_mobile { "Undo" } else { "Undo (Ctrl+Z)" })
                             .min_size(egui::vec2(cols[0].available_width(), 24.0)),
                     )
                     .clicked()

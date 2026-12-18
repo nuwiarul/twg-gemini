@@ -8,7 +8,7 @@ use crate::{
         markers::MarkerWorldBounds, parse_hex_color, play_rts::PlayRtsState,
         playback::PlaybackOverrides, pointer_arrow::PointerArrowVisualPool,
         tactical_arrow::TacticalArrowVisualPool, terrain::TerrainPreset,
-        terrain_sculpt::TerrainSculptState,
+        terrain_sculpt::{TerrainBrushKind, TerrainSculptState},
     },
     state::{
         AnimRunStatus, AppState, DrawingBoardingKind, DrawingGateKind, DrawingStagingKind,
@@ -891,50 +891,266 @@ pub fn draw_terrain_drag_ghost(
     );
 }
 
-/// Top-left HUD pill shown while 3D Terrain Sculpt Brush mode is active in Plot Editor.
+/// Interactive floating HUD toolbar shown while 3D Terrain Sculpt Brush mode is active.
+/// Works seamlessly on both iPad/Android touchscreens (tap buttons for Brush, Balik, Radius,
+/// Pahat/Geser, Undo, Selesai) and Desktop (mouse + keyboard shortcuts).
+/// Returns its screen rect so touch input does not leak through to the 3D scene.
 pub fn draw_terrain_sculpt_hud(
     ctx: &egui::Context,
     clip_rect: egui::Rect,
-    sculpt: &TerrainSculptState,
-) {
-    if !sculpt.is_active() {
-        return;
-    }
-    let painter = ctx
-        .layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
-            egui::Id::new("twg_terrain_sculpt_hud"),
-        ))
-        .with_clip_rect(clip_rect);
+    state: &mut AppState,
+    sculpt: &mut TerrainSculptState,
+) -> Option<egui::Rect> {
+    let active_id = sculpt.active_terrain_id?;
+    let is_mobile = crate::platform::IS_MOBILE;
+    let btn_h = if is_mobile { 28.0 } else { 24.0 };
 
-    let elev_text = sculpt
-        .hover_world_pos
-        .map(|p| format!("  •  Elevasi: {:.1}m", p.y))
-        .unwrap_or_default();
-    let text = format!(
-        "MODE PAHAT TERRAIN: {}  •  Radius {:.0}m ([/])  •  Drag Kiri: Pahat  •  Shift: Balik  •  Ctrl+Z: Undo  •  Esc: Selesai{}",
-        sculpt.brush.label(),
-        sculpt.radius_m,
-        elev_text
-    );
-    let font = egui::FontId::proportional(11.5);
-    let text_col = egui::Color32::from_rgb(167, 243, 208);
-    let galley = painter.layout_no_wrap(text, font, text_col);
-    let pad = egui::vec2(10.0, 5.0);
-    let origin = clip_rect.left_top() + egui::vec2(12.0, 12.0);
-    let rect = egui::Rect::from_min_size(origin, galley.size() + pad * 2.0);
-    painter.rect_filled(
-        rect,
-        6.0,
-        egui::Color32::from_rgba_unmultiplied(6, 48, 38, 232),
-    );
-    painter.rect_stroke(
-        rect,
-        6.0,
-        egui::Stroke::new(1.2, egui::Color32::from_rgb(16, 185, 129)),
-        egui::StrokeKind::Inside,
-    );
-    painter.galley(rect.min + pad, galley, text_col);
+    let area_resp = egui::Area::new(egui::Id::new("twg_terrain_sculpt_hud"))
+        .order(egui::Order::Foreground)
+        .interactable(true)
+        .constrain_to(clip_rect)
+        .pivot(egui::Align2::CENTER_TOP)
+        .fixed_pos(egui::pos2(clip_rect.center().x, clip_rect.top() + 10.0))
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgba_unmultiplied(8, 28, 26, 240))
+                .stroke(egui::Stroke::new(
+                    1.3,
+                    if sculpt.touch_pan_mode {
+                        egui::Color32::from_rgb(56, 189, 248)
+                    } else {
+                        egui::Color32::from_rgb(16, 185, 129)
+                    },
+                ))
+                .corner_radius(8.0)
+                .inner_margin(egui::Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 5.0;
+
+                        // Row 1: Title, elevation readout, 1-finger mode toggle, Undo, Selesai
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let effective_label = match (sculpt.brush, sculpt.invert_brush) {
+                                (TerrainBrushKind::Raise, true) => "Turunkan (Balik)",
+                                (TerrainBrushKind::Lower, true) => "Naikkan (Balik)",
+                                (b, _) => b.label(),
+                            };
+                            ui.label(
+                                egui::RichText::new(format!("PAHAT: {effective_label}"))
+                                    .size(11.5)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(167, 243, 208)),
+                            );
+
+                            if let Some(pos) = sculpt.hover_world_pos {
+                                ui.label(
+                                    egui::RichText::new(format!("• {:.1}m", pos.y))
+                                        .size(10.5)
+                                        .color(egui::Color32::from_rgb(203, 213, 225)),
+                                );
+                            }
+
+                            // 1-Finger Mode toggle: Pahat vs Geser Peta (essential on iPad & Android)
+                            let pahat_btn = egui::Button::new(
+                                egui::RichText::new("Pahat")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(if !sculpt.touch_pan_mode {
+                                egui::Color32::from_rgb(5, 150, 105)
+                            } else {
+                                egui::Color32::from_rgb(30, 41, 59)
+                            })
+                            .min_size(egui::vec2(48.0, btn_h));
+                            if ui
+                                .add(pahat_btn)
+                                .on_hover_text("1 jari drag untuk memahat permukaan terrain")
+                                .clicked()
+                            {
+                                sculpt.touch_pan_mode = false;
+                            }
+
+                            let pan_btn = egui::Button::new(
+                                egui::RichText::new("Geser")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(if sculpt.touch_pan_mode {
+                                egui::Color32::from_rgb(2, 132, 199)
+                            } else {
+                                egui::Color32::from_rgb(30, 41, 59)
+                            })
+                            .min_size(egui::vec2(48.0, btn_h));
+                            if ui
+                                .add(pan_btn)
+                                .on_hover_text("1 jari drag untuk menggeser kamera peta tanpa memahat")
+                                .clicked()
+                            {
+                                sculpt.touch_pan_mode = true;
+                                sculpt.touch_active_id = None;
+                            }
+
+                            let can_undo = sculpt.can_undo_for(active_id);
+                            let undo_btn = egui::Button::new(
+                                egui::RichText::new("Undo")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(if can_undo {
+                                egui::Color32::from_rgb(51, 65, 85)
+                            } else {
+                                egui::Color32::from_rgb(24, 34, 53)
+                            })
+                            .min_size(egui::vec2(48.0, btn_h));
+                            if ui
+                                .add_enabled(can_undo, undo_btn)
+                                .on_hover_text("Batalkan 1 langkah pahat terakhir (Ctrl+Z)")
+                                .clicked()
+                            {
+                                sculpt.undo(state);
+                            }
+
+                            let done_btn = egui::Button::new(
+                                egui::RichText::new("Selesai")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(egui::Color32::from_rgb(185, 28, 28))
+                            .min_size(egui::vec2(58.0, btn_h));
+                            if ui
+                                .add(done_btn)
+                                .on_hover_text("Keluar dari Mode Pahat Terrain (Esc)")
+                                .clicked()
+                            {
+                                sculpt.stop();
+                                state.status_banner = Some("Keluar dari Mode Pahat Terrain.".into());
+                            }
+                        });
+
+                        // Row 2: Brush selector, Balik (Shift replacement), Radius -/+ ([/] replacement)
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            for (brush, short_lbl) in [
+                                (TerrainBrushKind::Raise, "Naik"),
+                                (TerrainBrushKind::Lower, "Turun"),
+                                (TerrainBrushKind::Smooth, "Halus"),
+                                (TerrainBrushKind::Flatten, "Rata"),
+                            ] {
+                                let active = sculpt.brush == brush;
+                                let b = egui::Button::new(
+                                    egui::RichText::new(short_lbl)
+                                        .size(10.5)
+                                        .strong()
+                                        .color(if active {
+                                            egui::Color32::WHITE
+                                        } else {
+                                            egui::Color32::from_rgb(203, 213, 225)
+                                        }),
+                                )
+                                .fill(if active {
+                                    egui::Color32::from_rgb(14, 116, 144)
+                                } else {
+                                    egui::Color32::from_rgb(28, 39, 58)
+                                })
+                                .min_size(egui::vec2(46.0, btn_h));
+                                if ui.add(b).on_hover_text(brush.hint()).clicked() {
+                                    sculpt.brush = brush;
+                                    if !matches!(brush, TerrainBrushKind::Raise | TerrainBrushKind::Lower)
+                                    {
+                                        sculpt.invert_brush = false;
+                                    }
+                                    sculpt.touch_pan_mode = false;
+                                }
+                            }
+
+                            // Balik toggle (replaces holding Shift on keyboard)
+                            let can_invert =
+                                matches!(sculpt.brush, TerrainBrushKind::Raise | TerrainBrushKind::Lower);
+                            let inv_btn = egui::Button::new(
+                                egui::RichText::new("Balik")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(if sculpt.invert_brush && can_invert {
+                                egui::Color32::from_rgb(190, 24, 93)
+                            } else {
+                                egui::Color32::from_rgb(38, 49, 71)
+                            })
+                            .min_size(egui::vec2(46.0, btn_h));
+                            if ui
+                                .add_enabled(can_invert, inv_btn)
+                                .on_hover_text("Balik arah pahat Naik <-> Turun (pengganti Shift)")
+                                .clicked()
+                            {
+                                sculpt.invert_brush = !sculpt.invert_brush;
+                            }
+
+                            // Radius stepper (replaces [ and ] keys)
+                            let minus_btn = egui::Button::new(
+                                egui::RichText::new("-")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(egui::Color32::from_rgb(38, 49, 71))
+                            .min_size(egui::vec2(26.0, btn_h));
+                            if ui
+                                .add(minus_btn)
+                                .on_hover_text("Perkecil radius kuas ([)")
+                                .clicked()
+                            {
+                                sculpt.radius_m = (sculpt.radius_m * 0.85).clamp(1.0, 150.0);
+                            }
+
+                            ui.label(
+                                egui::RichText::new(format!("R {:.0}m", sculpt.radius_m))
+                                    .size(10.5)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(186, 230, 253)),
+                            );
+
+                            let plus_btn = egui::Button::new(
+                                egui::RichText::new("+")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(egui::Color32::from_rgb(38, 49, 71))
+                            .min_size(egui::vec2(26.0, btn_h));
+                            if ui
+                                .add(plus_btn)
+                                .on_hover_text("Perbesar radius kuas (])")
+                                .clicked()
+                            {
+                                sculpt.radius_m = (sculpt.radius_m * 1.18).clamp(1.0, 150.0);
+                            }
+                        });
+
+                        let hint = if is_mobile {
+                            if sculpt.touch_pan_mode {
+                                "Mode Geser: 1 jari geser peta • 2 jari zoom/putar/tilt"
+                            } else {
+                                "1 jari gosok terrain untuk memahat • 2 jari zoom/putar/tilt"
+                            }
+                        } else {
+                            "Drag Kiri: Pahat • Shift/Balik: Balik • [/]: Radius • Ctrl+Z: Undo • Esc: Selesai"
+                        };
+                        ui.label(
+                            egui::RichText::new(hint)
+                                .size(9.5)
+                                .color(egui::Color32::from_rgb(148, 163, 184)),
+                        );
+                    });
+                });
+        });
+
+    Some(area_resp.response.rect)
 }
 
 /// Draws Play Skenario RTS marquee selection box and a compact bottom-center tactical status

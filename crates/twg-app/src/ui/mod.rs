@@ -137,9 +137,15 @@ pub fn egui_root_system(
         if !applied {
             ctx.all_styles_mut(|style| {
                 style.spacing.interact_size.y = style.spacing.interact_size.y.max(32.0);
-                style.spacing.button_padding = egui::vec2(10.0, 6.0);
-                style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-                style.spacing.scroll.bar_width = 12.0;
+                style.spacing.button_padding = egui::vec2(8.0, 6.0);
+                style.spacing.item_spacing = egui::vec2(6.0, 6.0);
+                // Clean iOS/Android-style floating scrollbars: zero idle vertical strip, sleek 6px while scrolling.
+                style.spacing.scroll.floating = true;
+                style.spacing.scroll.bar_width = 6.0;
+                style.spacing.scroll.floating_width = 0.0;
+                style.spacing.scroll.bar_inner_margin = 2.0;
+                style.spacing.scroll.bar_outer_margin = 1.0;
+                style.visuals.indent_has_left_vline = false;
             });
             ctx.data_mut(|d| d.insert_temp(style_init_id, true));
         }
@@ -650,18 +656,20 @@ pub fn egui_root_system(
     );
     draw_benchmark_overlay(ctx, center_rect, &mut bench, &state, &tcam);
 
-    draw_transform_gizmo(
-        ctx,
-        center_rect,
-        &state,
-        &playback,
-        &overrides,
-        &play_rts,
-        &gizmo_state,
-        &poly_edit,
-        &camera,
-        cam_gtf,
-    );
+    if !terrain_sculpt.is_active() {
+        draw_transform_gizmo(
+            ctx,
+            center_rect,
+            &state,
+            &playback,
+            &overrides,
+            &play_rts,
+            &gizmo_state,
+            &poly_edit,
+            &camera,
+            cam_gtf,
+        );
+    }
 
     overlays::draw_play_rts_overlay(ctx, center_rect, &state, &playback, &play_rts);
     if let Some(r) = overlays::draw_play_rts_control_panel(
@@ -679,18 +687,27 @@ pub fn egui_root_system(
     {
         ui_state.overlay_rects.push(r);
     }
-    if let Some(r) = overlays::draw_editor_touch_bar(
+    if !terrain_sculpt.is_active() {
+        if let Some(r) = overlays::draw_editor_touch_bar(
+            ctx,
+            center_rect,
+            &mut state,
+            &playback,
+            &mut poly_edit,
+            &mut route_edit,
+            &api,
+        ) {
+            ui_state.overlay_rects.push(r);
+        }
+    }
+    if let Some(r) = overlays::draw_terrain_sculpt_hud(
         ctx,
         center_rect,
         &mut state,
-        &playback,
-        &mut poly_edit,
-        &mut route_edit,
-        &api,
+        &mut terrain_sculpt,
     ) {
         ui_state.overlay_rects.push(r);
     }
-    overlays::draw_terrain_sculpt_hud(ctx, center_rect, &terrain_sculpt);
     overlays::draw_earthquake_hud(ctx, center_rect, &earthquake_pool, time.elapsed_secs());
     overlays::draw_wind_hud(
         ctx,

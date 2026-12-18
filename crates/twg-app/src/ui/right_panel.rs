@@ -145,14 +145,15 @@ pub fn draw_right_panel(
     let compact = viewport_ui.ctx().viewport_rect().width() < 1180.0;
     egui::Panel::right("editor_right_inspector")
         .resizable(true)
-        .default_size(if compact { 275.0 } else { 325.0 })
-        .min_size(if compact { 230.0 } else { 270.0 })
+        .show_separator_line(false)
+        .default_size(if compact { 285.0 } else { 325.0 })
+        .min_size(if compact { 240.0 } else { 270.0 })
         .max_size(if compact { 360.0 } else { 460.0 })
         .frame(
             egui::Frame::new()
                 .fill(egui::Color32::from_rgb(17, 23, 35))
                 .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(32, 44, 66)))
-                .inner_margin(egui::Margin::same(10)),
+                .inner_margin(egui::Margin::same(if compact { 8 } else { 10 })),
         )
         .show(viewport_ui, |ui| {
             // Inspector Title Header (Godot / Unity Style)
@@ -368,6 +369,8 @@ pub(super) fn inspector_card(
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.visuals_mut().indent_has_left_vline = false;
+            ui.spacing_mut().indent = 6.0;
             egui::CollapsingHeader::new(
                 egui::RichText::new(title)
                     .size(12.0)
@@ -23100,7 +23103,7 @@ fn draw_skenario_inspector(
                 ui.label("Base Layer:");
                 egui::ComboBox::from_id_salt("inspector_sk_layer")
                     .selected_text(state.active_base_layer.label())
-                    .width(155.0)
+                    .width((ui.available_width() - 4.0).clamp(100.0, 165.0))
                     .show_ui(ui, |ui| {
                         for &layer in allowed_layers {
                             ui.selectable_value(&mut state.active_base_layer, layer, layer.label());
@@ -23111,7 +23114,7 @@ fn draw_skenario_inspector(
                 ui.label("Skybox:");
                 egui::ComboBox::from_id_salt("inspector_sk_skybox")
                     .selected_text(state.active_skybox.label())
-                    .width(165.0)
+                    .width((ui.available_width() - 4.0).clamp(100.0, 165.0))
                     .show_ui(ui, |ui| {
                         ui.label(
                             egui::RichText::new("Tanpa Skybox")

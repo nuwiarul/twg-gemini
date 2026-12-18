@@ -34,10 +34,10 @@ impl TerrainBrushKind {
 
     pub fn hint(self) -> &'static str {
         match self {
-            Self::Raise => "Angkat kontur tanah (tahan Shift untuk menurunkan sementara)",
-            Self::Lower => "Gali lembah/cekungan (tahan Shift untuk menaikkan sementara)",
+            Self::Raise => "Angkat kontur tanah (Shift / tombol Balik untuk menurunkan)",
+            Self::Lower => "Gali lembah/cekungan (Shift / tombol Balik untuk menaikkan)",
             Self::Smooth => "Haluskan puncak atau tepian tajam",
-            Self::Flatten => "Ratakan area ke ketinggian titik klik atau target manual",
+            Self::Flatten => "Ratakan area ke ketinggian titik klik/sentuh atau target manual",
         }
     }
 
@@ -58,6 +58,12 @@ pub struct TerrainSculptState {
     pub radius_m: f32,
     pub strength: f32,
     pub falloff: f32,
+    /// Toggles Raise <-> Lower without holding Shift (essential for iPad / Android touchscreens).
+    pub invert_brush: bool,
+    /// On touchscreens, when `true`, 1-finger drag pans the map instead of sculpting.
+    pub touch_pan_mode: bool,
+    /// Active single-finger touch ID currently sculpting the terrain.
+    pub touch_active_id: Option<u64>,
     pub flatten_use_custom: bool,
     pub flatten_custom_height_m: f32,
     pub stroke_flatten_target_local_y: Option<f32>,
@@ -74,6 +80,9 @@ impl Default for TerrainSculptState {
             radius_m: 14.0,
             strength: 0.50,
             falloff: 0.65,
+            invert_brush: false,
+            touch_pan_mode: false,
+            touch_active_id: None,
             flatten_use_custom: false,
             flatten_custom_height_m: 0.0,
             stroke_flatten_target_local_y: None,
@@ -95,6 +104,9 @@ impl TerrainSculptState {
 
     pub fn stop(&mut self) {
         self.active_terrain_id = None;
+        self.invert_brush = false;
+        self.touch_pan_mode = false;
+        self.touch_active_id = None;
         self.is_stroking = false;
         self.hover_world_pos = None;
         self.stroke_flatten_target_local_y = None;
@@ -150,11 +162,39 @@ fn brush_falloff_weight(dist: f32, radius: f32, falloff: f32) -> f32 {
     0.5 * (1.0 + (u * PI).cos())
 }
 
+fn finalize_sculpt_stroke(
+    state: &mut AppState,
+    sculpt: &mut TerrainSculptState,
+    active_id: Uuid,
+) {
+    if !sculpt.is_stroking {
+        return;
+    }
+    sculpt.is_stroking = false;
+    sculpt.stroke_flatten_target_local_y = None;
+    if let Some(marker) = state.markers.iter_mut().find(|m| m.id == active_id)
+        && let Some(mut cfg) = parse_terrain_config(marker)
+    {
+        for v in &mut cfg.sculpt_offsets {
+            *v = (*v * 1000.0).round() / 1000.0;
+        }
+        write_terrain_config(marker, &cfg);
+        let updated = marker.clone();
+        if state.marker_edit.as_ref().is_some_and(|e| e.id == active_id) {
+            state.marker_edit = Some(updated);
+        }
+        state.dirty_marker_ids.insert(active_id);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn terrain_sculpt_system(
     time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse_buttons: Res<ButtonInput<MouseButton>>,
+    (keys, mouse_buttons, touches): (
+        Res<ButtonInput<KeyCode>>,
+        Res<ButtonInput<MouseButton>>,
+        Res<Touches>,
+    ),
     window: Single<&Window, With<PrimaryWindow>>,
     ui_state: Res<UiPointerState>,
     playback: Res<PlaybackState>,
@@ -210,36 +250,54 @@ pub fn terrain_sculpt_system(
         return;
     };
 
-    // Release stroke cleanly & quantize offsets to 3 decimals for compact JSON
-    if !mouse_buttons.pressed(MouseButton::Left) {
-        if sculpt.is_stroking {
-            sculpt.is_stroking = false;
-            sculpt.stroke_flatten_target_local_y = None;
-            if let Some(marker) = state.markers.iter_mut().find(|m| m.id == active_id)
-                && let Some(mut cfg) = parse_terrain_config(marker)
-            {
-                for v in &mut cfg.sculpt_offsets {
-                    *v = (*v * 1000.0).round() / 1000.0;
+    // Track single-finger touch stroke (iPad / Android):
+    // Handled outside `!ui_state.wants_pointer` because bevy_egui reports `wants_pointer == true`
+    // while idle after PointerGone; gated explicitly via `ui_state.touch_in_3d_viewport(pos)`.
+    let touch_count = touches.iter().count();
+    let mut active_touch_pos: Option<Vec2> = None;
+    if touch_count >= 2 || sculpt.touch_pan_mode {
+        // Multi-touch (pinch/twist/tilt) or explicit 1-finger pan mode -> yield to camera
+        sculpt.touch_active_id = None;
+    } else if touch_count == 1 {
+        if sculpt.touch_active_id.is_none() {
+            if let Some(t) = touches.iter_just_pressed().next() {
+                if ui_state.touch_in_3d_viewport(t.position()) {
+                    sculpt.touch_active_id = Some(t.id());
                 }
-                write_terrain_config(marker, &cfg);
-                let updated = marker.clone();
-                if state.marker_edit.as_ref().is_some_and(|e| e.id == active_id) {
-                    state.marker_edit = Some(updated);
-                }
-                state.dirty_marker_ids.insert(active_id);
             }
         }
+        if let Some(tid) = sculpt.touch_active_id {
+            if let Some(finger) = touches.get_pressed(tid) {
+                active_touch_pos = Some(finger.position());
+            } else {
+                sculpt.touch_active_id = None;
+            }
+        }
+    } else {
+        sculpt.touch_active_id = None;
     }
 
-    if ui_state.wants_pointer {
-        sculpt.hover_world_pos = None;
-        return;
+    let mouse_left_down = mouse_buttons.pressed(MouseButton::Left);
+
+    // Release stroke cleanly & quantize offsets to 3 decimals for compact JSON
+    if !mouse_left_down && active_touch_pos.is_none() {
+        finalize_sculpt_stroke(&mut state, &mut sculpt, active_id);
     }
 
-    let Some(cursor_px) = window.cursor_position() else {
-        sculpt.hover_world_pos = None;
-        return;
+    let (cursor_px, using_touch) = if let Some(tpos) = active_touch_pos {
+        (tpos, true)
+    } else {
+        if ui_state.wants_pointer {
+            sculpt.hover_world_pos = None;
+            return;
+        }
+        let Some(mpos) = window.cursor_position() else {
+            sculpt.hover_world_pos = None;
+            return;
+        };
+        (mpos, false)
     };
+
     let Ok(ray) = camera.viewport_to_world(cam_gtf, cursor_px) else {
         sculpt.hover_world_pos = None;
         return;
@@ -254,7 +312,8 @@ pub fn terrain_sculpt_system(
     let alt_held = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
     let space_held = !ui_state.wants_keyboard && keys.pressed(KeyCode::Space);
 
-    let effective_brush = match (sculpt.brush, shift_held) {
+    let inverted = shift_held ^ sculpt.invert_brush;
+    let effective_brush = match (sculpt.brush, inverted) {
         (TerrainBrushKind::Raise, true) => TerrainBrushKind::Lower,
         (TerrainBrushKind::Lower, true) => TerrainBrushKind::Raise,
         (b, _) => b,
@@ -301,8 +360,10 @@ pub fn terrain_sculpt_system(
         gizmos.line(hit_world, hit_world + Vec3::Y * pin_h, Color::WHITE);
     }
 
-    // Apply sculpt brush while Left Mouse Button is pressed (not Alt-orbiting or Space-panning)
-    if !alt_held && !space_held && mouse_buttons.pressed(MouseButton::Left) {
+    // Apply sculpt brush while Left Mouse Button is pressed (desktop) or 1-finger touch dragging (mobile)
+    let apply_stroke =
+        using_touch || (!sculpt.touch_pan_mode && !alt_held && !space_held && mouse_left_down);
+    if apply_stroke {
         let Some(entry) = terrain_cache.entries.get(&active_id).cloned() else {
             return;
         };
