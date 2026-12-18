@@ -514,8 +514,19 @@ pub fn egui_root_system(
         return Ok(());
     }
 
-    // Dedicated Scenario Plot Editor (hide top toolbar & editor panels during Play Skenario)
+    // Dedicated Scenario Plot Editor (hide top toolbar & editor panels during Play Skenario;
+    // also collapse top/bottom editor toolbars to 0px on iPad/Android while the docked virtual
+    // keyboard is open so Left/Right panels have full height above the keyboard.
+    // IMPORTANT: Keep Panel::top and Panel::bottom mounted as 0px placeholders instead of skipping
+    // them so `viewport_ui`'s auto-ID sequence never shifts (preserving TextEdit egui::Ids & focus!).
+    let hide_editor_chrome_for_kb = crate::platform::IS_MOBILE && kb_inset > 1.0;
     let top = if playback.play_test_mode {
+        0.0
+    } else if hide_editor_chrome_for_kb {
+        egui::Panel::top("plot_top_bar")
+            .frame(egui::Frame::NONE)
+            .exact_size(0.0)
+            .show(&mut viewport_ui, |_ui| {});
         0.0
     } else {
         topbar::draw_top_bar(
@@ -533,7 +544,11 @@ pub fn egui_root_system(
         state.import_panel.close_preview();
     }
 
-    let bottom = if crate::platform::IS_MOBILE && kb_inset > 1.0 {
+    let bottom = if hide_editor_chrome_for_kb {
+        egui::Panel::bottom("editor_bottom_timeline")
+            .frame(egui::Frame::NONE)
+            .exact_size(0.0)
+            .show(&mut viewport_ui, |_ui| {});
         0.0
     } else {
         bottom_bar::draw_bottom_bar(&mut viewport_ui, &mut state, &tcam, &mut playback, &ws)
@@ -1636,6 +1651,7 @@ struct KeyboardAvoidanceState {
     last_focused_id: Option<egui::Id>,
     last_kb_inset: f32,
     effective_kb_inset: f32,
+    last_ime_output: Option<egui::output::IMEOutput>,
     last_ime_rect: Option<egui::Rect>,
     auto_scroll_frames_left: u8,
     no_kb_streak: u8,
@@ -1760,8 +1776,8 @@ fn begin_mobile_keyboard_frame(ctx: &egui::Context, kb_inset: f32, pointer_down:
         let focus_changed = focused_id.is_some() && focused_id != st.last_focused_id;
         let kb_grew = kb_inset > st.last_kb_inset + 4.0;
         if kb_inset > 1.0 && !pointer_down && (focus_changed || kb_grew) {
-            // Allow 3 frames so ScrollArea layout & egui IME rect settle cleanly.
-            st.auto_scroll_frames_left = 3;
+            // Allow 5 frames so panel resize, ScrollArea layout & egui IME rect settle cleanly.
+            st.auto_scroll_frames_left = 5;
         } else if kb_inset <= 1.0 {
             st.auto_scroll_frames_left = 0;
         } else if !pointer_down && st.auto_scroll_frames_left > 0 {
@@ -1889,16 +1905,59 @@ struct KeyboardFrameGuard {
     dismiss_drawn: bool,
 }
 
+fn finalize_mobile_keyboard_ime(ctx: &egui::Context, usable_rect: egui::Rect) {
+    let wants_kb = ctx.egui_wants_keyboard_input();
+    let current_ime = ctx.output(|o| o.ime);
+    let id = keyboard_avoidance_id();
+
+    let preserved_ime = ctx.data_mut(|d| {
+        let mut st = d.get_temp::<KeyboardAvoidanceState>(id).unwrap_or_default();
+        let fallback_to_restore = if let Some(ime) = current_ime {
+            st.last_ime_output = Some(ime);
+            st.last_ime_rect = Some(ime.rect);
+            None
+        } else if wants_kb {
+            // CRITICAL: egui omits `output.ime` whenever a focused TextEdit is temporarily
+            // clipped outside its ScrollArea clip_rect (e.g. on frame 1 when usable_rect shrinks
+            // as the virtual keyboard slides up, before auto-scroll runs). If `output.ime` drops
+            // to None for even 1 frame, `bevy_egui::process_ime_system` calls
+            // `winit_window.set_ime_allowed(false)`, closing the OS keyboard and causing an
+            // infinite open/close oscillation loop! Preserve the last IMEOutput (or a safe
+            // fallback inside `usable_rect`) while focused.
+            Some(st.last_ime_output.unwrap_or_else(|| {
+                let fallback_rect =
+                    egui::Rect::from_center_size(usable_rect.center(), egui::vec2(180.0, 28.0));
+                egui::output::IMEOutput {
+                    purpose: egui::IMEPurpose::Normal,
+                    rect: fallback_rect,
+                    cursor_rect: egui::Rect::from_min_size(
+                        fallback_rect.min,
+                        egui::vec2(2.0, 24.0),
+                    ),
+                    should_interrupt_composition: false,
+                }
+            }))
+        } else {
+            st.last_ime_output = None;
+            st.last_ime_rect = None;
+            None
+        };
+        d.insert_temp(id, st);
+        fallback_to_restore
+    });
+
+    if let Some(ime) = preserved_ime {
+        ctx.output_mut(|o| {
+            if o.ime.is_none() {
+                o.ime = Some(ime);
+            }
+        });
+    }
+}
+
 impl Drop for KeyboardFrameGuard {
     fn drop(&mut self) {
-        // Record active egui TextEdit IME rect for next frame's auto-scroll check.
-        let ime_rect = self.ctx.output(|o| o.ime.map(|ime| ime.rect));
-        let id = keyboard_avoidance_id();
-        self.ctx.data_mut(|d| {
-            let mut st = d.get_temp::<KeyboardAvoidanceState>(id).unwrap_or_default();
-            st.last_ime_rect = ime_rect;
-            d.insert_temp(id, st);
-        });
+        finalize_mobile_keyboard_ime(&self.ctx, self.usable_rect);
 
         // Fill dark backdrop under the docked keyboard region so translucent keyboard corners stay clean.
         if self.kb_inset > 1.0 && self.usable_rect.max.y < self.screen_rect.max.y {
@@ -2102,6 +2161,132 @@ mod plot_exit_tests {
             Some(focused_before),
             "TextEdit must keep keyboard focus when virtual keyboard opens"
         );
+
+        crate::platform::twg_mobile_set_keyboard_inset(prev_inset);
+    }
+
+    #[test]
+    fn plot_editor_panels_keep_ime_output_and_focus_even_when_textedit_is_clipped_by_keyboard() {
+        let prev_inset = crate::platform::mobile_keyboard_inset_logical();
+        crate::platform::twg_mobile_set_keyboard_inset(0.0);
+
+        let ctx = egui::Context::default();
+        let mut marker_name = String::from("Unit 1");
+        let mut target_edit_id = None;
+
+        let make_input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1024.0, 768.0),
+            )),
+            ..Default::default()
+        };
+
+        // Pass 0..3: keyboard closed, focus a TextEdit placed low down (y ~ 540pt) in Right Panel
+        // and let it emit IMEOutput on Pass 2 before the virtual keyboard slides up.
+        for pass in 0..3 {
+            let mut out = ctx.run_ui(make_input(), |ui| {
+                let ctx = ui.ctx().clone();
+                let kb = effective_mobile_keyboard_inset(&ctx, false);
+                let usable = keyboard_safe_rect_for_inset(ctx.viewport_rect(), kb);
+                begin_mobile_keyboard_frame(&ctx, kb, false);
+                let mut vp = egui::Ui::new(
+                    ctx.clone(),
+                    "viewport".into(),
+                    egui::UiBuilder::new()
+                        .layer_id(egui::LayerId::background())
+                        .max_rect(usable),
+                );
+                egui::Panel::top("plot_top_bar").show(&mut vp, |ui| {
+                    ui.add_space(120.0);
+                });
+                egui::Panel::bottom("editor_bottom_timeline").show(&mut vp, |ui| {
+                    ui.label("Bottom");
+                });
+                egui::Panel::right("editor_right_inspector")
+                    .default_size(285.0)
+                    .show(&mut vp, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("godot_inspector_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.add_space(400.0);
+                                let r = ui.add(
+                                    egui::TextEdit::singleline(&mut marker_name)
+                                        .desired_width(f32::INFINITY),
+                                );
+                                if pass == 1 {
+                                    r.request_focus();
+                                    target_edit_id = Some(r.id);
+                                }
+                                ui.add_space(100.0);
+                                scroll_focused_ime_into_view(ui);
+                            });
+                    });
+                finalize_mobile_keyboard_ime(&ctx, usable);
+            });
+            out.textures_delta.clear();
+        }
+
+        let edit_id = target_edit_id.expect("edit id");
+        assert_eq!(ctx.memory(|m| m.focused()), Some(edit_id));
+
+        // Pass 3..6: virtual keyboard opens (380pt), collapsing top/bottom chrome to 0px placeholders
+        // and clipping y ~ 540pt before ScrollArea finishes scrolling. BOTH focus AND platform_output.ime MUST stay active!
+        crate::platform::twg_mobile_set_keyboard_inset(380.0);
+        for frame_idx in 0..4 {
+            let mut out = ctx.run_ui(make_input(), |ui| {
+                let ctx = ui.ctx().clone();
+                let kb = effective_mobile_keyboard_inset(&ctx, false);
+                let usable = keyboard_safe_rect_for_inset(ctx.viewport_rect(), kb);
+                begin_mobile_keyboard_frame(&ctx, kb, false);
+                let mut vp = egui::Ui::new(
+                    ctx.clone(),
+                    "viewport".into(),
+                    egui::UiBuilder::new()
+                        .layer_id(egui::LayerId::background())
+                        .max_rect(usable),
+                );
+                // Top and bottom bars collapsed to 0px placeholders while mobile keyboard is open
+                // (preserving `viewport_ui` auto-ID sequence so Left/Right panel TextEdits keep focus).
+                egui::Panel::top("plot_top_bar")
+                    .frame(egui::Frame::NONE)
+                    .exact_size(0.0)
+                    .show(&mut vp, |_ui| {});
+                egui::Panel::bottom("editor_bottom_timeline")
+                    .frame(egui::Frame::NONE)
+                    .exact_size(0.0)
+                    .show(&mut vp, |_ui| {});
+                egui::Panel::right("editor_right_inspector")
+                    .default_size(285.0)
+                    .show(&mut vp, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("godot_inspector_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.add_space(400.0);
+                                let r = ui.add(
+                                    egui::TextEdit::singleline(&mut marker_name)
+                                        .desired_width(f32::INFINITY),
+                                );
+                                assert_eq!(r.id, edit_id, "TextEdit ID must stay stable");
+                                ui.add_space(100.0);
+                                scroll_focused_ime_into_view(ui);
+                            });
+                    });
+                finalize_mobile_keyboard_ime(&ctx, usable);
+            });
+            assert!(
+                out.platform_output.ime.is_some(),
+                "frame {frame_idx}: platform_output.ime must stay Some so bevy_egui never closes the OS keyboard"
+            );
+            assert_eq!(
+                ctx.memory(|m| m.focused()),
+                Some(edit_id),
+                "frame {frame_idx}: TextEdit focus must stay intact"
+            );
+            out.textures_delta.clear();
+        }
 
         crate::platform::twg_mobile_set_keyboard_inset(prev_inset);
     }
