@@ -10,6 +10,7 @@ import android.provider.OpenableColumns
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -28,6 +29,7 @@ class MainActivity : GameActivity() {
     }
 
     private external fun nativeSetDataDir(path: String)
+    private external fun nativeSetKeyboardInset(logicalHeight: Float)
     private external fun nativeDeliverPickedFile(slotId: String, localPath: String)
 
     @Volatile
@@ -42,6 +44,15 @@ class MainActivity : GameActivity() {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSystemBars()
+
+        // Report real IME (virtual keyboard) height in logical dp to Rust so egui can keep
+        // focused TextEdit fields visible above the keyboard in edge-to-edge full-screen mode.
+        ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { view, insets ->
+            val imeBottomPx = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            val density = resources.displayMetrics.density.coerceAtLeast(1f)
+            nativeSetKeyboardInset(if (imeBottomPx > 0) imeBottomPx / density else 0f)
+            ViewCompat.onApplyWindowInsets(view, insets)
+        }
     }
 
     override fun onResume() {

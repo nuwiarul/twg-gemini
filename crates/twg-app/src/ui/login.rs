@@ -28,8 +28,11 @@ pub fn draw_login_screen(
                 .show(ui, |ui| {
                     let avail_w = ui.available_width();
                     let avail_h = ui.available_height();
+                    let kb_open = super::keyboard_safe_inset(ui.ctx()) > 1.0;
                     let has_logos = branding::has_logos();
-                    let top_pad = if state.show_server_settings {
+                    let top_pad = if kb_open {
+                        10.0
+                    } else if state.show_server_settings {
                         (avail_h * 0.04).max(16.0)
                     } else if has_logos {
                         (avail_h * 0.09).max(22.0)
@@ -269,6 +272,7 @@ pub fn draw_login_screen(
                     });
 
                     ui.add_space(24.0);
+                    super::scroll_focused_ime_into_view(ui);
                 });
         });
 }

@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
 };
 
@@ -14,6 +14,7 @@ pub const IS_MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 static MOBILE_DATA_DIR: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 static PENDING_PICKED_FILES: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
 static LAST_KEYBOARD_VISIBLE: AtomicBool = AtomicBool::new(false);
+static KEYBOARD_INSET_LOGICAL_BITS: AtomicU32 = AtomicU32::new(0);
 
 /// C-ABI callback signature invoked when Rust requests the native mobile host
 /// (Android Kotlin / iPadOS Swift) to open the OS file picker.
@@ -269,6 +270,39 @@ pub fn sync_soft_keyboard(wants_keyboard: bool) {
         && let Some(cb) = *guard
     {
         cb(wants_keyboard);
+    }
+}
+
+/// Called by the iPadOS (Swift `keyboardWillChangeFrameNotification`) or Android
+/// (Kotlin `WindowInsetsCompat.Type.ime()`) host whenever the on-screen virtual keyboard
+/// appears, resizes, or hides. `logical_height` is in logical points / dp matching egui.
+#[unsafe(no_mangle)]
+pub extern "C" fn twg_mobile_set_keyboard_inset(logical_height: f32) {
+    let clamped = if logical_height.is_finite() && logical_height > 0.0 {
+        logical_height.clamp(0.0, 2000.0)
+    } else {
+        0.0
+    };
+    KEYBOARD_INSET_LOGICAL_BITS.store(clamped.to_bits(), Ordering::Relaxed);
+}
+
+/// Current bottom height (in logical points / dp) occupied by the docked mobile virtual keyboard.
+/// Always `0.0` on desktop or when using a physical/floating keyboard that does not cover the bottom edge.
+pub fn mobile_keyboard_inset_logical() -> f32 {
+    f32::from_bits(KEYBOARD_INSET_LOGICAL_BITS.load(Ordering::Relaxed))
+}
+
+/// Forces the native mobile virtual keyboard to dismiss immediately.
+pub fn dismiss_soft_keyboard() {
+    if !IS_MOBILE {
+        return;
+    }
+    LAST_KEYBOARD_VISIBLE.store(false, Ordering::Relaxed);
+    twg_mobile_set_keyboard_inset(0.0);
+    if let Ok(guard) = keyboard_callback_slot().lock()
+        && let Some(cb) = *guard
+    {
+        cb(false);
     }
 }
 
@@ -564,5 +598,17 @@ mod tests {
 
         // Restore previous state so other tests are unaffected
         *video_decoder_slot().lock().unwrap() = prev;
+    }
+
+    #[test]
+    fn mobile_keyboard_inset_clamps_invalid_and_roundtrips() {
+        let prev = mobile_keyboard_inset_logical();
+        twg_mobile_set_keyboard_inset(-12.0);
+        assert_eq!(mobile_keyboard_inset_logical(), 0.0);
+        twg_mobile_set_keyboard_inset(f32::NAN);
+        assert_eq!(mobile_keyboard_inset_logical(), 0.0);
+        twg_mobile_set_keyboard_inset(342.5);
+        assert!((mobile_keyboard_inset_logical() - 342.5).abs() < 1e-4);
+        twg_mobile_set_keyboard_inset(prev);
     }
 }

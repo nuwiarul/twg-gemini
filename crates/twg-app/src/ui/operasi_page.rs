@@ -755,9 +755,12 @@ fn draw_operasi_form_modal(
     let mut close = false;
     let mut submit = false;
 
+    let safe_rect = super::keyboard_safe_rect(ctx);
+    let max_body_h = (safe_rect.height() - 64.0).max(160.0);
     egui::Area::new(egui::Id::new("operasi_form_modal"))
         .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .constrain_to(safe_rect)
+        .anchor(egui::Align2::CENTER_CENTER, super::modal_center_offset(ctx))
         .show(ctx, |ui| {
             egui::Frame::new()
                 .fill(egui::Color32::from_rgb(17, 24, 39))
@@ -768,8 +771,13 @@ fn draw_operasi_form_modal(
                 .corner_radius(10.0)
                 .inner_margin(egui::Margin::same(22))
                 .show(ui, |ui| {
-                    ui.set_min_width(460.0);
-                    ui.set_max_width(520.0);
+                    let modal_w = (safe_rect.width() - 48.0).clamp(320.0, 520.0);
+                    ui.set_min_width(modal_w.min(460.0));
+                    ui.set_max_width(modal_w);
+                    egui::ScrollArea::vertical()
+                        .id_salt("operasi_form_modal_scroll")
+                        .max_height(max_body_h)
+                        .show(ui, |ui| {
 
                     let title = if editing_id.is_some() {
                         "Edit Operasi"
@@ -901,6 +909,8 @@ fn draw_operasi_form_modal(
                                 close = true;
                             }
                         });
+                    });
+                    super::scroll_focused_ime_into_view(ui);
                     });
                 });
         });

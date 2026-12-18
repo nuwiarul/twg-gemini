@@ -394,12 +394,15 @@ fn draw_satker_modal(ctx: &egui::Context, state: &mut AppState, api: &ApiClientB
             let mut close = false;
             let mut submit = false;
 
+            let safe_rect = super::keyboard_safe_rect(ctx);
+            let max_body_h = (safe_rect.height() - 80.0).max(150.0);
             egui::Window::new(title)
                 .collapsible(false)
                 .resizable(false)
                 .order(egui::Order::Foreground)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                .fixed_size(egui::vec2(440.0, 0.0))
+                .constrain_to(safe_rect)
+                .anchor(egui::Align2::CENTER_CENTER, super::modal_center_offset(ctx))
+                .fixed_size(egui::vec2((safe_rect.width() - 40.0).clamp(300.0, 440.0), 0.0))
                 .frame(
                     egui::Frame::new()
                         .fill(egui::Color32::from_rgb(17, 24, 39))
@@ -411,6 +414,10 @@ fn draw_satker_modal(ctx: &egui::Context, state: &mut AppState, api: &ApiClientB
                         .inner_margin(egui::Margin::same(18)),
                 )
                 .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("satker_form_modal_scroll")
+                        .max_height(max_body_h)
+                        .show(ui, |ui| {
                     ui.label(
                         egui::RichText::new("Kode Satker *")
                             .size(12.0)
@@ -470,6 +477,8 @@ fn draw_satker_modal(ctx: &egui::Context, state: &mut AppState, api: &ApiClientB
                         {
                             close = true;
                         }
+                    });
+                    super::scroll_focused_ime_into_view(ui);
                     });
                 });
 

@@ -10,7 +10,7 @@ use jni::{
 use crate::platform::{
     MobileBytesSinkCallback, NativeVideoProbe, twg_mobile_deliver_picked_file,
     twg_mobile_register_file_picker, twg_mobile_register_keyboard_handler,
-    twg_mobile_register_video_decoder, twg_mobile_set_data_dir,
+    twg_mobile_register_video_decoder, twg_mobile_set_data_dir, twg_mobile_set_keyboard_inset,
 };
 
 /// Called from `MainActivity.onCreate` (Kotlin) before Bevy initializes.
@@ -28,6 +28,16 @@ pub extern "system" fn Java_id_twg_app_MainActivity_nativeSetDataDir<'local>(
             }
         }
     }
+}
+
+/// Called from `MainActivity` (Kotlin) whenever Android IME (virtual keyboard) insets change.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_id_twg_app_MainActivity_nativeSetKeyboardInset<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    logical_height: f32,
+) {
+    twg_mobile_set_keyboard_inset(logical_height);
 }
 
 /// Called from `MainActivity` (Kotlin) when the Android Storage Access Framework (SAF)

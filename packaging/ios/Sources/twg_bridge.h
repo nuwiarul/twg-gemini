@@ -26,6 +26,7 @@ typedef bool (*twg_audio_extract_pcm_cb_t)(const char *path, double start_sec, t
 
 void twg_ios_main(void);
 void twg_mobile_set_data_dir(const char *path);
+void twg_mobile_set_keyboard_inset(float logical_height);
 void twg_mobile_register_file_picker(twg_pick_file_cb_t cb);
 void twg_mobile_register_keyboard_handler(twg_keyboard_cb_t cb);
 void twg_mobile_register_orientation_handler(twg_orientation_cb_t cb);

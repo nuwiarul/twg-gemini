@@ -1170,6 +1170,7 @@ pub fn draw_skenario_form_screen(
                             close = true;
                         }
                     });
+                    super::scroll_focused_ime_into_view(ui);
                 });
         })
         .response
@@ -1177,7 +1178,7 @@ pub fn draw_skenario_form_screen(
         .width();
 
     let total_top = top_global + top_sub;
-    let screen_rect = ctx.viewport_rect();
+    let screen_rect = super::keyboard_safe_rect(ctx);
     let map_rect = egui::Rect::from_min_max(
         egui::pos2(left, total_top),
         egui::pos2(
@@ -2252,9 +2253,11 @@ fn draw_location_preset_manager_modal(
     let mut delete_id: Option<Uuid> = None;
     let mut submit_form = false;
 
+    let safe_rect = super::keyboard_safe_rect(ctx);
     egui::Area::new(egui::Id::new("location_preset_manager_modal"))
         .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .constrain_to(safe_rect)
+        .anchor(egui::Align2::CENTER_CENTER, super::modal_center_offset(ctx))
         .show(ctx, |ui| {
             egui::Frame::new()
                 .fill(egui::Color32::from_rgb(15, 23, 42))
@@ -2262,8 +2265,9 @@ fn draw_location_preset_manager_modal(
                 .corner_radius(10.0)
                 .inner_margin(egui::Margin::same(18))
                 .show(ui, |ui| {
-                    ui.set_min_width(860.0);
-                    ui.set_max_width(920.0);
+                    let modal_w = (safe_rect.width() - 48.0).clamp(520.0, 920.0);
+                    ui.set_min_width(modal_w.min(860.0));
+                    ui.set_max_width(modal_w);
 
                     // Modal header
                     ui.horizontal(|ui| {
@@ -2855,9 +2859,12 @@ fn draw_skenario_modals(ctx: &egui::Context, state: &mut AppState, api: &ApiClie
                 state.skenario_table.form_operasi_id = Some(sk.operasi_id);
             }
 
+            let safe_rect = super::keyboard_safe_rect(ctx);
+            let max_body_h = (safe_rect.height() - 64.0).max(160.0);
             egui::Area::new(egui::Id::new("skenario_copy_modal"))
                 .order(egui::Order::Foreground)
-                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .constrain_to(safe_rect)
+                .anchor(egui::Align2::CENTER_CENTER, super::modal_center_offset(ctx))
                 .show(ctx, |ui| {
                     egui::Frame::new()
                         .fill(egui::Color32::from_rgb(17, 24, 39))
@@ -2868,8 +2875,13 @@ fn draw_skenario_modals(ctx: &egui::Context, state: &mut AppState, api: &ApiClie
                         .corner_radius(10.0)
                         .inner_margin(egui::Margin::same(22))
                         .show(ui, |ui| {
-                            ui.set_min_width(460.0);
-                            ui.set_max_width(520.0);
+                            let modal_w = (safe_rect.width() - 48.0).clamp(320.0, 520.0);
+                            ui.set_min_width(modal_w.min(460.0));
+                            ui.set_max_width(modal_w);
+                            egui::ScrollArea::vertical()
+                                .id_salt("skenario_copy_modal_scroll")
+                                .max_height(max_body_h)
+                                .show(ui, |ui| {
 
                             ui.label(
                                 egui::RichText::new("Salin Skenario & Seluruh Isinya")
@@ -2996,6 +3008,8 @@ fn draw_skenario_modals(ctx: &egui::Context, state: &mut AppState, api: &ApiClie
                                     },
                                 );
                             });
+                            super::scroll_focused_ime_into_view(ui);
+                            });
                         });
                 });
 
@@ -3043,9 +3057,11 @@ fn draw_skenario_modals(ctx: &egui::Context, state: &mut AppState, api: &ApiClie
                 state.skenario_table.form_operasi_id = other_ops.first().map(|o| o.id);
             }
 
+            let safe_rect = super::keyboard_safe_rect(ctx);
             egui::Area::new(egui::Id::new("skenario_move_modal"))
                 .order(egui::Order::Foreground)
-                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .constrain_to(safe_rect)
+                .anchor(egui::Align2::CENTER_CENTER, super::modal_center_offset(ctx))
                 .show(ctx, |ui| {
                     egui::Frame::new()
                         .fill(egui::Color32::from_rgb(17, 24, 39))

@@ -32,6 +32,43 @@ private final class TwgIosBridge: NSObject, UIDocumentPickerDelegate {
             name: UIDevice.orientationDidChangeNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleKeyboardFrameChange(_:)),
+            name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleKeyboardWillHide(_:)),
+            name: UIResponder.keyboardWillHideNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleKeyboardFrameChange(_ notification: Notification) {
+        guard let userInfo = notification.userInfo,
+              let frameVal = userInfo[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+        else {
+            return
+        }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes.flatMap { $0.windows }.first(where: { $0.isKeyWindow })
+            ?? scenes.flatMap { $0.windows }.first
+        guard let window else { return }
+
+        let kbInWindow = window.convert(frameVal, from: nil)
+        let bounds = window.bounds
+        // Only treat docked bottom keyboards as a viewport inset; ignore floating iPad keyboards
+        // or off-screen frames so hardware/floating keyboard users keep full screen height.
+        let isDocked = kbInWindow.width >= bounds.width * 0.75
+            && kbInWindow.maxY >= bounds.maxY - 20.0
+        let overlap = isDocked ? max(0.0, bounds.maxY - kbInWindow.minY) : 0.0
+        twg_mobile_set_keyboard_inset(Float(overlap))
+    }
+
+    @objc private func handleKeyboardWillHide(_ notification: Notification) {
+        twg_mobile_set_keyboard_inset(0.0)
     }
 
     @objc private func handleAppOrientationTrigger() {

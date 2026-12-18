@@ -376,6 +376,7 @@ pub fn draw_profile_screen(
                         ui.add_space(gap);
                         draw_password_card(ui, state, &mut submit_password);
                     }
+                    super::scroll_focused_ime_into_view(ui);
                 });
         });
 

@@ -153,12 +153,23 @@ pub fn egui_root_system(
         crate::platform::sync_soft_keyboard(ctx.egui_wants_keyboard_input());
     }
     let screen_rect = ctx.viewport_rect();
+    let kb_inset = keyboard_safe_inset(ctx);
+    let usable_rect = keyboard_safe_rect(ctx);
+    begin_mobile_keyboard_frame(ctx, kb_inset);
+    let mut kb_guard = KeyboardFrameGuard {
+        ctx: ctx.clone(),
+        screen_rect,
+        usable_rect,
+        kb_inset,
+        dismiss_drawn: false,
+    };
+
     let mut viewport_ui = egui::Ui::new(
         ctx.clone(),
         "viewport".into(),
         egui::UiBuilder::new()
             .layer_id(egui::LayerId::background())
-            .max_rect(screen_rect),
+            .max_rect(usable_rect),
     );
 
     if state.screen == AppScreen::AppUpdate {
@@ -327,7 +338,7 @@ pub fn egui_root_system(
             insets.left,
             insets.right,
             insets.top,
-            insets.bottom,
+            insets.bottom + kb_inset,
         );
         ui_state.viewport_rect_logical = Some(center_rect);
 
@@ -362,7 +373,7 @@ pub fn egui_root_system(
             insets.left,
             insets.right,
             insets.top,
-            insets.bottom,
+            insets.bottom + kb_inset,
         );
         ui_state.viewport_rect_logical = Some(center_rect);
 
@@ -397,7 +408,7 @@ pub fn egui_root_system(
             insets.left,
             insets.right,
             insets.top,
-            insets.bottom,
+            insets.bottom + kb_inset,
         );
         ui_state.viewport_rect_logical = Some(center_rect);
 
@@ -571,8 +582,15 @@ pub fn egui_root_system(
         (l, r)
     };
 
-    let center_rect =
-        apply_camera_viewport(&mut camera, &window, screen_rect, left, right, top, bottom);
+    let center_rect = apply_camera_viewport(
+        &mut camera,
+        &window,
+        screen_rect,
+        left,
+        right,
+        top,
+        bottom + kb_inset,
+    );
     ui_state.viewport_rect_logical = Some(center_rect);
 
     // Temporary Center Viewport Preview for Plot Editor Import tab (3D Model / Texture / Sound / Video)
@@ -1048,6 +1066,11 @@ pub fn egui_root_system(
     draw_delete_entity_confirm_modal(ctx, &mut state, &mut poly_edit, &mut route_edit, &api);
     draw_plot_exit_confirm_modal(ctx, &mut commands, &mut state, &mut playback, &api, &ws);
     nav_bar::draw_about_version_modal(ctx, &mut state);
+
+    if let Some(r) = draw_mobile_keyboard_dismiss_bar(ctx, usable_rect, kb_inset) {
+        ui_state.overlay_rects.push(r);
+        kb_guard.dismiss_drawn = true;
+    }
 
     let has_modal = state.pending_delete_entity.is_some()
         || state.pending_plot_exit.is_some()
@@ -1594,6 +1617,203 @@ pub fn draw_panel_collapse_button(ui: &mut egui::Ui, is_left: bool, tooltip: &st
     )
     .on_hover_text(tooltip)
     .clicked()
+}
+
+// ---------------------------------------------------------------------------
+// Mobile Virtual Keyboard Avoidance Helpers (iPadOS & Android Tablet)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Default)]
+struct KeyboardAvoidanceState {
+    last_focused_id: Option<egui::Id>,
+    last_kb_inset: f32,
+    last_ime_rect: Option<egui::Rect>,
+    auto_scroll_frames_left: u8,
+}
+
+fn keyboard_avoidance_id() -> egui::Id {
+    egui::Id::new("twg_keyboard_avoidance_state")
+}
+
+/// Safe bottom inset (logical points / dp) currently occupied by the mobile virtual keyboard,
+/// clamped so at least `220pt` of usable UI always remains visible above the keyboard.
+pub fn keyboard_safe_inset(ctx: &egui::Context) -> f32 {
+    let raw = crate::platform::mobile_keyboard_inset_logical();
+    if raw <= 1.0 {
+        return 0.0;
+    }
+    let screen_h = ctx.viewport_rect().height();
+    let max_inset = (screen_h - 220.0).max(0.0);
+    raw.clamp(0.0, max_inset)
+}
+
+/// Visible logical screen rectangle above the docked mobile virtual keyboard.
+/// Equals `ctx.viewport_rect()` when no docked keyboard is covering the bottom of the screen.
+pub fn keyboard_safe_rect(ctx: &egui::Context) -> egui::Rect {
+    let screen = ctx.viewport_rect();
+    let inset = keyboard_safe_inset(ctx);
+    if inset <= 1.0 {
+        screen
+    } else {
+        egui::Rect::from_min_max(
+            screen.min,
+            egui::pos2(screen.max.x, (screen.max.y - inset).max(screen.min.y + 220.0)),
+        )
+    }
+}
+
+/// Vertical anchor offset for centered modals (`Align2::CENTER_CENTER`) so they center cleanly
+/// inside [`keyboard_safe_rect`] when the mobile virtual keyboard is open.
+pub fn modal_center_offset(ctx: &egui::Context) -> egui::Vec2 {
+    let inset = keyboard_safe_inset(ctx);
+    if inset > 1.0 {
+        egui::vec2(0.0, -inset * 0.5)
+    } else {
+        egui::Vec2::ZERO
+    }
+}
+
+fn begin_mobile_keyboard_frame(ctx: &egui::Context, kb_inset: f32) {
+    let focused_id = ctx.memory(|m| m.focused());
+    let id = keyboard_avoidance_id();
+    ctx.data_mut(|d| {
+        let mut st = d.get_temp::<KeyboardAvoidanceState>(id).unwrap_or_default();
+        let focus_changed = focused_id.is_some() && focused_id != st.last_focused_id;
+        let kb_grew = kb_inset > st.last_kb_inset + 4.0;
+        if kb_inset > 1.0 && (focus_changed || kb_grew) {
+            // Allow 3 frames so ScrollArea layout & egui IME rect settle cleanly.
+            st.auto_scroll_frames_left = 3;
+        } else if kb_inset <= 1.0 {
+            st.auto_scroll_frames_left = 0;
+        } else if st.auto_scroll_frames_left > 0 {
+            st.auto_scroll_frames_left -= 1;
+        }
+        st.last_focused_id = focused_id;
+        st.last_kb_inset = kb_inset;
+        d.insert_temp(id, st);
+    });
+}
+
+/// Call inside any vertical `ScrollArea` body so that whenever a `TextEdit` inside that scroll
+/// area receives focus or the mobile virtual keyboard slides up, the scroll area automatically
+/// scrolls the active text field into clear view above the keyboard.
+pub fn scroll_focused_ime_into_view(ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let kb_inset = keyboard_safe_inset(&ctx);
+    if kb_inset <= 1.0 {
+        return;
+    }
+    // Keep extra scroll room at the bottom so the lowest TextEdit clears the floating "Selesai" pill.
+    ui.add_space(44.0);
+
+    let st = ctx
+        .data(|d| d.get_temp::<KeyboardAvoidanceState>(keyboard_avoidance_id()))
+        .unwrap_or_default();
+    if st.auto_scroll_frames_left == 0 {
+        return;
+    }
+    let Some(ime_rect) = st.last_ime_rect else {
+        return;
+    };
+    let usable = keyboard_safe_rect(&ctx);
+    // Only scroll the ScrollArea whose horizontal span actually owns the focused TextEdit.
+    let area_x = ui.max_rect().x_range();
+    if !area_x.contains(ime_rect.center().x) {
+        return;
+    }
+    let clip_top = ui.clip_rect().min.y;
+    if ime_rect.max.y > usable.max.y - 18.0 || ime_rect.min.y < clip_top + 8.0 {
+        ui.scroll_to_rect(
+            ime_rect.expand2(egui::vec2(0.0, 28.0)),
+            Some(egui::Align::Center),
+        );
+    }
+}
+
+/// Floating compact "Selesai" pill docked right above the mobile virtual keyboard so tablet users
+/// can dismiss the keyboard cleanly with 1 tap without accidentally tapping the 3D map.
+fn draw_mobile_keyboard_dismiss_bar(
+    ctx: &egui::Context,
+    usable_rect: egui::Rect,
+    kb_inset: f32,
+) -> Option<egui::Rect> {
+    if !crate::platform::IS_MOBILE {
+        return None;
+    }
+    if kb_inset <= 1.0 && !ctx.egui_wants_keyboard_input() {
+        return None;
+    }
+
+    let area_resp = egui::Area::new(egui::Id::new("twg_mobile_keyboard_dismiss_bar"))
+        .order(egui::Order::Tooltip)
+        .interactable(true)
+        .pivot(egui::Align2::RIGHT_BOTTOM)
+        .fixed_pos(egui::pos2(usable_rect.right() - 10.0, usable_rect.bottom() - 8.0))
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgba_unmultiplied(15, 23, 42, 242))
+                .stroke(egui::Stroke::new(1.2, egui::Color32::from_rgb(56, 189, 248)))
+                .corner_radius(7.0)
+                .inner_margin(egui::Margin::symmetric(6, 4))
+                .show(ui, |ui| {
+                    let btn = egui::Button::new(
+                        egui::RichText::new("Selesai")
+                            .size(11.5)
+                            .strong()
+                            .color(egui::Color32::WHITE),
+                    )
+                    .fill(egui::Color32::from_rgb(14, 116, 144))
+                    .min_size(egui::vec2(76.0, 28.0));
+                    if ui.add(btn).clicked() {
+                        ctx.memory_mut(|m| {
+                            if let Some(id) = m.focused() {
+                                m.surrender_focus(id);
+                            }
+                        });
+                        crate::platform::dismiss_soft_keyboard();
+                    }
+                });
+        });
+
+    Some(area_resp.response.rect)
+}
+
+struct KeyboardFrameGuard {
+    ctx: egui::Context,
+    screen_rect: egui::Rect,
+    usable_rect: egui::Rect,
+    kb_inset: f32,
+    dismiss_drawn: bool,
+}
+
+impl Drop for KeyboardFrameGuard {
+    fn drop(&mut self) {
+        // Record active egui TextEdit IME rect for next frame's auto-scroll check.
+        let ime_rect = self.ctx.output(|o| o.ime.map(|ime| ime.rect));
+        let id = keyboard_avoidance_id();
+        self.ctx.data_mut(|d| {
+            let mut st = d.get_temp::<KeyboardAvoidanceState>(id).unwrap_or_default();
+            st.last_ime_rect = ime_rect;
+            d.insert_temp(id, st);
+        });
+
+        // Fill dark backdrop under the docked keyboard region so translucent keyboard corners stay clean.
+        if self.kb_inset > 1.0 && self.usable_rect.max.y < self.screen_rect.max.y {
+            let kb_rect = egui::Rect::from_min_max(
+                egui::pos2(self.screen_rect.min.x, self.usable_rect.max.y),
+                self.screen_rect.max,
+            );
+            let painter = self.ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Background,
+                egui::Id::new("twg_mobile_keyboard_backdrop"),
+            ));
+            painter.rect_filled(kb_rect, 0.0, egui::Color32::from_rgb(10, 15, 24));
+        }
+
+        if !self.dismiss_drawn {
+            let _ = draw_mobile_keyboard_dismiss_bar(&self.ctx, self.usable_rect, self.kb_inset);
+        }
+    }
 }
 
 pub fn handle_close_requests(

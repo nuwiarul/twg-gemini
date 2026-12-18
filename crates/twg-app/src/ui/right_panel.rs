@@ -349,6 +349,7 @@ pub fn draw_right_panel(
 
                     ui.add_space(8.0);
                     draw_live_ops_section(ui, state, tcam, ws);
+                    super::scroll_focused_ime_into_view(ui);
                 });
         })
         .response
