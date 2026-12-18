@@ -149,13 +149,18 @@ pub fn egui_root_system(
             });
             ctx.data_mut(|d| d.insert_temp(style_init_id, true));
         }
-        // Keep Android / iPadOS on-screen virtual keyboard synchronized with focused egui text inputs.
-        crate::platform::sync_soft_keyboard(ctx.egui_wants_keyboard_input());
     }
+    let pointer_down = ctx.input(|i| i.pointer.any_down());
     let screen_rect = ctx.viewport_rect();
-    let kb_inset = keyboard_safe_inset(ctx);
-    let usable_rect = keyboard_safe_rect(ctx);
-    begin_mobile_keyboard_frame(ctx, kb_inset);
+    let kb_inset = effective_mobile_keyboard_inset(ctx, pointer_down);
+    let usable_rect = keyboard_safe_rect_for_inset(screen_rect, kb_inset);
+    begin_mobile_keyboard_frame(ctx, kb_inset, pointer_down);
+    if crate::platform::IS_MOBILE {
+        // Wait for finger release before opening the OS keyboard (prevents touch-up
+        // `clicked_elsewhere()` after layout shifts) and debounce closing across brief
+        // focus transitions (e.g. tapping from one TextEdit to another).
+        sync_mobile_soft_keyboard_debounced(ctx, ctx.egui_wants_keyboard_input(), pointer_down);
+    }
     let mut kb_guard = KeyboardFrameGuard {
         ctx: ctx.clone(),
         screen_rect,
@@ -1630,31 +1635,96 @@ pub fn draw_panel_collapse_button(ui: &mut egui::Ui, is_left: bool, tooltip: &st
 struct KeyboardAvoidanceState {
     last_focused_id: Option<egui::Id>,
     last_kb_inset: f32,
+    effective_kb_inset: f32,
     last_ime_rect: Option<egui::Rect>,
     auto_scroll_frames_left: u8,
+    no_kb_streak: u8,
 }
 
 fn keyboard_avoidance_id() -> egui::Id {
     egui::Id::new("twg_keyboard_avoidance_state")
 }
 
+/// Computes the frame's effective keyboard inset, holding steady while a finger is pressed
+/// so layout never shifts out from under an in-progress tap (which would trigger `clicked_elsewhere()`
+/// and immediately unfocus the `TextEdit`).
+fn effective_mobile_keyboard_inset(ctx: &egui::Context, pointer_down: bool) -> f32 {
+    let raw = crate::platform::mobile_keyboard_inset_logical();
+    let screen_h = ctx.viewport_rect().height();
+    let max_inset = (screen_h - 220.0).max(0.0);
+    let target = if raw <= 1.0 {
+        0.0
+    } else {
+        raw.clamp(0.0, max_inset)
+    };
+    let id = keyboard_avoidance_id();
+    let mut effective = target;
+    ctx.data_mut(|d| {
+        let mut st = d.get_temp::<KeyboardAvoidanceState>(id).unwrap_or_default();
+        if pointer_down {
+            effective = st.effective_kb_inset.clamp(0.0, max_inset);
+        } else {
+            st.effective_kb_inset = target;
+            effective = target;
+        }
+        d.insert_temp(id, st);
+    });
+    effective
+}
+
+fn sync_mobile_soft_keyboard_debounced(
+    ctx: &egui::Context,
+    wants_kb: bool,
+    pointer_down: bool,
+) {
+    let id = keyboard_avoidance_id();
+    let mut should_show = false;
+    let mut should_hide = false;
+    ctx.data_mut(|d| {
+        let mut st = d.get_temp::<KeyboardAvoidanceState>(id).unwrap_or_default();
+        if wants_kb {
+            st.no_kb_streak = 0;
+            // Open soft keyboard only once finger has lifted so the tap completes on the TextEdit.
+            if !pointer_down {
+                should_show = true;
+            }
+        } else if !pointer_down {
+            st.no_kb_streak = st.no_kb_streak.saturating_add(1);
+            // Debounce hiding for 8 frames (~130ms) so transient focus transfers between fields
+            // never cause the virtual keyboard to flicker shut.
+            if st.no_kb_streak >= 8 {
+                should_hide = true;
+            }
+        }
+        d.insert_temp(id, st);
+    });
+    if should_show {
+        crate::platform::sync_soft_keyboard(true);
+    } else if should_hide {
+        crate::platform::sync_soft_keyboard(false);
+    }
+}
+
 /// Safe bottom inset (logical points / dp) currently occupied by the mobile virtual keyboard,
 /// clamped so at least `220pt` of usable UI always remains visible above the keyboard.
 pub fn keyboard_safe_inset(ctx: &egui::Context) -> f32 {
-    let raw = crate::platform::mobile_keyboard_inset_logical();
-    if raw <= 1.0 {
-        return 0.0;
-    }
     let screen_h = ctx.viewport_rect().height();
     let max_inset = (screen_h - 220.0).max(0.0);
-    raw.clamp(0.0, max_inset)
+    let st_inset = ctx
+        .data(|d| d.get_temp::<KeyboardAvoidanceState>(keyboard_avoidance_id()))
+        .map(|s| s.effective_kb_inset);
+    if let Some(eff) = st_inset {
+        return if eff <= 1.0 { 0.0 } else { eff.clamp(0.0, max_inset) };
+    }
+    let raw = crate::platform::mobile_keyboard_inset_logical();
+    if raw <= 1.0 {
+        0.0
+    } else {
+        raw.clamp(0.0, max_inset)
+    }
 }
 
-/// Visible logical screen rectangle above the docked mobile virtual keyboard.
-/// Equals `ctx.viewport_rect()` when no docked keyboard is covering the bottom of the screen.
-pub fn keyboard_safe_rect(ctx: &egui::Context) -> egui::Rect {
-    let screen = ctx.viewport_rect();
-    let inset = keyboard_safe_inset(ctx);
+fn keyboard_safe_rect_for_inset(screen: egui::Rect, inset: f32) -> egui::Rect {
     if inset <= 1.0 {
         screen
     } else {
@@ -1663,6 +1733,12 @@ pub fn keyboard_safe_rect(ctx: &egui::Context) -> egui::Rect {
             egui::pos2(screen.max.x, (screen.max.y - inset).max(screen.min.y + 220.0)),
         )
     }
+}
+
+/// Visible logical screen rectangle above the docked mobile virtual keyboard.
+/// Equals `ctx.viewport_rect()` when no docked keyboard is covering the bottom of the screen.
+pub fn keyboard_safe_rect(ctx: &egui::Context) -> egui::Rect {
+    keyboard_safe_rect_for_inset(ctx.viewport_rect(), keyboard_safe_inset(ctx))
 }
 
 /// Vertical anchor offset for centered modals (`Align2::CENTER_CENTER`) so they center cleanly
@@ -1676,19 +1752,19 @@ pub fn modal_center_offset(ctx: &egui::Context) -> egui::Vec2 {
     }
 }
 
-fn begin_mobile_keyboard_frame(ctx: &egui::Context, kb_inset: f32) {
+fn begin_mobile_keyboard_frame(ctx: &egui::Context, kb_inset: f32, pointer_down: bool) {
     let focused_id = ctx.memory(|m| m.focused());
     let id = keyboard_avoidance_id();
     ctx.data_mut(|d| {
         let mut st = d.get_temp::<KeyboardAvoidanceState>(id).unwrap_or_default();
         let focus_changed = focused_id.is_some() && focused_id != st.last_focused_id;
         let kb_grew = kb_inset > st.last_kb_inset + 4.0;
-        if kb_inset > 1.0 && (focus_changed || kb_grew) {
+        if kb_inset > 1.0 && !pointer_down && (focus_changed || kb_grew) {
             // Allow 3 frames so ScrollArea layout & egui IME rect settle cleanly.
             st.auto_scroll_frames_left = 3;
         } else if kb_inset <= 1.0 {
             st.auto_scroll_frames_left = 0;
-        } else if st.auto_scroll_frames_left > 0 {
+        } else if !pointer_down && st.auto_scroll_frames_left > 0 {
             st.auto_scroll_frames_left -= 1;
         }
         st.last_focused_id = focused_id;
@@ -1733,10 +1809,12 @@ pub fn scroll_focused_ime_into_view(ui: &mut egui::Ui) {
     }
 }
 
-/// Wraps modal form contents in a bounded vertical `ScrollArea` **only** when the mobile
-/// virtual keyboard is open (or the viewport is very short). On Desktop and normal tablet
-/// screens, renders `body(ui)` directly with zero `ScrollArea` wrapping so `egui::Window`
-/// and `egui::Area` auto-size cleanly to their full form height.
+/// Wraps modal form contents in a permanent vertical `ScrollArea` with `auto_shrink([false, true])`.
+///
+/// Keeping the `ScrollArea` permanently in the widget tree is **essential** so `TextEdit` widgets
+/// inside modals keep identical `egui::Id`s when the mobile virtual keyboard opens or closes
+/// (avoiding focus loss / keyboard flicker), while `auto_shrink([false, true])` ensures the modal
+/// auto-sizes to its full natural form height on Desktop and idle tablets.
 pub fn draw_keyboard_safe_modal_body(
     ui: &mut egui::Ui,
     scroll_id: &str,
@@ -1745,19 +1823,14 @@ pub fn draw_keyboard_safe_modal_body(
 ) {
     let kb_open = keyboard_safe_inset(ui.ctx()) > 1.0;
     let short_screen = ui.ctx().viewport_rect().height() < 620.0;
-    if kb_open || short_screen {
-        egui::ScrollArea::vertical()
-            .id_salt(scroll_id)
-            .auto_shrink([false, true])
-            .min_scrolled_height(max_body_h.min(260.0))
-            .max_height(max_body_h)
-            .show(ui, |ui| {
-                body(ui);
-                scroll_focused_ime_into_view(ui);
-            });
-    } else {
-        body(ui);
-    }
+    egui::ScrollArea::new([false, kb_open || short_screen])
+        .id_salt(scroll_id)
+        .auto_shrink([false, true])
+        .max_height(max_body_h)
+        .show(ui, |ui| {
+            body(ui);
+            scroll_focused_ime_into_view(ui);
+        });
 }
 
 /// Floating compact "Selesai" pill docked right above the mobile virtual keyboard so tablet users
@@ -1897,5 +1970,139 @@ mod plot_exit_tests {
             .write_message(WindowCloseRequested { window });
         app.update();
         assert!(app.world().get_entity(window).is_err());
+    }
+
+    #[test]
+    fn keyboard_safe_modal_keeps_full_height_and_preserves_text_focus_across_keyboard_toggle() {
+        let prev_inset = crate::platform::mobile_keyboard_inset_logical();
+        crate::platform::twg_mobile_set_keyboard_inset(0.0);
+
+        let ctx = egui::Context::default();
+        let mut s1 = String::from("Admin");
+        let mut s2 = String::from("user");
+        let mut s3 = String::from("pass");
+        let mut first_edit_id = None;
+        let mut win_h_idle = 0.0_f32;
+
+        let make_input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+
+        // Pass 1 & 2: keyboard closed -> modal must auto-size to full form height (never collapse)
+        for pass in 0..2 {
+            let mut out = ctx.run_ui(make_input(), |ui| {
+                let ctx = ui.ctx().clone();
+                let kb = effective_mobile_keyboard_inset(&ctx, false);
+                begin_mobile_keyboard_frame(&ctx, kb, false);
+                let safe = keyboard_safe_rect(&ctx);
+                let max_h = (safe.height() - 80.0).max(150.0);
+                let modal_w = (safe.width() - 40.0).clamp(320.0, 470.0);
+                let resp = egui::Window::new("Tambah User Baru")
+                    .collapsible(false)
+                    .resizable(false)
+                    .constrain_to(safe)
+                    .anchor(egui::Align2::CENTER_CENTER, modal_center_offset(&ctx))
+                    .default_width(modal_w)
+                    .max_width(modal_w)
+                    .show(&ctx, |ui| {
+                        ui.set_width(modal_w - 36.0);
+                        draw_keyboard_safe_modal_body(ui, "test_modal_scroll", max_h, |ui| {
+                            ui.label("Nama Lengkap");
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut s1).desired_width(f32::INFINITY),
+                            );
+                            if pass == 1 {
+                                r.request_focus();
+                                first_edit_id = Some(r.id);
+                            }
+                            ui.add_space(10.0);
+                            ui.label("Username");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut s2).desired_width(f32::INFINITY),
+                            );
+                            ui.add_space(10.0);
+                            ui.label("Password");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut s3).desired_width(f32::INFINITY),
+                            );
+                            ui.add_space(14.0);
+                            let _ = ui.button("Simpan");
+                        });
+                    })
+                    .unwrap();
+                win_h_idle = resp.response.rect.height();
+            });
+            out.textures_delta.clear();
+        }
+
+        assert!(
+            win_h_idle >= 160.0,
+            "modal should expand to full form height when keyboard is closed, got {win_h_idle}"
+        );
+        let focused_before = first_edit_id.expect("edit id");
+        assert_eq!(ctx.memory(|m| m.focused()), Some(focused_before));
+
+        // Pass 3: simulate iPad/Android virtual keyboard opening (360pt)
+        crate::platform::twg_mobile_set_keyboard_inset(360.0);
+        let mut second_edit_id = None;
+        let mut win_h_kb = 0.0_f32;
+        let mut out = ctx.run_ui(make_input(), |ui| {
+            let ctx = ui.ctx().clone();
+            let kb = effective_mobile_keyboard_inset(&ctx, false);
+            begin_mobile_keyboard_frame(&ctx, kb, false);
+            let safe = keyboard_safe_rect(&ctx);
+            let max_h = (safe.height() - 80.0).max(150.0);
+            let modal_w = (safe.width() - 40.0).clamp(320.0, 470.0);
+            let resp = egui::Window::new("Tambah User Baru")
+                .collapsible(false)
+                .resizable(false)
+                .constrain_to(safe)
+                .anchor(egui::Align2::CENTER_CENTER, modal_center_offset(&ctx))
+                .default_width(modal_w)
+                .max_width(modal_w)
+                .show(&ctx, |ui| {
+                    ui.set_width(modal_w - 36.0);
+                    draw_keyboard_safe_modal_body(ui, "test_modal_scroll", max_h, |ui| {
+                        ui.label("Nama Lengkap");
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut s1).desired_width(f32::INFINITY),
+                        );
+                        second_edit_id = Some(r.id);
+                        ui.add_space(10.0);
+                        ui.label("Username");
+                        ui.add(egui::TextEdit::singleline(&mut s2).desired_width(f32::INFINITY));
+                        ui.add_space(10.0);
+                        ui.label("Password");
+                        ui.add(egui::TextEdit::singleline(&mut s3).desired_width(f32::INFINITY));
+                        ui.add_space(14.0);
+                        let _ = ui.button("Simpan");
+                    });
+                })
+                .unwrap();
+            win_h_kb = resp.response.rect.height();
+        });
+        out.textures_delta.clear();
+
+        assert!(
+            win_h_kb >= 140.0,
+            "modal should remain tall enough above keyboard, got {win_h_kb}"
+        );
+
+        assert_eq!(
+            second_edit_id,
+            Some(focused_before),
+            "TextEdit egui::Id must stay identical when virtual keyboard opens"
+        );
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(focused_before),
+            "TextEdit must keep keyboard focus when virtual keyboard opens"
+        );
+
+        crate::platform::twg_mobile_set_keyboard_inset(prev_inset);
     }
 }
