@@ -115,7 +115,7 @@ impl TileManager {
                     .build()
                     .expect("failed to build tile tokio runtime");
 
-                let client = reqwest::Client::builder()
+                let client = crate::platform::http_client_builder()
                     .user_agent("TacticalWallGameRust/0.1 (Desktop Map Renderer)")
                     .timeout(std::time::Duration::from_secs(12))
                     .build()

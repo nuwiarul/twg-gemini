@@ -23,6 +23,7 @@
         android:largeHeap="true"
         android:resizeableActivity="false"
         android:supportsRtl="true"
+        android:theme="@style/Theme.AppCompat.NoActionBar"
         android:usesCleartextTraffic="true">
 
         <activity

@@ -462,7 +462,7 @@ impl ApiClientBridge {
                     .build()
                     .expect("failed to build http tokio runtime");
 
-                let client = Client::builder()
+                let client = crate::platform::http_client_builder()
                     .timeout(std::time::Duration::from_secs(120))
                     .build()
                     .expect("failed to build reqwest client");

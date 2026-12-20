@@ -555,6 +555,24 @@ pub enum AccountMenuAction {
     OpenProfile,
     OpenAbout,
     Logout,
+    QuitApp,
+}
+
+/// Triggers the clean application exit flow (Desktop & Android Tablet only; no-op on iPadOS).
+/// When inside Plot Editor with unsaved changes, opens the existing unsaved-changes guard;
+/// otherwise opens the centered "Keluar Aplikasi" confirmation dialog.
+pub fn request_quit_app(state: &mut AppState) {
+    if !crate::platform::SUPPORTS_APP_EXIT_BUTTON {
+        return;
+    }
+    state.show_about_modal = false;
+    if state.screen == AppScreen::PlotSkenario
+        && (state.unsaved_change_count() > 0 || state.saving_pending_count > 0)
+    {
+        state.pending_plot_exit = Some(crate::state::PlotExit::QuitApp);
+    } else {
+        state.show_exit_app_modal = true;
+    }
 }
 
 pub fn perform_logout(state: &mut AppState, playback: &mut PlaybackState, ws: &WsClientBridge) {
@@ -562,6 +580,7 @@ pub fn perform_logout(state: &mut AppState, playback: &mut PlaybackState, ws: &W
     ws.send(WsOutCommand::Disconnect);
     state.screen = AppScreen::Login;
     state.show_about_modal = false;
+    state.show_exit_app_modal = false;
     state.offline_preview = false;
     state.auth_token = None;
     state.refresh_token = None;
@@ -575,6 +594,29 @@ pub fn perform_logout(state: &mut AppState, playback: &mut PlaybackState, ws: &W
     state.user_table.close_modal();
     state.import_panel.close_preview();
     state.ws_connected = false;
+}
+
+fn paint_power_icon(painter: &egui::Painter, center: egui::Pos2, radius: f32, color: egui::Color32) {
+    let stroke = egui::Stroke::new(1.5, color);
+    // Open circle arc (~270 deg) with gap at top
+    let segments = 14;
+    let start_angle = -std::f32::consts::FRAC_PI_2 + 0.55;
+    let end_angle = start_angle + std::f32::consts::TAU - 1.10;
+    let mut pts = Vec::with_capacity(segments + 1);
+    for i in 0..=segments {
+        let t = i as f32 / segments as f32;
+        let a = start_angle + (end_angle - start_angle) * t;
+        pts.push(egui::pos2(center.x + radius * a.cos(), center.y + radius * a.sin()));
+    }
+    painter.add(egui::Shape::line(pts, stroke));
+    // Vertical stem at the top
+    painter.line_segment(
+        [
+            egui::pos2(center.x, center.y - radius - 0.8),
+            egui::pos2(center.x, center.y - 0.5),
+        ],
+        stroke,
+    );
 }
 
 fn paint_user_avatar_icon(
@@ -987,6 +1029,54 @@ pub fn draw_account_menu_button(
                                 is_open = false;
                             }
                         }
+
+                        if crate::platform::SUPPORTS_APP_EXIT_BUTTON {
+                            ui.add_space(5.0);
+                            ui.separator();
+                            ui.add_space(5.0);
+
+                            let w = ui.available_width();
+                            let (qrect, qresp) =
+                                ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
+                            let qfill = if qresp.hovered() {
+                                egui::Color32::from_rgb(127, 29, 29)
+                            } else {
+                                egui::Color32::from_rgb(69, 10, 10)
+                            };
+                            ui.painter().rect_filled(qrect, 5.0, qfill);
+                            ui.painter().rect_stroke(
+                                qrect,
+                                5.0,
+                                egui::Stroke::new(1.0, egui::Color32::from_rgb(153, 27, 27)),
+                                egui::StrokeKind::Inside,
+                            );
+                            paint_power_icon(
+                                ui.painter(),
+                                egui::pos2(qrect.left() + 14.0, qrect.center().y),
+                                5.5,
+                                egui::Color32::from_rgb(252, 165, 165),
+                            );
+                            let qgalley = ui.painter().layout_no_wrap(
+                                "Keluar Aplikasi".into(),
+                                egui::FontId::proportional(11.5),
+                                egui::Color32::from_rgb(254, 226, 226),
+                            );
+                            ui.painter().galley(
+                                egui::pos2(
+                                    qrect.left() + 28.0,
+                                    qrect.center().y - qgalley.size().y * 0.5,
+                                ),
+                                qgalley,
+                                egui::Color32::from_rgb(254, 226, 226),
+                            );
+                            if qresp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                action = AccountMenuAction::QuitApp;
+                                is_open = false;
+                            }
+                        }
                     });
             });
 
@@ -1092,6 +1182,9 @@ pub fn draw_global_top_bar(
                         }
                         AccountMenuAction::Logout => {
                             perform_logout(state, playback, ws);
+                        }
+                        AccountMenuAction::QuitApp => {
+                            request_quit_app(state);
                         }
                         AccountMenuAction::None => {}
                     },

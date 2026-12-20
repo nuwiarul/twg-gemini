@@ -1,6 +1,8 @@
-# Panduan Deploy `twg-server` (VPS) & Packaging `twg-app` (Windows, Linux, macOS)
+# Panduan Deploy `twg-server` (VPS) & Packaging `twg-app` (Windows, Linux, macOS, Android Tablet, iPadOS)
 
-Dokumentasi lengkap untuk menjalankan **Tactical Wall Game 3D (`twg-server`)** secara production di VPS Linux dan memaketkan aplikasi desktop **`twg-app`** (Bevy 0.20 + `bevy_egui`) untuk **Windows**, **Linux**, dan **macOS**.
+Dokumentasi lengkap untuk menjalankan **Tactical Wall Game 3D (`twg-server`)** secara production di VPS Linux dan memaketkan aplikasi klien **`twg-app`** (Bevy 0.20 + `bevy_egui`) untuk **Windows**, **Linux**, **macOS**, **Android Tablet**, dan **iPadOS (iPad)**.
+
+> Ringkasan cepat khusus packaging seluruh platform tersedia juga di [`packaging/README.md`](../packaging/README.md).
 
 ## File Packaging & Deploy Siap Pakai di Repository
 
@@ -13,6 +15,8 @@ Dokumentasi lengkap untuk menjalankan **Tactical Wall Game 3D (`twg-server`)** s
 | **Windows (`.zip` + `.exe`)** | `packaging/windows/package-windows.ps1` & `twg-app.iss` | `powershell -ExecutionPolicy Bypass -File packaging/windows/package-windows.ps1 -ServerUrl https://twg.domain-anda.com` |
 | **Linux (`.tar.gz` / `.deb` / `.AppImage`)** | `packaging/linux/package-linux.sh`, `twg-app`, `twg-app.desktop` | `bash packaging/linux/package-linux.sh --server-url https://twg.domain-anda.com` |
 | **macOS (`.app` + `.dmg`)** | `packaging/macos/package-macos.sh`, `Info.plist`, `twg-app-launcher.sh` | `bash packaging/macos/package-macos.sh --arch universal --server-url https://twg.domain-anda.com` |
+| **Android Tablet (`.apk`)** | `packaging/android/package-android.bat` (Windows) & `package-android.sh` (macOS/Linux) | `packaging\android\package-android.bat --brand polda-bali --public-server-url https://twg.domain-anda.com --version 0.1.0` |
+| **iPadOS / iOS (`.ipa` / `.xcarchive`)** | `packaging/ios/package-ios.sh` & `project.yml` | `bash packaging/ios/package-ios.sh --brand polda-bali --public-server-url https://twg.domain-anda.com --team-id TEAMID` |
 | **CI/CD Multi-OS Otomatis** | `.github/workflows/release-app.yml` | Push tag `git tag v0.1.0 && git push origin v0.1.0` atau jalankan manual dari tab Actions |
 
 ---
@@ -450,7 +454,7 @@ sudo journalctl -u twg-server -n 30 --no-pager
 
 ---
 
-# Bagian 2 — Packaging `twg-app` (Windows, Linux, macOS)
+# Bagian 2 — Packaging `twg-app` (Windows, Linux, macOS, Android Tablet, iPadOS)
 
 ## 2.1 Hal Penting Sebelum Memaketkan `twg-app`
 
@@ -806,7 +810,114 @@ hdiutil create \
 
 ---
 
-## 2.5 Otomatisasi Build Multi-OS (GitHub Actions Matrix)
+## 2.5 Packaging untuk Android Tablet (`arm64-v8a` Release `.apk`)
+
+Build Android Tablet dapat dijalankan di **Windows**, **macOS**, maupun **Linux**. Aplikasi Android menggunakan kontrol sentuh penuh, orientasi terkunci **Landscape**, serta decoder video/audio **Native `MediaExtractor` + `MediaCodec`** (tidak perlu menyertakan `ffmpeg`/`ffprobe`).
+
+### Prasyarat Build Android (1× Setup)
+1. **Android SDK (API 35) & Android NDK (disarankan r27, mis. `27.0.12077973`)** via Android Studio *SDK Manager*.
+2. **JDK 17 atau JDK 21** (pastikan `JAVA_HOME` mengarah ke JDK 17/21 agar kompatibel dengan Gradle 8.x).
+3. **Gradle 8.x** (atau `./gradlew` / cache Gradle wrapper).
+4. **Rust Android target & `cargo-ndk`**:
+   ```bash
+   rustup target add aarch64-linux-android
+   rustup target add x86_64-linux-android   # opsional, untuk testing native di Emulator x86_64
+   cargo install cargo-ndk
+   ```
+
+### 1. Siapkan `local.properties` & `keystore.properties` (Gitignored)
+Salin file contoh di folder `packaging/android/`:
+
+- **`packaging/android/local.properties`** (salin dari `local.properties.example`):
+  ```properties
+  # Contoh Windows (escape : dan \):
+  sdk.dir=C\:\\Users\\YOUR_USERNAME\\AppData\\Local\\Android\\Sdk
+  ndk.version=27.0.12077973
+  ```
+- **`packaging/android/keystore.properties`** (salin dari `keystore.properties.example`):
+  ```properties
+  storeFile=/path/to/release.jks
+  storePassword=PASSWORD_KEYSTORE
+  keyAlias=ALIAS_KEY
+  keyPassword=PASSWORD_KEY
+  ```
+  > Kedua file tersebut sudah masuk `.gitignore` sehingga kredensial keystore tidak akan pernah ter-commit ke Git. Variabel environment `TWG_ANDROID_KEYSTORE_PATH`, `TWG_ANDROID_KEYSTORE_PASSWORD`, `TWG_ANDROID_KEY_ALIAS`, dan `TWG_ANDROID_KEY_PASSWORD` dapat digunakan untuk override di CI/CD.
+
+### 2. Build Release APK
+
+**Di Windows:**
+```bat
+packaging\android\package-android.bat ^
+  --brand polda-bali ^
+  --public-server-url https://twg.domain-anda.com ^
+  --version 0.1.0 ^
+  --version-code 1
+```
+
+**Di macOS / Linux / Git Bash:**
+```bash
+bash packaging/android/package-android.sh \
+  --brand polda-bali \
+  --public-server-url https://twg.domain-anda.com \
+  --version 0.1.0 \
+  --version-code 1
+```
+
+Hasil: `dist/TWG-3D-<brand>-android-tablet-arm64-v<version>.apk` (sudah tersertakan `libtwg_app.so`, `libc++_shared.so`, ikon mipmap, dan tanda tangan release dari `keystore.properties`).
+
+> **Testing di Android Emulator (`x86_64`):** Tambahkan `--abi x86_64` (atau `--abi universal` untuk menggabungkan `arm64-v8a` + `x86_64`) agar APK berjalan native di emulator 64-bit seperti `Pixel_Tablet_API_34`:
+> ```bat
+> packaging\android\package-android.bat --brand polda-bali --version 0.1.0 --abi x86_64
+> adb install -r dist\TWG-3D-polda-bali-android-tablet-x86_64-v0.1.0.apk
+> ```
+
+Install ke tablet Android fisik via USB:
+```bash
+adb install -r dist/TWG-3D-polda-bali-android-tablet-arm64-v0.1.0.apk
+```
+
+---
+
+## 2.6 Packaging untuk iPadOS / iOS (iPad `arm64` — `.ipa` & `.xcarchive`)
+
+Build iPadOS wajib dijalankan di **macOS** dengan **Xcode 16+**. Aplikasi iPad dikunci ke **Landscape**, menggunakan Metal renderer + kontrol sentuh penuh, serta decoder video/audio **Native `AVFoundation`** (tanpa `ffmpeg`/`ffprobe`).
+
+### Prasyarat Build iPadOS di macOS
+```bash
+# 1. Pasang Xcode 16+ dari App Store lalu aktifkan Command Line Tools
+sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
+
+# 2. Pasang XcodeGen untuk menghasilkan project Xcode dari project.yml
+brew install xcodegen
+
+# 3. Pasang target Rust iOS arm64
+rustup target add aarch64-apple-ios
+```
+
+### 1. Build `.ipa` Signed (Development / Ad-Hoc / App Store Connect)
+Login akun Apple Developer di **Xcode → Settings → Accounts**, lalu jalankan dari root repo:
+
+```bash
+bash packaging/ios/package-ios.sh \
+  --brand polda-bali \
+  --public-server-url https://twg.domain-anda.com \
+  --version 0.1.0 \
+  --build-number 1 \
+  --bundle-id id.twg.app \
+  --team-id YOUR_APPLE_TEAM_ID \
+  --export-method development
+```
+- `--export-method` dapat bernilai `development`, `ad-hoc`, atau `app-store-connect`.
+- Output: `dist/TWG-3D-<brand>-ipad-arm64-v<version>.ipa`.
+
+### 2. Build Unsigned `.xcarchive` atau Jalankan Langsung dari Xcode
+Jika `--team-id` dikosongkan, script menghasilkan `dist/TWG-3D-<brand>-ipad-arm64-unsigned-v<version>.xcarchive.zip` dan `packaging/ios/TWG-3D-iPad.xcodeproj` yang dapat langsung dibuka di Xcode untuk signing & instalasi via kabel USB ke iPad.
+
+> Gunakan `--skip-rust` bila `target/aarch64-apple-ios/release/libtwg_app.a` sudah terbaru agar proses rebuild Xcode/signing jauh lebih cepat.
+
+---
+
+## 2.7 Otomatisasi Build Multi-OS (GitHub Actions Matrix)
 
 Jika Anda tidak memiliki ketiga OS secara fisik, simpan workflow berikut di `.github/workflows/release-app.yml` untuk build **Windows + Linux + macOS** otomatis setiap kali membuat tag `v*`:
 
@@ -899,3 +1010,5 @@ jobs:
 | Status `WS OFFLINE` di `twg-app` | Header WebSocket hilang di proxy | Pastikan blok `location /ws` di Nginx memiliki `proxy_http_version 1.1`, `Upgrade`, dan `Connection "upgrade"`. |
 | `twg-app` gagal simpan cache di macOS / Program Files | Folder instalasi read-only | Jalankan lewat wrapper script yang menyetel `TWG_LOCAL_ASSETS_DIR` & `cd` ke direktori data user (`%LOCALAPPDATA%`, `~/.local/share`, atau `~/Library/Application Support`). |
 | Dialog pilih file (Admin) tidak muncul di Linux | Portal GTK/XDG belum terpasang | Pasang `xdg-desktop-portal` + `xdg-desktop-portal-gtk` (atau `-kde`) di PC klien Linux. |
+| Build Android gagal `cargo-ndk not found` atau error versi Java | Target Rust Android / `cargo-ndk` belum dipasang atau `JAVA_HOME` menunjuk JDK 25+ | Jalankan `rustup target add aarch64-linux-android && cargo install cargo-ndk` dan set `JAVA_HOME` ke JDK 17 atau JDK 21. |
+| Video Billboard/Preview tidak bisa diputar di iPad atau Android | Format video tidak didukung decoder hardware native (mis. `.webm` di iPadOS) | Gunakan format standar **`.mp4` (H.264 / H.265 + AAC)** untuk kompatibilitas 100% di iPadOS (`AVFoundation`) dan Android (`MediaCodec`). |

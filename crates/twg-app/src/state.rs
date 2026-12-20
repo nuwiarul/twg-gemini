@@ -78,10 +78,11 @@ pub struct AppUpdateState {
     pub staging_dir: PathBuf,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlotExit {
     Page(AppScreen),
     Close(Entity),
+    QuitApp,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -2325,6 +2326,8 @@ pub struct AppState {
     pub viewport_shading: ViewportShadingMode,
     pub terrain_auto_snap: bool,
     pub show_about_modal: bool,
+    pub show_exit_app_modal: bool,
+    pub pending_app_exit: bool,
     /// Trackpad-friendly navigation (2-finger scroll pans map, pinch/Cmd+scroll zooms, Alt+drag orbits).
     /// Defaults to `true` on macOS and `false` on Windows/Linux; toggleable anytime in Topbar / Play Panel.
     pub trackpad_mode: bool,
@@ -2761,6 +2764,8 @@ impl AppState {
             viewport_shading: ViewportShadingMode::MaterialTexture,
             terrain_auto_snap: true,
             show_about_modal: false,
+            show_exit_app_modal: false,
+            pending_app_exit: false,
             trackpad_mode: cfg!(target_os = "macos"),
             active_base_layer: BaseLayer::Osm,
             active_map_mode: MapMode::Outdoor,

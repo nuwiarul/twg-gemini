@@ -368,6 +368,29 @@ fn draw_hidden_server_settings_section(
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if crate::platform::SUPPORTS_APP_EXIT_BUTTON {
+                let quit_resp = ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("Keluar")
+                            .size(10.0)
+                            .strong()
+                            .color(egui::Color32::from_rgb(248, 113, 113)),
+                    )
+                    .sense(egui::Sense::click()),
+                );
+                if quit_resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Tutup aplikasi")
+                    .clicked()
+                {
+                    crate::ui::nav_bar::request_quit_app(state);
+                }
+                ui.label(
+                    egui::RichText::new("•")
+                        .size(10.0)
+                        .color(egui::Color32::from_rgb(51, 65, 85)),
+                );
+            }
             ui.label(
                 egui::RichText::new(format!("v{}", branding::app_version()))
                     .size(10.0)

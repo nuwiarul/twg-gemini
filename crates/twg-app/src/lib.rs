@@ -20,7 +20,10 @@ use bevy::{
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use bevy::pbr::wireframe::WireframePlugin;
-use bevy_egui::{EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext};
+use bevy_egui::{
+    EguiGlobalSettings, EguiInputSet, EguiPlugin, EguiPreUpdateSet, EguiPrimaryContextPass,
+    PrimaryEguiContext, egui, input::EguiInputEvent,
+};
 use twg_shared::geo::GeoAnchor;
 
 use crate::{
@@ -299,10 +302,22 @@ pub fn run_app() {
     // Automatically check server & sync 3D models offline on every launch
     sync_bridge.send(AssetSyncCommand::SyncWithServer {
         server_url: initial_state.server_url.clone(),
-        local_root: assets_dir,
+        local_root: assets_dir.clone(),
     });
 
     let mut app = App::new();
+
+    #[cfg(target_os = "android")]
+    {
+        let disk_root = assets_dir.clone();
+        app.register_asset_source(
+            bevy::asset::io::AssetSourceId::Default,
+            bevy::asset::io::AssetSourceBuilder::new(move || {
+                Box::new(android_jni::AndroidDiskAssetReader::new(disk_root.clone()))
+            }),
+        );
+    }
+    let _ = assets_dir;
     app.insert_resource(ClearColor(Color::srgb(0.04, 0.06, 0.10)))
         .insert_resource(GlobalAmbientLight {
             color: Color::WHITE,
@@ -464,8 +479,20 @@ pub fn run_app() {
         PostUpdate,
         normalize_skinned_mesh_weights_system.before(bevy::asset::AssetEventSystems),
     )
+    .add_systems(
+        PreUpdate,
+        inject_mobile_text_input_system
+            .in_set(EguiPreUpdateSet::ProcessInput)
+            .in_set(EguiInputSet::ReadBevyMessages),
+    )
     .add_systems(Update, (ui::handle_close_requests, logging::sync_crash_context_system))
-    .add_systems(EguiPrimaryContextPass, egui_root_system);
+    .add_systems(
+        EguiPrimaryContextPass,
+        (
+            egui_root_system,
+            ui::exit_app_modal_and_shutdown_system.after(egui_root_system),
+        ),
+    );
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     app.add_systems(Update, (set_winit_window_icon_system, video_recorder_system));
@@ -476,6 +503,77 @@ pub fn run_app() {
     app.run();
 
     logging::mark_clean_shutdown();
+}
+
+/// Injects text & Backspace/Enter events bridged directly from Android `GameActivity`
+/// (`GameTextInput`) into `bevy_egui`, working around `winit` 0.30 dropping Android `TextEvent`.
+fn inject_mobile_text_input_system(
+    mut egui_input_writer: MessageWriter<EguiInputEvent>,
+    primary_egui: Query<Entity, With<PrimaryEguiContext>>,
+) {
+    let events = platform::take_mobile_text_events();
+    if events.is_empty() {
+        return;
+    }
+    let Ok(context) = primary_egui.single() else {
+        return;
+    };
+    for ev in events {
+        match ev {
+            platform::MobileTextEvent::Backspace(count) => {
+                for _ in 0..count {
+                    egui_input_writer.write(EguiInputEvent {
+                        context,
+                        event: egui::Event::Key {
+                            key: egui::Key::Backspace,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    });
+                    egui_input_writer.write(EguiInputEvent {
+                        context,
+                        event: egui::Event::Key {
+                            key: egui::Key::Backspace,
+                            physical_key: None,
+                            pressed: false,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    });
+                }
+            }
+            platform::MobileTextEvent::Text(text) => {
+                egui_input_writer.write(EguiInputEvent {
+                    context,
+                    event: egui::Event::Text(text),
+                });
+            }
+            platform::MobileTextEvent::Enter => {
+                egui_input_writer.write(EguiInputEvent {
+                    context,
+                    event: egui::Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                });
+                egui_input_writer.write(EguiInputEvent {
+                    context,
+                    event: egui::Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed: false,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                });
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "ios")]

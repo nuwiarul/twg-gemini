@@ -99,7 +99,7 @@ fn fetch_or_load_floor_plan(resolved_url: String) -> LoadedFloorPlanResult {
         .map_err(|e| format!("Runtime download gagal: {e}"))?;
 
     let bytes = rt.block_on(async move {
-        let client = reqwest::Client::builder()
+        let client = crate::platform::http_client_builder()
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| format!("HTTP client gagal: {e}"))?;

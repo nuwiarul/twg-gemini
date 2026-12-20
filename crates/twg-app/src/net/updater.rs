@@ -61,7 +61,7 @@ impl AppUpdaterBridge {
                     .build()
                     .expect("failed to build updater tokio runtime");
 
-                let client = Client::builder()
+                let client = crate::platform::http_client_builder()
                     .connect_timeout(Duration::from_secs(5))
                     .user_agent(format!(
                         "twg-app/{} ({})",

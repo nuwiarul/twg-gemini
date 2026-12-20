@@ -1115,7 +1115,7 @@ pub fn egui_root_system(
 
 fn draw_plot_exit_confirm_modal(
     ctx: &egui::Context,
-    commands: &mut Commands,
+    _commands: &mut Commands,
     state: &mut AppState,
     playback: &mut PlaybackState,
     api: &ApiClientBridge,
@@ -1309,8 +1309,8 @@ fn draw_plot_exit_confirm_modal(
         state.pending_plot_exit = None;
         match action {
             PlotExit::Page(page) => topbar::leave_plot(page, state, playback, api, ws),
-            PlotExit::Close(window) => {
-                commands.entity(window).try_despawn();
+            PlotExit::Close(_) | PlotExit::QuitApp => {
+                state.pending_app_exit = true;
             }
         }
     }
@@ -1985,17 +1985,171 @@ pub fn handle_close_requests(
     mut commands: Commands,
 ) {
     for request in requests.read() {
-        if primary.contains(request.window)
-            && state.screen == AppScreen::PlotSkenario
-            && (state.unsaved_change_count() > 0 || state.saving_pending_count > 0)
-        {
-            state
-                .pending_plot_exit
-                .get_or_insert(PlotExit::Close(request.window));
+        if primary.contains(request.window) {
+            if state.pending_app_exit {
+                continue;
+            }
+            if !crate::platform::IS_MOBILE {
+                // On desktop, clicking the window close (X) button goes through the same
+                // guarded exit flow as "Keluar Aplikasi": unsaved Plot Editor prompt when dirty,
+                // otherwise the confirmation dialog + clean WebSocket/playback/log shutdown.
+                nav_bar::request_quit_app(&mut state);
+            } else if state.screen == AppScreen::PlotSkenario
+                && (state.unsaved_change_count() > 0 || state.saving_pending_count > 0)
+            {
+                state
+                    .pending_plot_exit
+                    .get_or_insert(PlotExit::Close(request.window));
+            } else {
+                state.pending_app_exit = true;
+            }
         } else {
             commands.entity(request.window).try_despawn();
         }
     }
+}
+
+/// Draws the global "Keluar Aplikasi" confirmation modal across all screens and executes
+/// clean shutdown (playback stop, WebSocket disconnect, clean shutdown marker, Android
+/// `finishAndRemoveTask`, and Bevy `AppExit::Success`) once confirmed.
+#[allow(clippy::too_many_arguments)]
+pub fn exit_app_modal_and_shutdown_system(
+    mut contexts: EguiContexts,
+    mut state: ResMut<AppState>,
+    mut playback: ResMut<PlaybackState>,
+    mut play_rts: ResMut<PlayRtsState>,
+    ws: Res<WsClientBridge>,
+    mut ui_state: ResMut<UiPointerState>,
+    primary_windows: Query<Entity, With<PrimaryWindow>>,
+    mut commands: Commands,
+    mut app_exit: MessageWriter<bevy::app::AppExit>,
+) -> Result {
+    if state.show_exit_app_modal && !state.pending_app_exit {
+        let ctx = contexts.ctx_mut()?;
+        ui_state.modal_or_drag_active = true;
+        ui_state.wants_pointer = true;
+        ui_state.wants_keyboard = true;
+
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.show_exit_app_modal = false;
+        } else {
+            nav_bar::draw_modal_backdrop(ctx, "exit_app_confirm_backdrop");
+
+            let mut confirm = false;
+            let mut cancel = false;
+
+            egui::Window::new("Keluar Aplikasi")
+                .id(egui::Id::new("twg_exit_app_confirm_modal"))
+                .collapsible(false)
+                .resizable(false)
+                .title_bar(false)
+                .order(egui::Order::Tooltip)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .fixed_size(egui::vec2(380.0, 0.0))
+                .frame(
+                    egui::Frame::new()
+                        .fill(egui::Color32::from_rgb(17, 24, 39))
+                        .stroke(egui::Stroke::new(1.5, egui::Color32::from_rgb(185, 28, 28)))
+                        .corner_radius(10.0)
+                        .inner_margin(egui::Margin::same(18))
+                        .shadow(egui::Shadow {
+                            offset: [0, 8],
+                            blur: 24,
+                            spread: 0,
+                            color: egui::Color32::from_black_alpha(150),
+                        }),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        egui::Frame::new()
+                            .fill(egui::Color32::from_rgb(127, 29, 29))
+                            .corner_radius(4.0)
+                            .inner_margin(egui::Margin::symmetric(7, 2))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new("KELUAR")
+                                        .size(10.0)
+                                        .strong()
+                                        .color(egui::Color32::from_rgb(254, 202, 202)),
+                                );
+                            });
+                        ui.label(
+                            egui::RichText::new("Keluar Aplikasi")
+                                .size(15.0)
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        );
+                    });
+
+                    ui.add_space(10.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Apakah Anda yakin ingin menutup {}?",
+                            crate::branding::app_title()
+                        ))
+                        .size(12.5)
+                        .color(egui::Color32::from_rgb(203, 213, 225)),
+                    );
+
+                    ui.add_space(16.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let quit_btn = egui::Button::new(
+                            egui::RichText::new("Ya, Keluar")
+                                .size(12.0)
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(egui::Color32::from_rgb(185, 28, 28))
+                        .min_size(egui::vec2(104.0, 30.0));
+                        if ui
+                            .add(quit_btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            confirm = true;
+                        }
+
+                        let cancel_btn = egui::Button::new(
+                            egui::RichText::new("Batal")
+                                .size(12.0)
+                                .color(egui::Color32::from_rgb(226, 232, 240)),
+                        )
+                        .fill(egui::Color32::from_rgb(30, 41, 59))
+                        .min_size(egui::vec2(84.0, 30.0));
+                        if ui
+                            .add(cancel_btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            cancel = true;
+                        }
+                    });
+                });
+
+            if confirm {
+                state.show_exit_app_modal = false;
+                state.pending_app_exit = true;
+            } else if cancel {
+                state.show_exit_app_modal = false;
+            }
+        }
+    }
+
+    if state.pending_app_exit {
+        state.pending_app_exit = false;
+        state.show_exit_app_modal = false;
+        playback.stop_play_test();
+        play_rts.reset_all();
+        ws.send(crate::net::ws_client::WsOutCommand::Disconnect);
+        crate::logging::mark_clean_shutdown();
+        crate::platform::request_native_exit();
+        app_exit.write(bevy::app::AppExit::Success);
+        for window in &primary_windows {
+            commands.entity(window).try_despawn();
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2004,7 +2158,7 @@ mod plot_exit_tests {
     use bevy::window::WindowCloseRequested;
 
     #[test]
-    fn close_waits_for_confirmation_only_when_plot_has_changes() {
+    fn close_waits_for_confirmation_on_desktop_and_guards_unsaved_plot() {
         let mut app = App::new();
         let mut state = AppState::new(".".into());
         state.screen = AppScreen::PlotSkenario;
@@ -2017,10 +2171,11 @@ mod plot_exit_tests {
             .write_message(WindowCloseRequested { window });
         app.update();
         assert!(app.world().get_entity(window).is_ok());
-        assert!(matches!(
+        assert_eq!(
             app.world().resource::<AppState>().pending_plot_exit,
-            Some(PlotExit::Close(id)) if id == window
-        ));
+            Some(PlotExit::QuitApp)
+        );
+        assert!(!app.world().resource::<AppState>().show_exit_app_modal);
 
         let mut state = app.world_mut().resource_mut::<AppState>();
         state.pending_plot_exit = None;
@@ -2028,7 +2183,32 @@ mod plot_exit_tests {
         app.world_mut()
             .write_message(WindowCloseRequested { window });
         app.update();
-        assert!(app.world().get_entity(window).is_err());
+        // On desktop, clicking the window close (X) button opens the confirmation dialog
+        // instead of despawning immediately.
+        assert!(app.world().get_entity(window).is_ok());
+        assert!(app.world().resource::<AppState>().show_exit_app_modal);
+    }
+
+    #[test]
+    fn request_quit_app_guards_unsaved_plot_and_opens_confirm_modal_otherwise() {
+        let mut state = AppState::new(".".into());
+        state.screen = AppScreen::Login;
+        nav_bar::request_quit_app(&mut state);
+        if crate::platform::SUPPORTS_APP_EXIT_BUTTON {
+            assert!(state.show_exit_app_modal);
+            assert!(state.pending_plot_exit.is_none());
+        } else {
+            assert!(!state.show_exit_app_modal);
+        }
+
+        state.show_exit_app_modal = false;
+        state.screen = AppScreen::PlotSkenario;
+        state.skenario_dirty = true;
+        nav_bar::request_quit_app(&mut state);
+        if crate::platform::SUPPORTS_APP_EXIT_BUTTON {
+            assert!(!state.show_exit_app_modal);
+            assert_eq!(state.pending_plot_exit, Some(PlotExit::QuitApp));
+        }
     }
 
     #[test]

@@ -11,10 +11,24 @@ use std::{
 /// `true` when compiled for Android Tablet or iPadOS/iOS.
 pub const IS_MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 
+/// `true` on platforms where an explicit "Keluar Aplikasi" button is appropriate
+/// (Desktop and Android Tablet). Intentionally hidden on iPadOS/iOS per Apple HIG.
+pub const SUPPORTS_APP_EXIT_BUTTON: bool = !cfg!(target_os = "ios");
+
 static MOBILE_DATA_DIR: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 static PENDING_PICKED_FILES: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+static PENDING_MOBILE_TEXT_EVENTS: OnceLock<Mutex<Vec<MobileTextEvent>>> = OnceLock::new();
 static LAST_KEYBOARD_VISIBLE: AtomicBool = AtomicBool::new(false);
 static KEYBOARD_INSET_LOGICAL_BITS: AtomicU32 = AtomicU32::new(0);
+
+/// Text/key events bridged directly from Android `GameActivity` (`GameTextInput`) into `egui`
+/// because `winit` 0.30 on Android drops `android_activity::InputEvent::TextEvent`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MobileTextEvent {
+    Backspace(usize),
+    Text(String),
+    Enter,
+}
 
 /// C-ABI callback signature invoked when Rust requests the native mobile host
 /// (Android Kotlin / iPadOS Swift) to open the OS file picker.
@@ -37,10 +51,15 @@ pub type MobileKeyboardCallback = extern "C" fn(visible: bool);
 /// to enforce Landscape orientation lock via `UIWindowScene.requestGeometryUpdate`.
 pub type MobileOrientationLockCallback = extern "C" fn();
 
+/// C-ABI callback signature invoked when Rust requests the native mobile host (Android)
+/// to cleanly finish and remove the app activity task.
+pub type MobileAppExitCallback = extern "C" fn();
+
 static PICK_FILE_CALLBACK: OnceLock<Mutex<Option<MobilePickFileCallback>>> = OnceLock::new();
 static KEYBOARD_CALLBACK: OnceLock<Mutex<Option<MobileKeyboardCallback>>> = OnceLock::new();
 static ORIENTATION_LOCK_CALLBACK: OnceLock<Mutex<Option<MobileOrientationLockCallback>>> =
     OnceLock::new();
+static APP_EXIT_CALLBACK: OnceLock<Mutex<Option<MobileAppExitCallback>>> = OnceLock::new();
 
 fn data_dir_slot() -> &'static Mutex<Option<PathBuf>> {
     MOBILE_DATA_DIR.get_or_init(|| Mutex::new(None))
@@ -48,6 +67,42 @@ fn data_dir_slot() -> &'static Mutex<Option<PathBuf>> {
 
 fn picked_files_map() -> &'static Mutex<HashMap<String, PathBuf>> {
     PENDING_PICKED_FILES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn mobile_text_events_queue() -> &'static Mutex<Vec<MobileTextEvent>> {
+    PENDING_MOBILE_TEXT_EVENTS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Queues a text diff (`backspaces` deletions followed by `text` insertion) delivered by
+/// Android `GameActivity.stateChanged`.
+pub fn push_mobile_text_diff(backspaces: usize, text: &str) {
+    if backspaces == 0 && text.is_empty() {
+        return;
+    }
+    if let Ok(mut queue) = mobile_text_events_queue().lock() {
+        if backspaces > 0 {
+            queue.push(MobileTextEvent::Backspace(backspaces));
+        }
+        if !text.is_empty() {
+            queue.push(MobileTextEvent::Text(text.to_string()));
+        }
+    }
+}
+
+/// Queues an Enter/Done editor action delivered by Android `GameActivity.onEditorAction`.
+pub fn push_mobile_enter() {
+    if let Ok(mut queue) = mobile_text_events_queue().lock() {
+        queue.push(MobileTextEvent::Enter);
+    }
+}
+
+/// Drains all pending mobile IME text events for injection into `bevy_egui`.
+pub fn take_mobile_text_events() -> Vec<MobileTextEvent> {
+    mobile_text_events_queue()
+        .lock()
+        .ok()
+        .map(|mut q| std::mem::take(&mut *q))
+        .unwrap_or_default()
 }
 
 fn pick_callback_slot() -> &'static Mutex<Option<MobilePickFileCallback>> {
@@ -60,6 +115,10 @@ fn keyboard_callback_slot() -> &'static Mutex<Option<MobileKeyboardCallback>> {
 
 fn orientation_lock_callback_slot() -> &'static Mutex<Option<MobileOrientationLockCallback>> {
     ORIENTATION_LOCK_CALLBACK.get_or_init(|| Mutex::new(None))
+}
+
+fn app_exit_callback_slot() -> &'static Mutex<Option<MobileAppExitCallback>> {
+    APP_EXIT_CALLBACK.get_or_init(|| Mutex::new(None))
 }
 
 /// Called by the Android (Kotlin/JNI) or iPadOS (Swift) host before starting Bevy
@@ -102,6 +161,14 @@ pub extern "C" fn twg_mobile_register_keyboard_handler(cb: MobileKeyboardCallbac
 #[unsafe(no_mangle)]
 pub extern "C" fn twg_mobile_register_orientation_handler(cb: MobileOrientationLockCallback) {
     if let Ok(mut guard) = orientation_lock_callback_slot().lock() {
+        *guard = Some(cb);
+    }
+}
+
+/// Registers the native Android activity exit callback from JNI (`MainActivity.exitApp`).
+#[unsafe(no_mangle)]
+pub extern "C" fn twg_mobile_register_app_exit_handler(cb: MobileAppExitCallback) {
+    if let Ok(mut guard) = app_exit_callback_slot().lock() {
         *guard = Some(cb);
     }
 }
@@ -315,6 +382,45 @@ pub fn enforce_landscape_orientation() {
         && let Some(cb) = *guard
     {
         cb();
+    }
+}
+
+/// Requests the native mobile host (Android) to close and remove the app task cleanly.
+pub fn request_native_exit() {
+    if !IS_MOBILE {
+        return;
+    }
+    if let Ok(guard) = app_exit_callback_slot().lock()
+        && let Some(cb) = *guard
+    {
+        cb();
+    }
+}
+
+/// Returns a `reqwest::ClientBuilder` configured for the current platform.
+///
+/// On Android, `reqwest` 0.13's default `rustls-platform-verifier` panics unless its external
+/// Kotlin verifier plugin is initialized via JNI. Using `rustls` with embedded Mozilla roots
+/// (`webpki-roots`) keeps all HTTPS calls (OSM/Esri map tiles, HTTPS API servers, indoor floor
+/// plans) working reliably across every Android API level without extra Kotlin dependencies.
+pub fn http_client_builder() -> reqwest::ClientBuilder {
+    #[cfg(target_os = "android")]
+    {
+        let mut root_store = rustls::RootCertStore::empty();
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let mut tls_config = rustls::ClientConfig::builder_with_provider(
+            std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        )
+        .with_safe_default_protocol_versions()
+        .expect("rustls default protocol versions")
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+        tls_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        reqwest::Client::builder().use_preconfigured_tls(tls_config)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        reqwest::Client::builder()
     }
 }
 
@@ -610,5 +716,27 @@ mod tests {
         twg_mobile_set_keyboard_inset(342.5);
         assert!((mobile_keyboard_inset_logical() - 342.5).abs() < 1e-4);
         twg_mobile_set_keyboard_inset(prev);
+    }
+
+    #[test]
+    fn mobile_text_events_queue_roundtrips_diff_and_enter() {
+        let _ = take_mobile_text_events();
+        push_mobile_text_diff(0, "");
+        assert!(take_mobile_text_events().is_empty());
+
+        push_mobile_text_diff(0, "ad");
+        push_mobile_text_diff(1, "min");
+        push_mobile_enter();
+
+        assert_eq!(
+            take_mobile_text_events(),
+            vec![
+                MobileTextEvent::Text("ad".to_string()),
+                MobileTextEvent::Backspace(1),
+                MobileTextEvent::Text("min".to_string()),
+                MobileTextEvent::Enter,
+            ]
+        );
+        assert!(take_mobile_text_events().is_empty());
     }
 }

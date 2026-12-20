@@ -7598,6 +7598,7 @@ dependencies = [
  "reqwest",
  "rfd",
  "rodio",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -7607,6 +7608,7 @@ dependencies = [
  "twg-shared",
  "url",
  "uuid",
+ "webpki-roots 1.0.12",
  "winit",
  "winresource",
 ]

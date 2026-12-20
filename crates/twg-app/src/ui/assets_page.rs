@@ -238,6 +238,9 @@ fn draw_assets_top_bar(
                         crate::ui::nav_bar::AccountMenuAction::Logout => {
                             crate::ui::nav_bar::perform_logout(state, playback, ws);
                         }
+                        crate::ui::nav_bar::AccountMenuAction::QuitApp => {
+                            crate::ui::nav_bar::request_quit_app(state);
+                        }
                         crate::ui::nav_bar::AccountMenuAction::None => {}
                     },
                 );

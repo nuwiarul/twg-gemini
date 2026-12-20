@@ -10,9 +10,14 @@ assets/uploads/*
 !assets/models/
 !assets/catalog/
 packaging/android/.gradle/
+packaging/android/build/
 packaging/android/app/build/
 packaging/android/app/src/main/jniLibs/
 packaging/android/app/src/main/res/mipmap-*/
+packaging/android/local.properties
+packaging/android/keystore.properties
+packaging/android/*.jks
+packaging/android/*.keystore
 packaging/ios/libs/
 packaging/ios/build/
 packaging/ios/TWG-3D-iPad.xcodeproj/

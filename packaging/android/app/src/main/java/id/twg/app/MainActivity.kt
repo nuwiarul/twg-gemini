@@ -10,11 +10,12 @@ import android.provider.OpenableColumns
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
-import androidx.core.view.ViewCompat
+import androidx.core.graphics.Insets
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.google.androidgamesdk.GameActivity
+import com.google.androidgamesdk.gametextinput.State
 import java.io.File
 import java.io.FileOutputStream
 
@@ -22,21 +23,32 @@ class MainActivity : GameActivity() {
 
     companion object {
         private const val REQ_PICK_DOCUMENT = 42071
+        // Leading zero-width sentinel so Backspace works even when deleting pre-existing text
+        // inside a newly focused egui TextEdit (where GameTextInput starts with an empty buffer).
+        private const val IME_SENTINEL = "\u200B"
 
         init {
             System.loadLibrary("twg_app")
         }
     }
 
+    private external fun nativeAttachActivity()
+    private external fun nativeDetachActivity()
     private external fun nativeSetDataDir(path: String)
     private external fun nativeSetKeyboardInset(logicalHeight: Float)
+    private external fun nativeOnTextDiff(backspaces: Int, text: String)
+    private external fun nativeOnEditorAction(action: Int)
     private external fun nativeDeliverPickedFile(slotId: String, localPath: String)
 
     @Volatile
     private var pendingPickerSlotId: String? = null
 
+    private val imeLock = Any()
+    private var lastImeText: String = IME_SENTINEL
+
     override fun onCreate(savedInstanceState: Bundle?) {
-        // Provide OS-verified sandbox directory to Rust before Bevy initializes.
+        // Register live MainActivity reference & OS-verified sandbox directory before Bevy starts.
+        nativeAttachActivity()
         nativeSetDataDir(filesDir.absolutePath)
 
         super.onCreate(savedInstanceState)
@@ -44,21 +56,33 @@ class MainActivity : GameActivity() {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSystemBars()
-
-        // Report real IME (virtual keyboard) height in logical dp to Rust so egui can keep
-        // focused TextEdit fields visible above the keyboard in edge-to-edge full-screen mode.
-        ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { view, insets ->
-            val imeBottomPx = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-            val density = resources.displayMetrics.density.coerceAtLeast(1f)
-            nativeSetKeyboardInset(if (imeBottomPx > 0) imeBottomPx / density else 0f)
-            ViewCompat.onApplyWindowInsets(view, insets)
-        }
     }
 
     override fun onResume() {
         super.onResume()
+        nativeAttachActivity()
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         hideSystemBars()
+    }
+
+    override fun onDestroy() {
+        nativeDetachActivity()
+        super.onDestroy()
+    }
+
+    override fun onApplyWindowInsets(v: View, insets: WindowInsetsCompat): WindowInsetsCompat {
+        reportImeInsetPx(insets.getInsets(WindowInsetsCompat.Type.ime()).bottom)
+        return super.onApplyWindowInsets(v, insets)
+    }
+
+    override fun onImeInsetsChanged(insets: Insets) {
+        super.onImeInsetsChanged(insets)
+        reportImeInsetPx(insets.bottom)
+    }
+
+    private fun reportImeInsetPx(imeBottomPx: Int) {
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        nativeSetKeyboardInset(if (imeBottomPx > 0) imeBottomPx / density else 0f)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -96,18 +120,90 @@ class MainActivity : GameActivity() {
 
     /**
      * Called via JNI from Rust (`android_jni.rs`) when an egui text field gains or loses focus.
+     * Targets `GameActivity.mSurfaceView` (which hosts `GameTextInput`'s `InputConnection`) so
+     * focus is never stolen away from GameActivity's native text input pipeline.
      */
     @Suppress("unused")
     fun setSoftKeyboardVisible(visible: Boolean) {
         runOnUiThread {
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return@runOnUiThread
-            val view: View = window.decorView
+            val view: View = mSurfaceView ?: window.decorView
             if (visible) {
-                view.requestFocus()
+                resetImeBuffer()
+                if (!view.hasFocus()) {
+                    view.requestFocus()
+                }
                 imm.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
             } else {
                 imm.hideSoftInputFromWindow(view.windowToken, 0)
             }
+        }
+    }
+
+    private fun resetImeBuffer() {
+        synchronized(imeLock) {
+            lastImeText = IME_SENTINEL
+        }
+        runCatching {
+            setTextInputState(State(IME_SENTINEL, IME_SENTINEL.length, IME_SENTINEL.length, -1, -1))
+        }
+    }
+
+    override fun stateChanged(newState: State, dismissed: Boolean) {
+        super.stateChanged(newState, dismissed)
+        val current = newState.text ?: ""
+        var backspaces = 0
+        var inserted = ""
+        var needsReseed = false
+
+        synchronized(imeLock) {
+            if (current == lastImeText) {
+                return
+            }
+            val prev = lastImeText
+            val minLen = minOf(prev.length, current.length)
+            var prefixIdx = 0
+            while (prefixIdx < minLen) {
+                val cpA = prev.codePointAt(prefixIdx)
+                val cpB = current.codePointAt(prefixIdx)
+                if (cpA != cpB) break
+                prefixIdx += Character.charCount(cpA)
+            }
+            backspaces = prev.codePointCount(prefixIdx, prev.length)
+            inserted = current.substring(prefixIdx).replace(IME_SENTINEL, "")
+
+            if (!current.startsWith(IME_SENTINEL)) {
+                lastImeText = IME_SENTINEL
+                needsReseed = true
+            } else {
+                lastImeText = current
+            }
+        }
+
+        if (backspaces > 0 || inserted.isNotEmpty()) {
+            nativeOnTextDiff(backspaces, inserted)
+        }
+        if (needsReseed) {
+            runOnUiThread {
+                runCatching {
+                    setTextInputState(State(IME_SENTINEL, IME_SENTINEL.length, IME_SENTINEL.length, -1, -1))
+                }
+            }
+        }
+    }
+
+    override fun onEditorAction(action: Int) {
+        super.onEditorAction(action)
+        nativeOnEditorAction(action)
+    }
+
+    /**
+     * Called via JNI from Rust (`android_jni.rs`) when the user confirms "Keluar Aplikasi".
+     */
+    @Suppress("unused")
+    fun exitApp() {
+        runOnUiThread {
+            finishAndRemoveTask()
         }
     }
 

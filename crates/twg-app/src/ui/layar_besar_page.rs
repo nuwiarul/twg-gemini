@@ -38,6 +38,7 @@ pub fn draw_layar_besar_overlay(
     let mut go_graphics = false;
     let mut go_profile = false;
     let mut do_logout = false;
+    let mut do_quit_app = false;
 
     // Subtle top-left status & exit bar (non-intrusive for wall projection / big LED screen)
     egui::Area::new(egui::Id::new("layar_besar_topbar"))
@@ -188,6 +189,26 @@ pub fn draw_layar_besar_overlay(
                         {
                             exit_big_screen = true;
                         }
+
+                        if crate::platform::SUPPORTS_APP_EXIT_BUTTON
+                            && ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Tutup App")
+                                            .size(10.5)
+                                            .color(egui::Color32::from_rgb(254, 202, 202)),
+                                    )
+                                    .fill(egui::Color32::from_rgb(69, 10, 10))
+                                    .stroke(egui::Stroke::new(
+                                        1.0,
+                                        egui::Color32::from_rgb(153, 27, 27),
+                                    )),
+                                )
+                                .on_hover_text("Tutup aplikasi sepenuhnya")
+                                .clicked()
+                        {
+                            do_quit_app = true;
+                        }
                     });
                 });
         });
@@ -262,7 +283,9 @@ pub fn draw_layar_besar_overlay(
             });
     }
 
-    if do_logout {
+    if do_quit_app {
+        crate::ui::nav_bar::request_quit_app(state);
+    } else if do_logout {
         playback.stop_play_test();
         play_rts.reset_all();
         ws.send(WsOutCommand::Disconnect);

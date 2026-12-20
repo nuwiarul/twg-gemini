@@ -1,0 +1,8 @@
+## Copy this file to `local.properties` (gitignored) and adjust to your machine's Android SDK & NDK version.
+## On Windows, escape `:` and `\` in Java .properties format (e.g. `C\:\\Users\\<User>\\AppData\\Local\\Android\\Sdk`).
+## On macOS/Linux, use standard paths (e.g. `/Users/<User>/Library/Android/sdk` or `/home/<User>/Android/Sdk`).
+##
+## Use `ndk.version` (modern AGP 8+ `android.ndkVersion`, avoids deprecated `ndk.dir` warning [CXX5106]).
+
+sdk.dir=C\:\\Users\\YOUR_USERNAME\\AppData\\Local\\Android\\Sdk
+ndk.version=27.0.12077973
