@@ -68,6 +68,10 @@ class MainActivity : GameActivity() {
     override fun onDestroy() {
         nativeDetachActivity()
         super.onDestroy()
+        // winit 0.30 only allows a single EventLoop per Linux process. Once GameActivity
+        // tears down the native thread on destroy, terminate the cached process so the next
+        // launch starts cleanly instead of panicking with `RecreationAttempt`.
+        android.os.Process.killProcess(android.os.Process.myPid())
     }
 
     override fun onApplyWindowInsets(v: View, insets: WindowInsetsCompat): WindowInsetsCompat {

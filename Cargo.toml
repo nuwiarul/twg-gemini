@@ -54,3 +54,8 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
+
+# Patch wgpu-hal 30.0.2 to handle VK_ERROR_FRAGMENTED_POOL / VK_ERROR_OUT_OF_POOL_MEMORY
+# gracefully on ARM Mali Vulkan drivers instead of panicking with `unreachable!()`.
+[patch.crates-io]
+wgpu-hal = { path = "patches/wgpu-hal" }
