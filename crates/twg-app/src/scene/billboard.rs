@@ -366,10 +366,20 @@ fn spawn_video_decoder_thread(abs: PathBuf) -> ActiveBillboardDecoder {
     let probe = probe_video_stream(&abs);
     let src_w = probe.width.unwrap_or(640).max(16);
     let src_h = probe.height.unwrap_or(360).max(16);
-    let scale_f = (720.0_f32 / src_w as f32).min(1.0);
+    let max_w = if cfg!(target_os = "android") {
+        384.0_f32
+    } else {
+        720.0_f32
+    };
+    let scale_f = (max_w / src_w as f32).min(1.0);
     let out_w = ((src_w as f32 * scale_f) as u32 / 2 * 2).max(16);
     let out_h = ((src_h as f32 * scale_f) as u32 / 2 * 2).max(16);
-    let fps = probe.fps.clamp(5.0, 60.0);
+    let max_fps = if cfg!(target_os = "android") {
+        20.0_f32
+    } else {
+        60.0_f32
+    };
+    let fps = probe.fps.clamp(5.0, max_fps);
     let duration_sec = probe.duration_sec.unwrap_or(0.0);
     let use_native_decoder = crate::platform::native_media_decoder_available();
 

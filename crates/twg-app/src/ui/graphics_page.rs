@@ -123,26 +123,55 @@ pub fn draw_graphics_screen(
                     ui.add_space(6.0);
 
                     ui.columns(3, |cols| {
+                        let is_android = cfg!(target_os = "android");
                         let presets = [
                             (
                                 PerformancePreset::Low,
-                                "Ringan (Laptop)",
-                                "Cocok untuk laptop / GPU standar & ribuan objek.",
-                                "LOD2 >= 80m • Far Cull 500m • Anim 150m",
+                                if is_android {
+                                    "Ringan (Tablet Android)"
+                                } else {
+                                    "Ringan (Laptop)"
+                                },
+                                if is_android {
+                                    "Paling lancar untuk GPU mobile (Mali/Adreno) di layar resolusi tinggi."
+                                } else {
+                                    "Cocok untuk laptop / GPU standar & ribuan objek."
+                                },
+                                if is_android {
+                                    "3D 60% • MSAA OFF • LOD2 >= 80m • Far Cull 500m"
+                                } else {
+                                    "LOD2 >= 80m • Far Cull 500m • Anim 150m"
+                                },
                                 egui::Color32::from_rgb(217, 119, 6),
                             ),
                             (
                                 PerformancePreset::Balanced,
                                 "Seimbang (Default)",
                                 "Keseimbangan terbaik detail 3D & target >= 30 FPS.",
-                                "LOD2 >= 120m • Far Cull OFF • Anim 260m",
+                                if is_android {
+                                    "3D 75% • MSAA OFF • LOD2 >= 120m • Anim 260m"
+                                } else {
+                                    "LOD2 >= 120m • Far Cull OFF • Anim 260m"
+                                },
                                 egui::Color32::from_rgb(14, 116, 144),
                             ),
                             (
                                 PerformancePreset::High,
-                                "Tinggi (PC RTX)",
-                                "Detail LOD0 lebih jauh untuk PC Layar Besar ber-GPU tinggi.",
-                                "LOD2 >= 220m • Far Cull OFF • Anim 450m",
+                                if is_android {
+                                    "Tinggi (Native 3D)"
+                                } else {
+                                    "Tinggi (PC RTX)"
+                                },
+                                if is_android {
+                                    "Resolusi 3D 100% + 4× MSAA (berat untuk GPU tablet standar)."
+                                } else {
+                                    "Detail LOD0 lebih jauh untuk PC Layar Besar ber-GPU tinggi."
+                                },
+                                if is_android {
+                                    "3D 100% • MSAA 4× • LOD2 >= 220m • Anim 450m"
+                                } else {
+                                    "LOD2 >= 220m • Far Cull OFF • Anim 450m"
+                                },
                                 egui::Color32::from_rgb(5, 150, 105),
                             ),
                         ];
@@ -408,7 +437,84 @@ pub fn draw_graphics_screen(
                                 changed = true;
                             }
 
+                            ui.add_space(10.0);
+                            ui.separator();
                             ui.add_space(8.0);
+
+                            ui.label(
+                                egui::RichText::new("Resolusi Render 3D & Anti-Aliasing GPU")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(186, 230, 253)),
+                            );
+                            ui.label(
+                                egui::RichText::new(
+                                    "Menurunkan skala render 3D & mematikan 4× MSAA sangat meningkatkan FPS di tablet Android 2.5K/4K, sementara teks & panel UI tetap tajam di resolusi layar penuh.",
+                                )
+                                .size(10.5)
+                                .color(egui::Color32::from_rgb(148, 163, 184)),
+                            );
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(egui::RichText::new("Skala Resolusi 3D:").size(11.5));
+                                for pct in [50_u8, 60, 75, 100] {
+                                    let selected = cur.render_scale_pct == pct;
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new(format!("{pct}%"))
+                                                    .size(11.0)
+                                                    .strong()
+                                                    .color(if selected {
+                                                        egui::Color32::WHITE
+                                                    } else {
+                                                        egui::Color32::from_rgb(203, 213, 225)
+                                                    }),
+                                            )
+                                            .fill(if selected {
+                                                egui::Color32::from_rgb(14, 116, 144)
+                                            } else {
+                                                egui::Color32::from_rgb(30, 41, 59)
+                                            })
+                                            .min_size(egui::vec2(48.0, 24.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        cur.render_scale_pct = pct;
+                                        changed = true;
+                                    }
+                                }
+                                let mut scale_f = cur.render_scale_pct as u32;
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut scale_f, 50..=100)
+                                            .suffix("%")
+                                            .step_by(5.0),
+                                    )
+                                    .changed()
+                                {
+                                    cur.render_scale_pct = scale_f as u8;
+                                    changed = true;
+                                }
+                            });
+                            ui.add_space(6.0);
+                            if ui
+                                .checkbox(
+                                    &mut cur.msaa_enabled,
+                                    egui::RichText::new(
+                                        "Aktifkan 4× MSAA pada Peta 3D (Matikan di Android / GPU mobile untuk lonjakan FPS 2–3×)",
+                                    )
+                                    .size(12.0),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+
+                            ui.add_space(10.0);
+                            ui.separator();
+                            ui.add_space(8.0);
+
                             if ui
                                 .checkbox(
                                     &mut cur.show_corner_fps,

@@ -13,10 +13,15 @@ mod ui;
 use std::path::PathBuf;
 
 use bevy::{
-    camera::{CameraOutputMode, visibility::RenderLayers},
+    camera::{CameraOutputMode, ImageRenderTarget, RenderTarget, visibility::RenderLayers},
+    image::ImageSampler,
     light::Skybox,
     prelude::*,
-    render::render_resource::BlendState,
+    render::{
+        render_resource::{BlendState, TextureFormat},
+        view::{Msaa, Tonemapping},
+    },
+    window::{PrimaryWindow, WindowRef},
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use bevy::pbr::wireframe::WireframePlugin;
@@ -69,7 +74,7 @@ use crate::{
         environment_fx::{EnvironmentFxPool, environment_fx_visual_system},
         scenario_audio::{ScenarioAudio, scenario_audio_system},
         shoot_fx::{ShootFxVisualPool, shoot_fx_visual_system},
-        skybox::{FillSkyLight, PrimarySunLight, SkyboxManager, sync_skybox_system},
+        skybox::{PrimarySunLight, SkyboxManager, sync_skybox_system},
         benchmark::{PerformanceBenchmarkState, performance_benchmark_system},
         tactical_arrow::{TacticalArrowVisualPool, tactical_arrow_visual_system},
         terrain::TerrainHeightCache,
@@ -341,6 +346,7 @@ pub fn run_app() {
         .init_resource::<TrafficVisualPool>()
         .init_resource::<VideoRecorderState>()
         .init_resource::<PerformanceBenchmarkState>()
+        .init_resource::<Scaled3dViewportState>()
         .init_resource::<SkyboxManager>()
         .init_resource::<MarkerWorldBounds>()
         .init_resource::<BasicMeshTextureCache>()
@@ -452,6 +458,10 @@ pub fn run_app() {
                 sync_buildings_system,
                 draw_building_draft_gizmos,
                 draw_lines_and_routes_system,
+            )
+                .chain(),
+            // Independent visual FX systems run in parallel across Bevy's multi-threaded task pool.
+            (
                 water_cannon_visual_system,
                 shoot_fx_visual_system,
                 particle_fx_visual_system,
@@ -459,17 +469,17 @@ pub fn run_app() {
                 tactical_arrow_visual_system,
                 traffic_visual_system,
                 billboard_visual_system,
-            )
-                .chain(),
-            (
                 volcano_fx_visual_system,
                 wind_fx_visual_system,
                 tsunami_fx_visual_system,
                 landslide_fx_visual_system,
                 earthquake_fx_visual_system,
                 environment_fx_visual_system,
+            ),
+            (
                 performance_benchmark_system,
                 sync_viewport_shading_system,
+                sync_graphics_quality_system,
             )
                 .chain(),
         )
@@ -604,17 +614,200 @@ fn configure_ios_window_system(
     }
 }
 
+const SCALED_3D_BLIT_LAYER: usize = 31;
+
+#[derive(Component)]
+struct Scaled3dBlitSprite;
+
+#[derive(Resource, Default)]
+struct Scaled3dViewportState {
+    image_handle: Option<Handle<Image>>,
+    sprite_entity: Option<Entity>,
+    allocated_size: UVec2,
+}
+
+/// Computes the physical `(width, height)` and `scale_factor` of the 3D camera render target
+/// for a given `render_scale_pct` (`50..=100`).
+///
+/// Keeping `target_scale_factor = window_scale_factor * (target_w / win_w)` ensures the 3D
+/// camera's logical viewport matches the window's logical coordinate space 1:1, so all raycasts,
+/// gizmos, overlays, and hit-tests align with `egui` without extra coordinate transforms.
+pub fn compute_scaled_3d_target(window: &Window, render_scale_pct: u8) -> (u32, u32, f32) {
+    let win_w = window.physical_width().max(1);
+    let win_h = window.physical_height().max(1);
+    let win_sf = window.scale_factor().max(0.5);
+    let pct = render_scale_pct.clamp(50, 100);
+    if pct >= 100 {
+        return (win_w, win_h, win_sf);
+    }
+    let scale = pct as f32 / 100.0;
+    let target_w = ((win_w as f32 * scale).round() as u32).clamp(64, win_w);
+    let target_h = ((win_h as f32 * scale).round() as u32).clamp(64, win_h);
+    let effective_scale = target_w as f32 / win_w as f32;
+    (target_w, target_h, win_sf * effective_scale)
+}
+
+fn should_render_3d_scene(state: &AppState) -> bool {
+    state.is_3d_map_screen()
+        || state.is_skenario_map_preview_active()
+        || state.is_user_assets_assign_preview_active()
+        || state.screen == AppScreen::Assets
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn sync_graphics_quality_system(
+    mut commands: Commands,
+    state: Res<AppState>,
+    bench: Res<PerformanceBenchmarkState>,
+    mut scaled: ResMut<Scaled3dViewportState>,
+    mut images: ResMut<Assets<Image>>,
+    window_q: Query<&Window, With<PrimaryWindow>>,
+    mut cam3d_q: Query<
+        (&mut Camera, &mut RenderTarget, &mut Msaa),
+        (With<TacticalCamera>, Without<PrimaryEguiContext>),
+    >,
+    mut cam2d_q: Query<&mut Camera, (With<PrimaryEguiContext>, Without<TacticalCamera>)>,
+    mut sprite_q: Query<(&mut Sprite, &mut Visibility), With<Scaled3dBlitSprite>>,
+) {
+    let Ok(window) = window_q.single() else {
+        return;
+    };
+    let Ok((mut cam3d, mut cam3d_target, mut cam3d_msaa)) = cam3d_q.single_mut() else {
+        return;
+    };
+    let Ok(mut cam2d) = cam2d_q.single_mut() else {
+        return;
+    };
+
+    let show_3d = should_render_3d_scene(&state);
+    if cam3d.is_active != show_3d {
+        cam3d.is_active = show_3d;
+    }
+
+    let desired_msaa = if bench.msaa_enabled {
+        Msaa::Sample4
+    } else {
+        Msaa::Off
+    };
+    if *cam3d_msaa != desired_msaa {
+        *cam3d_msaa = desired_msaa;
+    }
+
+    let pct = bench.render_scale_pct.clamp(50, 100);
+    let win_w = window.physical_width();
+    let win_h = window.physical_height();
+    let use_scaled_target = pct < 100 && win_w >= 64 && win_h >= 64;
+
+    if use_scaled_target {
+        let (target_w, target_h, target_sf) = compute_scaled_3d_target(window, pct);
+        let desired_size = UVec2::new(target_w, target_h);
+
+        let img_handle = if let Some(existing) = scaled.image_handle.as_ref()
+            && scaled.allocated_size == desired_size
+        {
+            existing.clone()
+        } else {
+            let mut img =
+                Image::new_target_texture(target_w, target_h, TextureFormat::Rgba8UnormSrgb, None);
+            img.sampler = ImageSampler::linear();
+            let handle = images.add(img);
+            scaled.image_handle = Some(handle.clone());
+            scaled.allocated_size = desired_size;
+            handle
+        };
+
+        let needs_target_update = !matches!(
+            &*cam3d_target,
+            RenderTarget::Image(cur)
+                if cur.handle == img_handle && (cur.scale_factor - target_sf).abs() < 1e-4
+        );
+        if needs_target_update {
+            *cam3d_target = RenderTarget::Image(ImageRenderTarget {
+                handle: img_handle.clone(),
+                scale_factor: target_sf,
+            });
+        }
+
+        let logical_size = Vec2::new(window.width().max(1.0), window.height().max(1.0));
+        let desired_vis = if show_3d {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+        if let Some(ent) = scaled.sprite_entity
+            && let Ok((mut sp, mut vis)) = sprite_q.get_mut(ent)
+        {
+            if sp.image != img_handle {
+                sp.image = img_handle;
+            }
+            if sp.custom_size != Some(logical_size) {
+                sp.custom_size = Some(logical_size);
+            }
+            if *vis != desired_vis {
+                *vis = desired_vis;
+            }
+        } else {
+            let ent = commands
+                .spawn((
+                    Scaled3dBlitSprite,
+                    Sprite {
+                        image: img_handle,
+                        custom_size: Some(logical_size),
+                        ..default()
+                    },
+                    Transform::from_xyz(0.0, 0.0, 0.0),
+                    desired_vis,
+                    RenderLayers::layer(SCALED_3D_BLIT_LAYER),
+                ))
+                .id();
+            scaled.sprite_entity = Some(ent);
+        }
+
+        // Camera2d now composites the opaque upscaled 3D sprite + egui directly onto the window.
+        cam2d.output_mode = CameraOutputMode::Write {
+            blend_state: None,
+            clear_color: ClearColorConfig::Default,
+        };
+        cam2d.clear_color = ClearColorConfig::Default;
+    } else {
+        if !matches!(&*cam3d_target, RenderTarget::Window(WindowRef::Primary)) {
+            *cam3d_target = RenderTarget::Window(WindowRef::Primary);
+        }
+        if let Some(ent) = scaled.sprite_entity
+            && let Ok((_, mut vis)) = sprite_q.get_mut(ent)
+            && *vis != Visibility::Hidden
+        {
+            *vis = Visibility::Hidden;
+        }
+
+        if show_3d {
+            cam2d.output_mode = CameraOutputMode::Write {
+                blend_state: Some(BlendState::ALPHA_BLENDING),
+                clear_color: ClearColorConfig::None,
+            };
+            cam2d.clear_color = ClearColorConfig::Custom(Color::NONE);
+        } else {
+            cam2d.output_mode = CameraOutputMode::Write {
+                blend_state: None,
+                clear_color: ClearColorConfig::Default,
+            };
+            cam2d.clear_color = ClearColorConfig::Default;
+        }
+    }
+}
+
 fn setup_scene_system(
     mut commands: Commands,
     mut egui_global_settings: ResMut<EguiGlobalSettings>,
     mut meshes: ResMut<Assets<Mesh>>,
+    bench: Res<PerformanceBenchmarkState>,
 ) {
     egui_global_settings.auto_create_primary_context = false;
 
     let tile_mgr = TileManager::start(&mut meshes);
     commands.insert_resource(tile_mgr);
 
-    // Sun & fill directional lights so glTF models look crisp from all angles
+    // Sun directional light (single directional light on Android cuts per-pixel PBR ALU in half)
     commands.spawn((
         PrimarySunLight,
         DirectionalLight {
@@ -624,8 +817,9 @@ fn setup_scene_system(
         },
         Transform::from_xyz(120.0, 260.0, 140.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
+    #[cfg(not(target_os = "android"))]
     commands.spawn((
-        FillSkyLight,
+        crate::scene::skybox::FillSkyLight,
         DirectionalLight {
             illuminance: 5_000.0,
             shadow_maps_enabled: false,
@@ -633,6 +827,18 @@ fn setup_scene_system(
         },
         Transform::from_xyz(-140.0, 180.0, -120.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
+
+    let initial_3d_msaa = if bench.msaa_enabled {
+        Msaa::Sample4
+    } else {
+        Msaa::Off
+    };
+    let initial_tonemapping = if cfg!(target_os = "android") {
+        // Reinhard avoids 3D LUT texture sampling per pixel on budget mobile GPUs (Mali-G57).
+        Tonemapping::Reinhard
+    } else {
+        Tonemapping::default()
+    };
 
     // World 3D Camera
     let tcam = TacticalCamera::default();
@@ -642,6 +848,8 @@ fn setup_scene_system(
             order: 0,
             ..default()
         },
+        initial_3d_msaa,
+        initial_tonemapping,
         Skybox {
             image: None,
             brightness: 1000.0,
@@ -651,11 +859,19 @@ fn setup_scene_system(
         tcam,
     ));
 
-    // Egui Overlay Camera
+    // Egui Overlay Camera (also renders the upscaled 3D viewport sprite on layer 31 when render_scale < 100%).
+    // On Android, egui does its own analytic AA in fragment shaders so Msaa::Off saves huge VRAM & bandwidth.
+    let initial_2d_msaa = if cfg!(target_os = "android") {
+        Msaa::Off
+    } else {
+        Msaa::Sample4
+    };
     commands.spawn((
         PrimaryEguiContext,
         Camera2d,
-        RenderLayers::none(),
+        initial_2d_msaa,
+        Tonemapping::None,
+        RenderLayers::layer(SCALED_3D_BLIT_LAYER),
         Camera {
             order: 1,
             output_mode: CameraOutputMode::Write {

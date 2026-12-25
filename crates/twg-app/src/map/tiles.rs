@@ -22,6 +22,9 @@ use crate::{
     state::AppState,
 };
 
+#[cfg(target_os = "android")]
+const MAX_ACTIVE_TILES: usize = 72;
+#[cfg(not(target_os = "android"))]
 const MAX_ACTIVE_TILES: usize = 180;
 const MAX_IN_FLIGHT_REQUESTS: usize = 12;
 

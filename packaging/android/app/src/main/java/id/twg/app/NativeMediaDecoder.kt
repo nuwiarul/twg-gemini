@@ -561,6 +561,15 @@ object NativeMediaDecoder {
         val uLimit = uBuf.limit()
         val vLimit = vBuf.limit()
 
+        // Bulk-copy direct buffers into heap ByteArrays once per frame so the inner pixel loop
+        // avoids ~250k+ per-pixel JNI DirectByteBuffer.get() calls on Android ART.
+        val yBytes = ByteArray(yLimit)
+        val uBytes = ByteArray(uLimit)
+        val vBytes = ByteArray(vLimit)
+        yBuf.duplicate().apply { position(0); get(yBytes) }
+        uBuf.duplicate().apply { position(0); get(uBytes) }
+        vBuf.duplicate().apply { position(0); get(vBytes) }
+
         val rotated = (rotationDeg == 90 || rotationDeg == 270)
         val dispW = if (rotated) cropH else cropW
         val dispH = if (rotated) cropW else cropH
@@ -601,9 +610,9 @@ object NativeMediaDecoder {
                 val uOff = uvY * uRowStride + uvX * uPixStride
                 val vOff = uvY * vRowStride + uvX * vPixStride
 
-                val yVal = if (yOff in 0 until yLimit) (yBuf.get(yOff).toInt() and 0xFF) else 16
-                val uVal = if (uOff in 0 until uLimit) (uBuf.get(uOff).toInt() and 0xFF) else 128
-                val vVal = if (vOff in 0 until vLimit) (vBuf.get(vOff).toInt() and 0xFF) else 128
+                val yVal = if (yOff in 0 until yLimit) (yBytes[yOff].toInt() and 0xFF) else 16
+                val uVal = if (uOff in 0 until uLimit) (uBytes[uOff].toInt() and 0xFF) else 128
+                val vVal = if (vOff in 0 until vLimit) (vBytes[vOff].toInt() and 0xFF) else 128
 
                 // BT.601 studio-swing YUV -> RGB integer conversion
                 val c = (yVal - 16).coerceAtLeast(0)

@@ -144,7 +144,12 @@ pub fn sync_skybox_system(
         };
 
     clear_color.0 = bg_rgb;
-    ambient.brightness = amb_bright;
+    ambient.brightness = if cfg!(target_os = "android") {
+        // Compensate gently for single-directional-light mode on Android mobile GPUs
+        amb_bright * 1.22
+    } else {
+        amb_bright
+    };
     ambient.color = amb_col;
 
     if let Ok((mut sun_l, mut sun_tf)) = sun_q.single_mut() {

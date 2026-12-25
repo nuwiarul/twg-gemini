@@ -339,6 +339,7 @@ pub fn egui_root_system(
         let center_rect = apply_camera_viewport(
             &mut camera,
             &window,
+            bench.render_scale_pct,
             screen_rect,
             insets.left,
             insets.right,
@@ -374,6 +375,7 @@ pub fn egui_root_system(
         let center_rect = apply_camera_viewport(
             &mut camera,
             &window,
+            bench.render_scale_pct,
             screen_rect,
             insets.left,
             insets.right,
@@ -409,6 +411,7 @@ pub fn egui_root_system(
         let center_rect = apply_camera_viewport(
             &mut camera,
             &window,
+            bench.render_scale_pct,
             screen_rect,
             insets.left,
             insets.right,
@@ -432,8 +435,16 @@ pub fn egui_root_system(
 
     // Dedicated Fullscreen Read-Only Layar Besar Display (camera & map interaction 100% locked)
     if state.screen == AppScreen::LayarBesar {
-        let center_rect =
-            apply_camera_viewport(&mut camera, &window, screen_rect, 0.0, 0.0, 0.0, 0.0);
+        let center_rect = apply_camera_viewport(
+            &mut camera,
+            &window,
+            bench.render_scale_pct,
+            screen_rect,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        );
         ui_state.viewport_rect_logical = Some(center_rect);
 
         overlays::draw_projected_labels(
@@ -608,6 +619,7 @@ pub fn egui_root_system(
     let center_rect = apply_camera_viewport(
         &mut camera,
         &window,
+        bench.render_scale_pct,
         screen_rect,
         left,
         right,
@@ -1480,9 +1492,11 @@ fn draw_delete_entity_confirm_modal(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_camera_viewport(
     camera: &mut Camera,
     window: &Window,
+    render_scale_pct: u8,
     screen_rect: egui::Rect,
     left: f32,
     right: f32,
@@ -1497,9 +1511,7 @@ fn apply_camera_viewport(
         ),
     );
 
-    let sf = window.scale_factor();
-    let max_w = window.physical_width();
-    let max_h = window.physical_height();
+    let (max_w, max_h, sf) = crate::compute_scaled_3d_target(window, render_scale_pct);
     if max_w >= 4 && max_h >= 4 {
         let pos_x = ((left * sf).round() as u32).min(max_w.saturating_sub(4));
         let pos_y = ((top * sf).round() as u32).min(max_h.saturating_sub(4));

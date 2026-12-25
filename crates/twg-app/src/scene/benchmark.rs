@@ -99,6 +99,8 @@ pub struct PerformanceBenchmarkState {
     pub anim_culling_enabled: bool,
     pub anim_cull_distance_m: f32,
     pub lazy_walk_spawn: bool,
+    pub render_scale_pct: u8,
+    pub msaa_enabled: bool,
     /// Live LOD tier counters populated by `sync_markers_system`
     pub lod0_active_count: usize,
     pub lod2_active_count: usize,
@@ -149,6 +151,8 @@ impl Default for PerformanceBenchmarkState {
             anim_culling_enabled: saved.anim_culling_enabled,
             anim_cull_distance_m: saved.anim_cull_distance_m,
             lazy_walk_spawn: saved.lazy_walk_spawn,
+            render_scale_pct: saved.render_scale_pct,
+            msaa_enabled: saved.msaa_enabled,
             lod0_active_count: 0,
             lod2_active_count: 0,
             far_culled_count: 0,
@@ -189,6 +193,8 @@ impl PerformanceBenchmarkState {
             anim_cull_distance_m: self.anim_cull_distance_m,
             lazy_walk_spawn: self.lazy_walk_spawn,
             show_corner_fps: self.show_corner_fps,
+            render_scale_pct: self.render_scale_pct,
+            msaa_enabled: self.msaa_enabled,
         };
         s.preset = s.detect_matching_preset();
         s
@@ -204,6 +210,8 @@ impl PerformanceBenchmarkState {
         self.anim_cull_distance_m = s.anim_cull_distance_m;
         self.lazy_walk_spawn = s.lazy_walk_spawn;
         self.show_corner_fps = s.show_corner_fps;
+        self.render_scale_pct = s.render_scale_pct.clamp(50, 100);
+        self.msaa_enabled = s.msaa_enabled;
     }
 
     pub fn persist_local_settings(&self) {

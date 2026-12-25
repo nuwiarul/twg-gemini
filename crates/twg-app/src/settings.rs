@@ -52,6 +52,11 @@ pub struct LocalPerformanceSettings {
     pub anim_cull_distance_m: f32,
     pub lazy_walk_spawn: bool,
     pub show_corner_fps: bool,
+    /// 3D viewport render resolution scale in percent (`50..=100`).
+    /// UI (`egui`) always renders at full native display resolution regardless of this setting.
+    pub render_scale_pct: u8,
+    /// Enables 4× MSAA on the 3D camera (`false` = `Msaa::Off`, dramatically faster on mobile GPUs).
+    pub msaa_enabled: bool,
 }
 
 impl Default for LocalPerformanceSettings {
@@ -66,6 +71,7 @@ impl Default for LocalPerformanceSettings {
 
 impl LocalPerformanceSettings {
     pub fn for_preset(preset: PerformancePreset) -> Self {
+        let is_android = cfg!(target_os = "android");
         match preset {
             PerformancePreset::Low => Self {
                 preset: PerformancePreset::Low,
@@ -78,6 +84,8 @@ impl LocalPerformanceSettings {
                 anim_cull_distance_m: 150.0,
                 lazy_walk_spawn: true,
                 show_corner_fps: false,
+                render_scale_pct: if is_android { 60 } else { 100 },
+                msaa_enabled: !is_android,
             },
             PerformancePreset::Balanced | PerformancePreset::Custom => Self {
                 preset: PerformancePreset::Balanced,
@@ -90,6 +98,8 @@ impl LocalPerformanceSettings {
                 anim_cull_distance_m: 260.0,
                 lazy_walk_spawn: true,
                 show_corner_fps: false,
+                render_scale_pct: if is_android { 75 } else { 100 },
+                msaa_enabled: !is_android,
             },
             PerformancePreset::High => Self {
                 preset: PerformancePreset::High,
@@ -102,6 +112,8 @@ impl LocalPerformanceSettings {
                 anim_cull_distance_m: 450.0,
                 lazy_walk_spawn: true,
                 show_corner_fps: false,
+                render_scale_pct: 100,
+                msaa_enabled: true,
             },
         }
     }
@@ -122,6 +134,11 @@ impl LocalPerformanceSettings {
         } else {
             260.0
         };
+        self.render_scale_pct = if self.render_scale_pct == 0 {
+            Self::default().render_scale_pct
+        } else {
+            self.render_scale_pct.clamp(50, 100)
+        };
         self
     }
 
@@ -141,6 +158,8 @@ impl LocalPerformanceSettings {
                 && self.anim_culling_enabled == ref_s.anim_culling_enabled
                 && (self.anim_cull_distance_m - ref_s.anim_cull_distance_m).abs() < 0.5
                 && self.lazy_walk_spawn == ref_s.lazy_walk_spawn
+                && self.render_scale_pct == ref_s.render_scale_pct
+                && self.msaa_enabled == ref_s.msaa_enabled
             {
                 return p;
             }
@@ -592,5 +611,25 @@ mod tests {
         let parsed: LocalServerSettings = serde_json::from_str(legacy_json).unwrap();
         assert_eq!(parsed.mode, ServerMode::Local);
         assert_eq!(parsed.build_url().unwrap(), "http://192.168.10.5:8010");
+    }
+
+    #[test]
+    fn performance_settings_sanitize_and_legacy_defaults() {
+        let legacy_perf = r#"{"preset":"low","lod_switch_distance_m":80.0}"#;
+        let parsed: LocalPerformanceSettings =
+            serde_json::from_str::<LocalPerformanceSettings>(legacy_perf)
+                .unwrap()
+                .sanitized();
+        let def = LocalPerformanceSettings::default();
+        assert_eq!(parsed.render_scale_pct, def.render_scale_pct);
+        assert_eq!(parsed.msaa_enabled, def.msaa_enabled);
+
+        let mut custom = LocalPerformanceSettings::for_preset(PerformancePreset::Low);
+        custom.render_scale_pct = 12;
+        assert_eq!(custom.clone().sanitized().render_scale_pct, 50);
+        custom.render_scale_pct = 200;
+        assert_eq!(custom.clone().sanitized().render_scale_pct, 100);
+        custom.render_scale_pct = 65;
+        assert_eq!(custom.detect_matching_preset(), PerformancePreset::Custom);
     }
 }
