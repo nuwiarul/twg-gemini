@@ -29,6 +29,8 @@ use bevy_egui::{
     EguiGlobalSettings, EguiInputSet, EguiPlugin, EguiPreUpdateSet, EguiPrimaryContextPass,
     PrimaryEguiContext, egui, input::EguiInputEvent,
 };
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use bevy_egui::{EguiOutput, EguiPostUpdateSet};
 use twg_shared::geo::GeoAnchor;
 
 use crate::{
@@ -504,6 +506,18 @@ pub fn run_app() {
         ),
     );
 
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    app.add_systems(
+        PreUpdate,
+        mobile_hardware_clipboard_shortcuts_system
+            .in_set(EguiPreUpdateSet::ProcessInput)
+            .in_set(EguiInputSet::ReadBevyMessages),
+    )
+    .add_systems(
+        PostUpdate,
+        forward_mobile_clipboard_output_system.after(EguiPostUpdateSet::ProcessOutput),
+    );
+
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     app.add_systems(Update, (set_winit_window_icon_system, video_recorder_system));
 
@@ -581,6 +595,142 @@ fn inject_mobile_text_input_system(
                         modifiers: egui::Modifiers::NONE,
                     },
                 });
+            }
+            platform::MobileTextEvent::CursorLeft => {
+                for pressed in [true, false] {
+                    egui_input_writer.write(EguiInputEvent {
+                        context,
+                        event: egui::Event::Key {
+                            key: egui::Key::ArrowLeft,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    });
+                }
+            }
+            platform::MobileTextEvent::CursorRight => {
+                for pressed in [true, false] {
+                    egui_input_writer.write(EguiInputEvent {
+                        context,
+                        event: egui::Event::Key {
+                            key: egui::Key::ArrowRight,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    });
+                }
+            }
+            platform::MobileTextEvent::SelectAll => {
+                for pressed in [true, false] {
+                    egui_input_writer.write(EguiInputEvent {
+                        context,
+                        event: egui::Event::Key {
+                            key: egui::Key::A,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers: egui::Modifiers::COMMAND,
+                        },
+                    });
+                }
+            }
+            platform::MobileTextEvent::Copy => {
+                egui_input_writer.write(EguiInputEvent {
+                    context,
+                    event: egui::Event::Copy,
+                });
+            }
+            platform::MobileTextEvent::Cut => {
+                egui_input_writer.write(EguiInputEvent {
+                    context,
+                    event: egui::Event::Cut,
+                });
+            }
+            platform::MobileTextEvent::Paste(text) => {
+                egui_input_writer.write(EguiInputEvent {
+                    context,
+                    event: egui::Event::Paste(text),
+                });
+            }
+        }
+    }
+}
+
+/// Bridges hardware keyboard `Ctrl/Cmd + A/C/X/V` shortcuts on Android tablets and iPads
+/// (where `bevy_egui`'s desktop `manage_clipboard` feature is unavailable).
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn mobile_hardware_clipboard_shortcuts_system(
+    mut keyboard_input_reader: MessageReader<bevy::input::keyboard::KeyboardInput>,
+    modifier_keys_state: Res<bevy_egui::input::ModifierKeysState>,
+    mut egui_input_writer: MessageWriter<EguiInputEvent>,
+    primary_egui: Query<Entity, With<PrimaryEguiContext>>,
+) {
+    let command_held =
+        modifier_keys_state.ctrl || (cfg!(target_os = "ios") && modifier_keys_state.win);
+    if !command_held {
+        // Drain reader so stale events never accumulate when modifier isn't held.
+        for _ in keyboard_input_reader.read() {}
+        return;
+    }
+    let Ok(context) = primary_egui.single() else {
+        for _ in keyboard_input_reader.read() {}
+        return;
+    };
+    for msg in keyboard_input_reader.read() {
+        if !msg.state.is_pressed() {
+            continue;
+        }
+        match msg.key_code {
+            KeyCode::KeyA if cfg!(target_os = "ios") && modifier_keys_state.win => {
+                for pressed in [true, false] {
+                    egui_input_writer.write(EguiInputEvent {
+                        context,
+                        event: egui::Event::Key {
+                            key: egui::Key::A,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers: egui::Modifiers::COMMAND,
+                        },
+                    });
+                }
+            }
+            KeyCode::KeyC => {
+                egui_input_writer.write(EguiInputEvent {
+                    context,
+                    event: egui::Event::Copy,
+                });
+            }
+            KeyCode::KeyX => {
+                egui_input_writer.write(EguiInputEvent {
+                    context,
+                    event: egui::Event::Cut,
+                });
+            }
+            KeyCode::KeyV => {
+                platform::request_mobile_clipboard_paste();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Forwards `egui::OutputCommand::CopyText` produced by any `TextEdit` (via the mobile toolbar
+/// or a hardware keyboard) to the native OS clipboard (`ClipboardManager` / `UIPasteboard`).
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn forward_mobile_clipboard_output_system(
+    outputs: Query<&EguiOutput, With<PrimaryEguiContext>>,
+) {
+    for output in &outputs {
+        for command in &output.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command
+                && !text.is_empty()
+            {
+                platform::set_mobile_clipboard_text(text);
             }
         }
     }

@@ -1,6 +1,8 @@
 package id.twg.app
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -38,6 +40,7 @@ class MainActivity : GameActivity() {
     private external fun nativeSetKeyboardInset(logicalHeight: Float)
     private external fun nativeOnTextDiff(backspaces: Int, text: String)
     private external fun nativeOnEditorAction(action: Int)
+    private external fun nativeDeliverClipboardText(text: String)
     private external fun nativeDeliverPickedFile(slotId: String, localPath: String)
 
     @Volatile
@@ -199,6 +202,37 @@ class MainActivity : GameActivity() {
     override fun onEditorAction(action: Int) {
         super.onEditorAction(action)
         nativeOnEditorAction(action)
+    }
+
+    /**
+     * Called via JNI from Rust (`android_jni.rs`) when the user copies/cuts text in an egui field.
+     */
+    @Suppress("unused")
+    fun setClipboardText(text: String) {
+        runOnUiThread {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runOnUiThread
+            runCatching {
+                cm.setPrimaryClip(ClipData.newPlainText("TWG-3D", text))
+            }
+        }
+    }
+
+    /**
+     * Called via JNI from Rust (`android_jni.rs`) when the user taps "Tempel" or presses Ctrl+V.
+     */
+    @Suppress("unused")
+    fun requestClipboardText() {
+        runOnUiThread {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runOnUiThread
+            val text = runCatching {
+                val clip = cm.primaryClip ?: return@runCatching null
+                if (clip.itemCount <= 0) return@runCatching null
+                clip.getItemAt(0)?.coerceToText(this)?.toString()
+            }.getOrNull()
+            if (!text.isNullOrEmpty()) {
+                nativeDeliverClipboardText(text)
+            }
+        }
     }
 
     /**

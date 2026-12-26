@@ -1661,6 +1661,12 @@ pub fn draw_panel_collapse_button(ui: &mut egui::Ui, is_left: bool, tooltip: &st
 #[derive(Clone, Default)]
 struct KeyboardAvoidanceState {
     last_focused_id: Option<egui::Id>,
+    /// Last focused `TextEdit` ID preserved across taps on the mobile keyboard accessory
+    /// toolbar so tapping `Pilih Semua`, `Potong`, `Salin`, `Tempel`, `←`, `→` never blurs
+    /// the active field or closes the soft keyboard.
+    last_text_focus_id: Option<egui::Id>,
+    /// Last rendered bounding rectangle of the mobile keyboard accessory toolbar.
+    last_toolbar_rect: Option<egui::Rect>,
     last_kb_inset: f32,
     effective_kb_inset: f32,
     last_ime_output: Option<egui::output::IMEOutput>,
@@ -1780,11 +1786,31 @@ pub fn modal_center_offset(ctx: &egui::Context) -> egui::Vec2 {
     }
 }
 
+fn is_text_edit_id(ctx: &egui::Context, id: egui::Id) -> bool {
+    egui::text_edit::TextEditState::load(ctx, id).is_some()
+}
+
+fn text_edit_has_selection(ctx: &egui::Context, id: egui::Id) -> bool {
+    egui::text_edit::TextEditState::load(ctx, id)
+        .and_then(|s| s.cursor.char_range())
+        .is_some_and(|r| !r.is_empty())
+}
+
 fn begin_mobile_keyboard_frame(ctx: &egui::Context, kb_inset: f32, pointer_down: bool) {
     let focused_id = ctx.memory(|m| m.focused());
+    let focused_is_text = focused_id.is_some_and(|id| is_text_edit_id(ctx, id));
+    let pointer_pos = ctx.input(|i| i.pointer.interact_pos().or(i.pointer.latest_pos()));
     let id = keyboard_avoidance_id();
     ctx.data_mut(|d| {
         let mut st = d.get_temp::<KeyboardAvoidanceState>(id).unwrap_or_default();
+        let pointer_on_toolbar = pointer_pos
+            .zip(st.last_toolbar_rect)
+            .is_some_and(|(p, r)| r.expand(4.0).contains(p));
+        if focused_is_text {
+            st.last_text_focus_id = focused_id;
+        } else if !pointer_on_toolbar && !pointer_down {
+            st.last_text_focus_id = None;
+        }
         let focus_changed = focused_id.is_some() && focused_id != st.last_focused_id;
         let kb_grew = kb_inset > st.last_kb_inset + 4.0;
         if kb_inset > 1.0 && !pointer_down && (focus_changed || kb_grew) {
@@ -1861,8 +1887,14 @@ pub fn draw_keyboard_safe_modal_body(
         });
 }
 
-/// Floating compact "Selesai" pill docked right above the mobile virtual keyboard so tablet users
-/// can dismiss the keyboard cleanly with 1 tap without accidentally tapping the 3D map.
+/// Floating mobile keyboard accessory bar docked right above the virtual keyboard with
+/// cursor navigation (`←` `→`), text editing actions (`Pilih Semua`, `Potong`, `Salin`, `Tempel`),
+/// and a `Selesai` dismiss button.
+///
+/// Focus preservation: because tapping any button in this overlay lands outside the focused
+/// `TextEdit`, `egui` surrenders focus earlier in the frame. This bar restores focus to the active
+/// `TextEdit` immediately on press/click (except on `Selesai`) so the selection highlight stays
+/// intact and the OS keyboard never flickers shut.
 fn draw_mobile_keyboard_dismiss_bar(
     ctx: &egui::Context,
     usable_rect: egui::Rect,
@@ -1871,9 +1903,164 @@ fn draw_mobile_keyboard_dismiss_bar(
     if !crate::platform::IS_MOBILE {
         return None;
     }
-    if kb_inset <= 1.0 && !ctx.egui_wants_keyboard_input() {
+    draw_mobile_text_toolbar(ctx, usable_rect, kb_inset)
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy)]
+struct MobileToolbarButtonRects {
+    left: egui::Rect,
+    right: egui::Rect,
+    select_all: egui::Rect,
+    cut: egui::Rect,
+    copy: egui::Rect,
+    paste: egui::Rect,
+    selesai: egui::Rect,
+}
+
+#[cfg(test)]
+impl Default for MobileToolbarButtonRects {
+    fn default() -> Self {
+        Self {
+            left: egui::Rect::NOTHING,
+            right: egui::Rect::NOTHING,
+            select_all: egui::Rect::NOTHING,
+            cut: egui::Rect::NOTHING,
+            copy: egui::Rect::NOTHING,
+            paste: egui::Rect::NOTHING,
+            selesai: egui::Rect::NOTHING,
+        }
+    }
+}
+
+/// Draws a font-independent vector left/right arrow button (`←` / `→`) for the mobile
+/// keyboard accessory toolbar so arrow icons never render as missing-glyph tofu boxes.
+fn draw_mobile_cursor_arrow_button(ui: &mut egui::Ui, point_left: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 28.0), egui::Sense::click());
+    let hovered = resp.hovered();
+    let active = resp.is_pointer_button_down_on();
+    let bg = if active {
+        egui::Color32::from_rgb(51, 65, 85)
+    } else if hovered {
+        egui::Color32::from_rgb(39, 52, 73)
+    } else {
+        egui::Color32::from_rgb(30, 41, 59)
+    };
+    let border = if hovered || active {
+        egui::Color32::from_rgb(56, 189, 248)
+    } else {
+        egui::Color32::from_rgb(51, 65, 85)
+    };
+    let fg = egui::Color32::from_rgb(226, 232, 240);
+
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        egui::CornerRadius::same(4),
+        bg,
+        egui::Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+
+    let c = rect.center();
+    let stroke = egui::Stroke::new(1.65, fg);
+    // Horizontal shaft
+    painter.line_segment([egui::pos2(c.x - 4.5, c.y), egui::pos2(c.x + 4.5, c.y)], stroke);
+    // Arrowhead chevron
+    let head = if point_left {
+        vec![
+            egui::pos2(c.x - 0.8, c.y - 3.8),
+            egui::pos2(c.x - 4.8, c.y),
+            egui::pos2(c.x - 0.8, c.y + 3.8),
+        ]
+    } else {
+        vec![
+            egui::pos2(c.x + 0.8, c.y - 3.8),
+            egui::pos2(c.x + 4.8, c.y),
+            egui::pos2(c.x + 0.8, c.y + 3.8),
+        ]
+    };
+    painter.add(egui::Shape::line(head, stroke));
+
+    resp
+}
+
+fn draw_mobile_text_toolbar(
+    ctx: &egui::Context,
+    usable_rect: egui::Rect,
+    kb_inset: f32,
+) -> Option<egui::Rect> {
+    draw_mobile_text_toolbar_with_rects(ctx, usable_rect, kb_inset).map(|(r, _)| r)
+}
+
+fn draw_mobile_text_toolbar_with_rects(
+    ctx: &egui::Context,
+    usable_rect: egui::Rect,
+    kb_inset: f32,
+) -> Option<(egui::Rect, Option<egui::Rect>)> {
+    let kb_id = keyboard_avoidance_id();
+    let current_focused = ctx.memory(|m| m.focused());
+    let current_text_focus = current_focused.filter(|&id| is_text_edit_id(ctx, id));
+    let (prev_text_focus, prev_toolbar_rect) = ctx
+        .data(|d| d.get_temp::<KeyboardAvoidanceState>(kb_id))
+        .map(|s| (s.last_text_focus_id, s.last_toolbar_rect))
+        .unwrap_or((None, None));
+
+    let pointer_pos = ctx.input(|i| i.pointer.interact_pos().or(i.pointer.latest_pos()));
+    let pointer_interacting_with_toolbar = pointer_pos
+        .zip(prev_toolbar_rect)
+        .is_some_and(|(p, r)| r.expand(4.0).contains(p))
+        && ctx.input(|i| i.pointer.any_down() || i.pointer.any_released());
+
+    let active_text_id = current_text_focus.or_else(|| {
+        if pointer_interacting_with_toolbar {
+            prev_text_focus.filter(|&id| is_text_edit_id(ctx, id))
+        } else {
+            None
+        }
+    });
+
+    if kb_inset <= 1.0 && active_text_id.is_none() {
+        ctx.data_mut(|d| {
+            let mut st = d.get_temp::<KeyboardAvoidanceState>(kb_id).unwrap_or_default();
+            st.last_toolbar_rect = None;
+            st.last_text_focus_id = None;
+            d.insert_temp(kb_id, st);
+        });
         return None;
     }
+
+    let has_text_target = active_text_id.is_some();
+    let has_selection = active_text_id.is_some_and(|id| text_edit_has_selection(ctx, id));
+    let mut keep_focus = false;
+    let mut dismissed = false;
+    let mut selesai_pressed = false;
+    #[cfg(test)]
+    let mut test_rects = MobileToolbarButtonRects::default();
+
+    let toolbar_btn = |label: &str, enabled: bool, min_w: f32| {
+        let fg = if enabled {
+            egui::Color32::from_rgb(226, 232, 240)
+        } else {
+            egui::Color32::from_rgb(100, 116, 139)
+        };
+        let bg = if enabled {
+            egui::Color32::from_rgb(30, 41, 59)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(30, 41, 59, 130)
+        };
+        egui::Button::new(egui::RichText::new(label).size(11.5).strong().color(fg))
+            .fill(bg)
+            .stroke(egui::Stroke::new(
+                1.0,
+                if enabled {
+                    egui::Color32::from_rgb(51, 65, 85)
+                } else {
+                    egui::Color32::from_rgba_unmultiplied(51, 65, 85, 110)
+                },
+            ))
+            .min_size(egui::vec2(min_w, 28.0))
+    };
 
     let area_resp = egui::Area::new(egui::Id::new("twg_mobile_keyboard_dismiss_bar"))
         .order(egui::Order::Tooltip)
@@ -1882,31 +2069,165 @@ fn draw_mobile_keyboard_dismiss_bar(
         .fixed_pos(egui::pos2(usable_rect.right() - 10.0, usable_rect.bottom() - 8.0))
         .show(ctx, |ui| {
             egui::Frame::new()
-                .fill(egui::Color32::from_rgba_unmultiplied(15, 23, 42, 242))
+                .fill(egui::Color32::from_rgba_unmultiplied(15, 23, 42, 244))
                 .stroke(egui::Stroke::new(1.2, egui::Color32::from_rgb(56, 189, 248)))
                 .corner_radius(7.0)
                 .inner_margin(egui::Margin::symmetric(6, 4))
                 .show(ui, |ui| {
-                    let btn = egui::Button::new(
-                        egui::RichText::new("Selesai")
-                            .size(11.5)
-                            .strong()
-                            .color(egui::Color32::WHITE),
-                    )
-                    .fill(egui::Color32::from_rgb(14, 116, 144))
-                    .min_size(egui::vec2(76.0, 28.0));
-                    if ui.add(btn).clicked() {
-                        ctx.memory_mut(|m| {
-                            if let Some(id) = m.focused() {
-                                m.surrender_focus(id);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+
+                        if has_text_target {
+                            let left_r = draw_mobile_cursor_arrow_button(ui, true);
+                            #[cfg(test)]
+                            {
+                                test_rects.left = left_r.rect;
                             }
-                        });
-                        crate::platform::dismiss_soft_keyboard();
-                    }
+                            if left_r.clicked() {
+                                crate::platform::push_mobile_cursor_left();
+                                keep_focus = true;
+                            }
+
+                            let right_r = draw_mobile_cursor_arrow_button(ui, false);
+                            #[cfg(test)]
+                            {
+                                test_rects.right = right_r.rect;
+                            }
+                            if right_r.clicked() {
+                                crate::platform::push_mobile_cursor_right();
+                                keep_focus = true;
+                            }
+
+                            ui.separator();
+
+                            let all_r = ui.add(toolbar_btn("Pilih Semua", true, 76.0));
+                            #[cfg(test)]
+                            {
+                                test_rects.select_all = all_r.rect;
+                            }
+                            if all_r.clicked() {
+                                crate::platform::push_mobile_select_all();
+                                keep_focus = true;
+                            }
+
+                            let cut_r = ui.add_enabled(
+                                has_selection,
+                                toolbar_btn("Potong", has_selection, 52.0),
+                            );
+                            #[cfg(test)]
+                            {
+                                test_rects.cut = cut_r.rect;
+                            }
+                            if cut_r.clicked() {
+                                crate::platform::push_mobile_cut();
+                                keep_focus = true;
+                            }
+
+                            let copy_r = ui.add_enabled(
+                                has_selection,
+                                toolbar_btn("Salin", has_selection, 46.0),
+                            );
+                            #[cfg(test)]
+                            {
+                                test_rects.copy = copy_r.rect;
+                            }
+                            if copy_r.clicked() {
+                                crate::platform::push_mobile_copy();
+                                keep_focus = true;
+                            }
+
+                            let paste_r = ui.add(toolbar_btn("Tempel", true, 54.0));
+                            #[cfg(test)]
+                            {
+                                test_rects.paste = paste_r.rect;
+                            }
+                            if paste_r.clicked() {
+                                crate::platform::request_mobile_clipboard_paste();
+                                keep_focus = true;
+                            }
+
+                            ui.separator();
+                        }
+
+                        let btn = egui::Button::new(
+                            egui::RichText::new("Selesai")
+                                .size(11.5)
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(egui::Color32::from_rgb(14, 116, 144))
+                        .min_size(egui::vec2(68.0, 28.0));
+                        let selesai_r = ui.add(btn);
+                        #[cfg(test)]
+                        {
+                            test_rects.selesai = selesai_r.rect;
+                        }
+                        selesai_pressed = selesai_r.is_pointer_button_down_on();
+                        if selesai_r.clicked() {
+                            dismissed = true;
+                        }
+                    });
                 });
         });
 
-    Some(area_resp.response.rect)
+    #[cfg(test)]
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::new("twg_test_mobile_toolbar_rects"), test_rects);
+    });
+
+    let toolbar_rect = area_resp.response.rect;
+    let pointer_on_bar_now = pointer_pos.is_some_and(|p| toolbar_rect.expand(4.0).contains(p))
+        && ctx.input(|i| i.pointer.any_down() || i.pointer.any_released());
+
+    if dismissed {
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+            if let Some(id) = active_text_id {
+                m.surrender_focus(id);
+            }
+        });
+        ctx.data_mut(|d| {
+            let mut st = d.get_temp::<KeyboardAvoidanceState>(kb_id).unwrap_or_default();
+            st.last_text_focus_id = None;
+            st.last_toolbar_rect = None;
+            d.insert_temp(kb_id, st);
+        });
+        crate::platform::dismiss_soft_keyboard();
+    } else {
+        if let Some(target_id) = active_text_id {
+            if keep_focus || (pointer_on_bar_now && !selesai_pressed) {
+                ctx.memory_mut(|m| {
+                    if m.focused() != Some(target_id) {
+                        m.request_focus(target_id);
+                    }
+                    // Preserve arrow-key focus lock so tapping `←` / `→` moves the text
+                    // cursor instead of triggering egui's cardinal widget focus navigation.
+                    m.set_focus_lock_filter(
+                        target_id,
+                        egui::EventFilter {
+                            horizontal_arrows: true,
+                            vertical_arrows: true,
+                            tab: false,
+                            escape: false,
+                        },
+                    );
+                });
+                ctx.request_repaint();
+            }
+        }
+        ctx.data_mut(|d| {
+            let mut st = d.get_temp::<KeyboardAvoidanceState>(kb_id).unwrap_or_default();
+            st.last_toolbar_rect = Some(toolbar_rect);
+            if let Some(id) = active_text_id {
+                st.last_text_focus_id = Some(id);
+            }
+            d.insert_temp(kb_id, st);
+        });
+    }
+
+    Some((toolbar_rect, prev_toolbar_rect))
 }
 
 struct KeyboardFrameGuard {
@@ -1969,6 +2290,13 @@ fn finalize_mobile_keyboard_ime(ctx: &egui::Context, usable_rect: egui::Rect) {
 
 impl Drop for KeyboardFrameGuard {
     fn drop(&mut self) {
+        // Draw the mobile accessory toolbar BEFORE finalizing IME output so tapping toolbar
+        // actions restores `TextEdit` focus first (keeping `output.ime` active without flicker),
+        // while tapping `Selesai` surrenders focus before IME finalization.
+        if !self.dismiss_drawn {
+            let _ = draw_mobile_keyboard_dismiss_bar(&self.ctx, self.usable_rect, self.kb_inset);
+        }
+
         finalize_mobile_keyboard_ime(&self.ctx, self.usable_rect);
 
         // Fill dark backdrop under the docked keyboard region so translucent keyboard corners stay clean.
@@ -1982,10 +2310,6 @@ impl Drop for KeyboardFrameGuard {
                 egui::Id::new("twg_mobile_keyboard_backdrop"),
             ));
             painter.rect_filled(kb_rect, 0.0, egui::Color32::from_rgb(10, 15, 24));
-        }
-
-        if !self.dismiss_drawn {
-            let _ = draw_mobile_keyboard_dismiss_bar(&self.ctx, self.usable_rect, self.kb_inset);
         }
     }
 }
@@ -2225,6 +2549,9 @@ mod plot_exit_tests {
 
     #[test]
     fn keyboard_safe_modal_keeps_full_height_and_preserves_text_focus_across_keyboard_toggle() {
+        let _guard = crate::platform::MOBILE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let prev_inset = crate::platform::mobile_keyboard_inset_logical();
         crate::platform::twg_mobile_set_keyboard_inset(0.0);
 
@@ -2359,6 +2686,9 @@ mod plot_exit_tests {
 
     #[test]
     fn plot_editor_panels_keep_ime_output_and_focus_even_when_textedit_is_clipped_by_keyboard() {
+        let _guard = crate::platform::MOBILE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let prev_inset = crate::platform::mobile_keyboard_inset_logical();
         crate::platform::twg_mobile_set_keyboard_inset(0.0);
 
@@ -2479,6 +2809,234 @@ mod plot_exit_tests {
             );
             out.textures_delta.clear();
         }
+
+        crate::platform::twg_mobile_set_keyboard_inset(prev_inset);
+    }
+
+    #[test]
+    fn mobile_text_toolbar_preserves_focus_and_supports_select_copy_cut_paste_and_cursor() {
+        let _guard = crate::platform::MOBILE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev_inset = crate::platform::mobile_keyboard_inset_logical();
+        crate::platform::twg_mobile_set_keyboard_inset(320.0);
+        let _ = crate::platform::take_mobile_text_events();
+
+        let ctx = egui::Context::default();
+        let mut field = String::from("Hello TWG");
+        let mut edit_id = None;
+
+        let mobile_events_to_egui = |evs: Vec<crate::platform::MobileTextEvent>| -> Vec<egui::Event> {
+            let mut out = Vec::new();
+            for ev in evs {
+                match ev {
+                    crate::platform::MobileTextEvent::CursorLeft => {
+                        for pressed in [true, false] {
+                            out.push(egui::Event::Key {
+                                key: egui::Key::ArrowLeft,
+                                physical_key: None,
+                                pressed,
+                                repeat: false,
+                                modifiers: egui::Modifiers::NONE,
+                            });
+                        }
+                    }
+                    crate::platform::MobileTextEvent::CursorRight => {
+                        for pressed in [true, false] {
+                            out.push(egui::Event::Key {
+                                key: egui::Key::ArrowRight,
+                                physical_key: None,
+                                pressed,
+                                repeat: false,
+                                modifiers: egui::Modifiers::NONE,
+                            });
+                        }
+                    }
+                    crate::platform::MobileTextEvent::SelectAll => {
+                        for pressed in [true, false] {
+                            out.push(egui::Event::Key {
+                                key: egui::Key::A,
+                                physical_key: None,
+                                pressed,
+                                repeat: false,
+                                modifiers: egui::Modifiers::COMMAND,
+                            });
+                        }
+                    }
+                    crate::platform::MobileTextEvent::Copy => out.push(egui::Event::Copy),
+                    crate::platform::MobileTextEvent::Cut => out.push(egui::Event::Cut),
+                    crate::platform::MobileTextEvent::Paste(s) => out.push(egui::Event::Paste(s)),
+                    crate::platform::MobileTextEvent::Text(s) => out.push(egui::Event::Text(s)),
+                    _ => {}
+                }
+            }
+            out
+        };
+
+        let run_frame = |field: &mut String,
+                         edit_id: &mut Option<egui::Id>,
+                         events: Vec<egui::Event>,
+                         focus_now: bool|
+         -> egui::PlatformOutput {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1024.0, 768.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut full = ctx.run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                let pointer_down = ctx.input(|i| i.pointer.any_down());
+                let kb = effective_mobile_keyboard_inset(&ctx, pointer_down);
+                let usable = keyboard_safe_rect_for_inset(ctx.viewport_rect(), kb);
+                begin_mobile_keyboard_frame(&ctx, kb, pointer_down);
+                egui::Panel::top("test_toolbar_panel").show(ui, |ui| {
+                    let r = ui.add(egui::TextEdit::singleline(field));
+                    if focus_now {
+                        r.request_focus();
+                    }
+                    *edit_id = Some(r.id);
+                });
+                let _ = draw_mobile_text_toolbar(&ctx, usable, kb);
+                finalize_mobile_keyboard_ime(&ctx, usable);
+            });
+            full.textures_delta.clear();
+            full.platform_output
+        };
+
+        // Pass 1-3: focus TextEdit and let pivoted Area toolbar settle its final rect.
+        let _ = run_frame(&mut field, &mut edit_id, vec![], true);
+        let _ = run_frame(&mut field, &mut edit_id, vec![], false);
+        let _ = run_frame(&mut field, &mut edit_id, vec![], false);
+        let target_edit_id = edit_id.expect("edit id");
+        assert_eq!(ctx.memory(|m| m.focused()), Some(target_edit_id));
+        assert!(!text_edit_has_selection(&ctx, target_edit_id));
+
+        let get_rects = || {
+            ctx.data(|d| {
+                d.get_temp::<MobileToolbarButtonRects>(egui::Id::new(
+                    "twg_test_mobile_toolbar_rects",
+                ))
+            })
+            .expect("toolbar rects")
+        };
+
+        let tap_pos = |pos: egui::Pos2, field: &mut String, edit_id: &mut Option<egui::Id>| {
+            let _ = run_frame(
+                field,
+                edit_id,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                false,
+            );
+            let _ = run_frame(
+                field,
+                edit_id,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                false,
+            );
+        };
+
+        // 1. Tapping disabled "Salin" with no selection must NOT emit Copy and must keep focus.
+        let rects = get_rects();
+        tap_pos(rects.copy.center(), &mut field, &mut edit_id);
+        assert!(crate::platform::take_mobile_text_events().is_empty());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(target_edit_id));
+
+        // 2. Tap "Pilih Semua" -> keeps focus and selects entire text.
+        tap_pos(rects.select_all.center(), &mut field, &mut edit_id);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(target_edit_id));
+        let evs = mobile_events_to_egui(crate::platform::take_mobile_text_events());
+        assert!(!evs.is_empty());
+        let _ = run_frame(&mut field, &mut edit_id, evs, false);
+        assert!(
+            text_edit_has_selection(&ctx, target_edit_id),
+            "Pilih Semua should select the entire text"
+        );
+
+        // 3. Tap "Salin" with selection -> emits OutputCommand::CopyText("Hello TWG") & keeps text.
+        let rects = get_rects();
+        tap_pos(rects.copy.center(), &mut field, &mut edit_id);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(target_edit_id));
+        let evs = mobile_events_to_egui(crate::platform::take_mobile_text_events());
+        let out = run_frame(&mut field, &mut edit_id, evs, false);
+        assert!(
+            out.commands
+                .iter()
+                .any(|c| matches!(c, egui::OutputCommand::CopyText(t) if t == "Hello TWG")),
+            "Salin should emit CopyText for the selected text"
+        );
+        assert_eq!(field, "Hello TWG");
+
+        // 4. Tap "Potong" with selection -> emits CopyText and clears the selected text.
+        let rects = get_rects();
+        tap_pos(rects.cut.center(), &mut field, &mut edit_id);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(target_edit_id));
+        let evs = mobile_events_to_egui(crate::platform::take_mobile_text_events());
+        let out = run_frame(&mut field, &mut edit_id, evs, false);
+        assert!(
+            out.commands
+                .iter()
+                .any(|c| matches!(c, egui::OutputCommand::CopyText(t) if t == "Hello TWG")),
+            "Potong should emit CopyText before removing selection"
+        );
+        assert_eq!(field, "");
+
+        // 5. Deliver clipboard paste -> inserts text into the focused TextEdit.
+        crate::platform::push_mobile_paste("https://twg.id");
+        let evs = mobile_events_to_egui(crate::platform::take_mobile_text_events());
+        let _ = run_frame(&mut field, &mut edit_id, evs, false);
+        assert_eq!(field, "https://twg.id");
+
+        // 6. Tap "←" twice, then insert "!" -> cursor moved left by 2 chars.
+        let rects = get_rects();
+        for _ in 0..2 {
+            tap_pos(rects.left.center(), &mut field, &mut edit_id);
+            let evs = mobile_events_to_egui(crate::platform::take_mobile_text_events());
+            let _ = run_frame(&mut field, &mut edit_id, evs, false);
+        }
+        let _ = run_frame(
+            &mut field,
+            &mut edit_id,
+            vec![egui::Event::Text("!".to_string())],
+            false,
+        );
+        assert_eq!(field, "https://twg.!id");
+
+        // 7. Tap "→" once, then insert "?" -> cursor moved right by 1 char.
+        let rects = get_rects();
+        tap_pos(rects.right.center(), &mut field, &mut edit_id);
+        let evs = mobile_events_to_egui(crate::platform::take_mobile_text_events());
+        let _ = run_frame(&mut field, &mut edit_id, evs, false);
+        let _ = run_frame(
+            &mut field,
+            &mut edit_id,
+            vec![egui::Event::Text("?".to_string())],
+            false,
+        );
+        assert_eq!(field, "https://twg.!i?d");
+
+        // 8. Tap "Selesai" -> cleanly surrenders focus.
+        let rects = get_rects();
+        tap_pos(rects.selesai.center(), &mut field, &mut edit_id);
+        assert_eq!(ctx.memory(|m| m.focused()), None);
 
         crate::platform::twg_mobile_set_keyboard_inset(prev_inset);
     }

@@ -21,13 +21,19 @@ static PENDING_MOBILE_TEXT_EVENTS: OnceLock<Mutex<Vec<MobileTextEvent>>> = OnceL
 static LAST_KEYBOARD_VISIBLE: AtomicBool = AtomicBool::new(false);
 static KEYBOARD_INSET_LOGICAL_BITS: AtomicU32 = AtomicU32::new(0);
 
-/// Text/key events bridged directly from Android `GameActivity` (`GameTextInput`) into `egui`
-/// because `winit` 0.30 on Android drops `android_activity::InputEvent::TextEvent`.
+/// Text/key/clipboard events bridged from Android `GameActivity` (`GameTextInput`),
+/// native mobile clipboard callbacks, and the mobile keyboard accessory toolbar into `egui`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MobileTextEvent {
     Backspace(usize),
     Text(String),
     Enter,
+    CursorLeft,
+    CursorRight,
+    SelectAll,
+    Copy,
+    Cut,
+    Paste(String),
 }
 
 /// C-ABI callback signature invoked when Rust requests the native mobile host
@@ -55,11 +61,23 @@ pub type MobileOrientationLockCallback = extern "C" fn();
 /// to cleanly finish and remove the app activity task.
 pub type MobileAppExitCallback = extern "C" fn();
 
+/// C-ABI callback signature invoked when Rust writes text to the native OS clipboard
+/// (`ClipboardManager` on Android, `UIPasteboard` on iPadOS).
+pub type MobileSetClipboardCallback = extern "C" fn(text: *const c_char);
+
+/// C-ABI callback signature invoked when Rust asks the native mobile host to read plain text
+/// from the OS clipboard and deliver it asynchronously via [`twg_mobile_deliver_clipboard_text`].
+pub type MobileRequestClipboardCallback = extern "C" fn();
+
 static PICK_FILE_CALLBACK: OnceLock<Mutex<Option<MobilePickFileCallback>>> = OnceLock::new();
 static KEYBOARD_CALLBACK: OnceLock<Mutex<Option<MobileKeyboardCallback>>> = OnceLock::new();
 static ORIENTATION_LOCK_CALLBACK: OnceLock<Mutex<Option<MobileOrientationLockCallback>>> =
     OnceLock::new();
 static APP_EXIT_CALLBACK: OnceLock<Mutex<Option<MobileAppExitCallback>>> = OnceLock::new();
+static SET_CLIPBOARD_CALLBACK: OnceLock<Mutex<Option<MobileSetClipboardCallback>>> =
+    OnceLock::new();
+static REQUEST_CLIPBOARD_CALLBACK: OnceLock<Mutex<Option<MobileRequestClipboardCallback>>> =
+    OnceLock::new();
 
 fn data_dir_slot() -> &'static Mutex<Option<PathBuf>> {
     MOBILE_DATA_DIR.get_or_init(|| Mutex::new(None))
@@ -96,6 +114,51 @@ pub fn push_mobile_enter() {
     }
 }
 
+/// Queues a left-arrow cursor step from the mobile keyboard accessory toolbar.
+pub fn push_mobile_cursor_left() {
+    if let Ok(mut queue) = mobile_text_events_queue().lock() {
+        queue.push(MobileTextEvent::CursorLeft);
+    }
+}
+
+/// Queues a right-arrow cursor step from the mobile keyboard accessory toolbar.
+pub fn push_mobile_cursor_right() {
+    if let Ok(mut queue) = mobile_text_events_queue().lock() {
+        queue.push(MobileTextEvent::CursorRight);
+    }
+}
+
+/// Queues a Select All (`Command+A`) action from the mobile keyboard accessory toolbar.
+pub fn push_mobile_select_all() {
+    if let Ok(mut queue) = mobile_text_events_queue().lock() {
+        queue.push(MobileTextEvent::SelectAll);
+    }
+}
+
+/// Queues a Copy (`egui::Event::Copy`) action from the mobile keyboard accessory toolbar.
+pub fn push_mobile_copy() {
+    if let Ok(mut queue) = mobile_text_events_queue().lock() {
+        queue.push(MobileTextEvent::Copy);
+    }
+}
+
+/// Queues a Cut (`egui::Event::Cut`) action from the mobile keyboard accessory toolbar.
+pub fn push_mobile_cut() {
+    if let Ok(mut queue) = mobile_text_events_queue().lock() {
+        queue.push(MobileTextEvent::Cut);
+    }
+}
+
+/// Queues plain text read from the native mobile OS clipboard for injection as `egui::Event::Paste`.
+pub fn push_mobile_paste(text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Ok(mut queue) = mobile_text_events_queue().lock() {
+        queue.push(MobileTextEvent::Paste(text.to_string()));
+    }
+}
+
 /// Drains all pending mobile IME text events for injection into `bevy_egui`.
 pub fn take_mobile_text_events() -> Vec<MobileTextEvent> {
     mobile_text_events_queue()
@@ -119,6 +182,14 @@ fn orientation_lock_callback_slot() -> &'static Mutex<Option<MobileOrientationLo
 
 fn app_exit_callback_slot() -> &'static Mutex<Option<MobileAppExitCallback>> {
     APP_EXIT_CALLBACK.get_or_init(|| Mutex::new(None))
+}
+
+fn set_clipboard_callback_slot() -> &'static Mutex<Option<MobileSetClipboardCallback>> {
+    SET_CLIPBOARD_CALLBACK.get_or_init(|| Mutex::new(None))
+}
+
+fn request_clipboard_callback_slot() -> &'static Mutex<Option<MobileRequestClipboardCallback>> {
+    REQUEST_CLIPBOARD_CALLBACK.get_or_init(|| Mutex::new(None))
 }
 
 /// Called by the Android (Kotlin/JNI) or iPadOS (Swift) host before starting Bevy
@@ -170,6 +241,33 @@ pub extern "C" fn twg_mobile_register_orientation_handler(cb: MobileOrientationL
 pub extern "C" fn twg_mobile_register_app_exit_handler(cb: MobileAppExitCallback) {
     if let Ok(mut guard) = app_exit_callback_slot().lock() {
         *guard = Some(cb);
+    }
+}
+
+/// Registers the native mobile OS clipboard read/write callbacks from Swift (iPadOS `UIPasteboard`)
+/// or Kotlin/JNI (Android `ClipboardManager`).
+#[unsafe(no_mangle)]
+pub extern "C" fn twg_mobile_register_clipboard_handlers(
+    set_cb: MobileSetClipboardCallback,
+    request_paste_cb: MobileRequestClipboardCallback,
+) {
+    if let Ok(mut guard) = set_clipboard_callback_slot().lock() {
+        *guard = Some(set_cb);
+    }
+    if let Ok(mut guard) = request_clipboard_callback_slot().lock() {
+        *guard = Some(request_paste_cb);
+    }
+}
+
+/// Called by the Android (Kotlin/JNI) or iPadOS (Swift) host with plain text read from the
+/// OS clipboard in response to [`request_mobile_clipboard_paste`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn twg_mobile_deliver_clipboard_text(text: *const c_char) {
+    if text.is_null() {
+        return;
+    }
+    if let Ok(s) = unsafe { CStr::from_ptr(text) }.to_str() {
+        push_mobile_paste(s);
     }
 }
 
@@ -397,6 +495,31 @@ pub fn request_native_exit() {
     }
 }
 
+/// Writes plain text to the native mobile OS clipboard (`ClipboardManager` / `UIPasteboard`).
+pub fn set_mobile_clipboard_text(text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let cb = set_clipboard_callback_slot().lock().ok().and_then(|g| *g);
+    if let Some(cb) = cb
+        && let Ok(c_text) = CString::new(text)
+    {
+        cb(c_text.as_ptr());
+    }
+}
+
+/// Asks the native mobile OS host to read plain text from the clipboard asynchronously
+/// and deliver it back via [`twg_mobile_deliver_clipboard_text`].
+pub fn request_mobile_clipboard_paste() {
+    let cb = request_clipboard_callback_slot()
+        .lock()
+        .ok()
+        .and_then(|g| *g);
+    if let Some(cb) = cb {
+        cb();
+    }
+}
+
 /// Returns a `reqwest::ClientBuilder` configured for the current platform.
 ///
 /// On Android, `reqwest` 0.13's default `rustls-platform-verifier` panics unless its external
@@ -605,6 +728,9 @@ impl Drop for NativeVideoStream {
 }
 
 #[cfg(test)]
+pub(crate) static MOBILE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
@@ -708,6 +834,7 @@ mod tests {
 
     #[test]
     fn mobile_keyboard_inset_clamps_invalid_and_roundtrips() {
+        let _guard = MOBILE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev = mobile_keyboard_inset_logical();
         twg_mobile_set_keyboard_inset(-12.0);
         assert_eq!(mobile_keyboard_inset_logical(), 0.0);
@@ -720,6 +847,7 @@ mod tests {
 
     #[test]
     fn mobile_text_events_queue_roundtrips_diff_and_enter() {
+        let _guard = MOBILE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _ = take_mobile_text_events();
         push_mobile_text_diff(0, "");
         assert!(take_mobile_text_events().is_empty());
@@ -727,6 +855,13 @@ mod tests {
         push_mobile_text_diff(0, "ad");
         push_mobile_text_diff(1, "min");
         push_mobile_enter();
+        push_mobile_cursor_left();
+        push_mobile_cursor_right();
+        push_mobile_select_all();
+        push_mobile_copy();
+        push_mobile_cut();
+        push_mobile_paste("");
+        push_mobile_paste("https://twg.local");
 
         assert_eq!(
             take_mobile_text_events(),
@@ -735,8 +870,58 @@ mod tests {
                 MobileTextEvent::Backspace(1),
                 MobileTextEvent::Text("min".to_string()),
                 MobileTextEvent::Enter,
+                MobileTextEvent::CursorLeft,
+                MobileTextEvent::CursorRight,
+                MobileTextEvent::SelectAll,
+                MobileTextEvent::Copy,
+                MobileTextEvent::Cut,
+                MobileTextEvent::Paste("https://twg.local".to_string()),
             ]
         );
         assert!(take_mobile_text_events().is_empty());
+    }
+
+    #[test]
+    fn mobile_clipboard_callbacks_roundtrip_set_and_async_paste() {
+        let _guard = MOBILE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        static MOCK_CLIPBOARD: OnceLock<Mutex<String>> = OnceLock::new();
+
+        extern "C" fn mock_set_clip(text: *const c_char) {
+            if let Ok(s) = unsafe { CStr::from_ptr(text) }.to_str() {
+                *MOCK_CLIPBOARD
+                    .get_or_init(|| Mutex::new(String::new()))
+                    .lock()
+                    .unwrap() = s.to_string();
+            }
+        }
+
+        extern "C" fn mock_req_clip() {
+            let cur = MOCK_CLIPBOARD
+                .get_or_init(|| Mutex::new(String::new()))
+                .lock()
+                .unwrap()
+                .clone();
+            if let Ok(c) = CString::new(cur) {
+                unsafe {
+                    twg_mobile_deliver_clipboard_text(c.as_ptr());
+                }
+            }
+        }
+
+        let prev_set = set_clipboard_callback_slot().lock().unwrap().take();
+        let prev_req = request_clipboard_callback_slot().lock().unwrap().take();
+        let _ = take_mobile_text_events();
+
+        twg_mobile_register_clipboard_handlers(mock_set_clip, mock_req_clip);
+        set_mobile_clipboard_text("TWG-123");
+        request_mobile_clipboard_paste();
+
+        assert_eq!(
+            take_mobile_text_events(),
+            vec![MobileTextEvent::Paste("TWG-123".to_string())]
+        );
+
+        *set_clipboard_callback_slot().lock().unwrap() = prev_set;
+        *request_clipboard_callback_slot().lock().unwrap() = prev_req;
     }
 }

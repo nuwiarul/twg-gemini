@@ -13,7 +13,8 @@ use jni::{
 
 use crate::platform::{
     MobileBytesSinkCallback, NativeVideoProbe, push_mobile_enter, push_mobile_text_diff,
-    twg_mobile_deliver_picked_file, twg_mobile_register_app_exit_handler,
+    twg_mobile_deliver_clipboard_text, twg_mobile_deliver_picked_file,
+    twg_mobile_register_app_exit_handler, twg_mobile_register_clipboard_handlers,
     twg_mobile_register_file_picker, twg_mobile_register_keyboard_handler,
     twg_mobile_register_video_decoder, twg_mobile_set_data_dir, twg_mobile_set_keyboard_inset,
 };
@@ -143,6 +144,28 @@ pub extern "system" fn Java_id_twg_app_MainActivity_nativeOnEditorAction<'local>
     push_mobile_enter();
 }
 
+/// Called from `MainActivity` (Kotlin) when the Android `ClipboardManager` returns plain text
+/// in response to a Paste action.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_id_twg_app_MainActivity_nativeDeliverClipboardText<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    text: JString<'local>,
+) {
+    if text.is_null() {
+        return;
+    }
+    let Ok(text_j) = env.get_string(&text) else {
+        return;
+    };
+    let text_s: String = text_j.into();
+    if let Ok(c_text) = CString::new(text_s) {
+        unsafe {
+            twg_mobile_deliver_clipboard_text(c_text.as_ptr());
+        }
+    }
+}
+
 /// Called from `MainActivity` (Kotlin) when the Android Storage Access Framework (SAF)
 /// document picker finishes copying the selected file into `filesDir/picked_uploads/`.
 #[unsafe(no_mangle)]
@@ -216,6 +239,30 @@ extern "C" fn android_set_soft_keyboard(visible: bool) {
 extern "C" fn android_exit_app() {
     let _ = with_main_activity(|env, activity| {
         let _ = env.call_method(activity, "exitApp", "()V", &[]);
+    });
+}
+
+extern "C" fn android_set_clipboard_text(text: *const c_char) {
+    if text.is_null() {
+        return;
+    }
+    let text_str = unsafe { CStr::from_ptr(text) }.to_string_lossy();
+    let _ = with_main_activity(|env, activity| {
+        let Ok(j_text) = env.new_string(text_str.as_ref()) else {
+            return;
+        };
+        let _ = env.call_method(
+            activity,
+            "setClipboardText",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&j_text)],
+        );
+    });
+}
+
+extern "C" fn android_request_clipboard_paste() {
+    let _ = with_main_activity(|env, activity| {
+        let _ = env.call_method(activity, "requestClipboardText", "()V", &[]);
     });
 }
 
@@ -407,11 +454,15 @@ extern "C" fn android_audio_extract_pcm(
     }
 }
 
-/// Registers Android JNI bridges for SAF file picking, IME soft keyboard, app exit,
-/// and native MediaCodec video/audio decoding.
+/// Registers Android JNI bridges for SAF file picking, IME soft keyboard, OS clipboard,
+/// app exit, and native MediaCodec video/audio decoding.
 pub fn init_android_bridges() {
     twg_mobile_register_file_picker(android_open_file_picker);
     twg_mobile_register_keyboard_handler(android_set_soft_keyboard);
+    twg_mobile_register_clipboard_handlers(
+        android_set_clipboard_text,
+        android_request_clipboard_paste,
+    );
     twg_mobile_register_app_exit_handler(android_exit_app);
     twg_mobile_register_video_decoder(
         android_video_probe,

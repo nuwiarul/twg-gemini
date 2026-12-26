@@ -139,6 +139,21 @@ private final class TwgIosBridge: NSObject, UIDocumentPickerDelegate {
         }
     }
 
+    func setClipboardText(_ text: String) {
+        DispatchQueue.main.async {
+            UIPasteboard.general.string = text
+        }
+    }
+
+    func requestClipboardText() {
+        DispatchQueue.main.async {
+            guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
+            text.withCString { cText in
+                twg_mobile_deliver_clipboard_text(cText)
+            }
+        }
+    }
+
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let url = urls.first, let slotId = activeSlotId else { return }
         activeSlotId = nil
@@ -225,11 +240,21 @@ private func iosOrientationCallback() {
     TwgIosBridge.shared.enforceLandscapeOrientation()
 }
 
+private func iosSetClipboardCallback(text: UnsafePointer<CChar>?) {
+    guard let text else { return }
+    TwgIosBridge.shared.setClipboardText(String(cString: text))
+}
+
+private func iosRequestClipboardCallback() {
+    TwgIosBridge.shared.requestClipboardText()
+}
+
 TwgIosBridge.shared.configureSandboxDataDir()
 TwgIosBridge.shared.installOrientationObservers()
 twg_mobile_register_file_picker(iosFilePickerCallback)
 twg_mobile_register_keyboard_handler(iosKeyboardCallback)
 twg_mobile_register_orientation_handler(iosOrientationCallback)
+twg_mobile_register_clipboard_handlers(iosSetClipboardCallback, iosRequestClipboardCallback)
 TwgNativeMedia.registerCallbacks()
 
 // Hand off main thread to Bevy + winit iOS application loop.
